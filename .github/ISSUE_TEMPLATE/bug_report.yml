@@ -1,0 +1,55 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Security problems: please use the
+        [private vulnerability report](https://github.com/spielkind/wallglobe/security/advisories/new).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. …
+        2. …
+  - type: input
+    id: version
+    attributes:
+      label: Wallglobe version
+      description: Finder → Wallglobe.app → Get Info
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac
+      placeholder: macOS 26.2, MacBook Air M3, 1 external display
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Source and install method
+      multiple: true
+      options:
+        - Bing
+        - Windows Spotlight
+        - Homebrew
+        - Release download
+        - Built from source
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log output
+      description: "`log show --last 1h --predicate 'subsystem == \"io.github.spielkind.wallglobe\"'`"
+      render: text
