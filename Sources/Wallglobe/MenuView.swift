@@ -242,6 +242,7 @@ private struct SettingsView: View {
             }
         }
         .padding(.horizontal, 12)
+        .labeledContentStyle(SettingsRowStyle())
         .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
     }
 
@@ -263,6 +264,17 @@ private struct SettingsView: View {
     private func toggle(_ title: LocalizedStringKey, _ isOn: Binding<Bool>) -> some View {
         row(title) {
             Toggle(title, isOn: isOn).toggleStyle(.switch).controlSize(.small)
+        }
+    }
+}
+
+/// Title on the left, control on the right – LabeledContent keeps them together for VoiceOver.
+private struct SettingsRowStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer(minLength: 12)
+            configuration.content
         }
     }
 }

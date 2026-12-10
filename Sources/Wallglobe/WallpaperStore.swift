@@ -472,13 +472,13 @@ final class WallpaperStore {
         let sequence = applySequence
         applying += 1
         defer { applying -= 1 }
+        #if DEBUG
+            if dryRun { return .applied }  // snapshot mode: no download, no desktop change
+        #endif
         let file = await ensureDownloaded(wallpaper, automatic: automatic)
         guard !automatic || (generation == self.generation && autoChange) else { return .invalidated }
         guard sequence == applySequence else { return .replacedByUserChoice }
         guard let file else { return .failed }
-        #if DEBUG
-            if dryRun { return .applied }
-        #endif
         do {
             try Desktop.apply(file)
             appliedID = wallpaper.id
