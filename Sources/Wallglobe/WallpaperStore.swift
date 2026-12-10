@@ -203,6 +203,8 @@ final class WallpaperStore {
     func start() {
         applyDockPolicy(activate: false)
         resolveFolder()
+        let folder = folder
+        Task { await Desktop.removeStalePartials(in: folder) }
         // Images seen before the archive existed keep their titles
         library.addToArchive(library.allHistories() + favorites)
         applied = prefs.string(.appliedID).flatMap(wallpaper(withID:))
