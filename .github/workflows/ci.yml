@@ -79,7 +79,7 @@ jobs:
           if [[ -z "$pid" ]]; then
             echo "::error::Wallglobe is not running 30 s after launch"
             log show --last 2m --predicate 'process == "Wallglobe"' --style compact | tail -40
-            ls -la ~/Library/Logs/DiagnosticReports | grep -i wallglobe || true
+            find ~/Library/Logs/DiagnosticReports -iname "*wallglobe*" -print 2>/dev/null || true
             exit 1
           fi
           kill "$pid"
