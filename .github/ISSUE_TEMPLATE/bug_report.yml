@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Wallglobe version
-      description: Finder → Wallglobe.app → Get Info
+      description: Shown at the bottom of Settings… in the Wallglobe menu
       placeholder: "0.1.0"
     validations:
       required: true

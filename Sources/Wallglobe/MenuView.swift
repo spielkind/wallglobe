@@ -244,6 +244,25 @@ private struct SettingsView: View {
         .padding(.horizontal, 12)
         .labeledContentStyle(SettingsRowStyle())
         .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
+        about
+    }
+
+    /// Version from the bundle (set by scripts/build.sh), shown so bug reports can name it.
+    private var about: some View {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = info?["CFBundleVersion"] as? String
+        return HStack {
+            Text("Wallglobe \(version)" + (build.map { " (\($0))" } ?? ""))
+                .textSelection(.enabled)
+                .help("Version (build)")
+            Spacer()
+            Link("Source code", destination: URL(string: "https://github.com/spielkind/wallglobe")!)
+                .foregroundStyle(.tint)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 4)
     }
 
     /// LabeledContent ties the title to its control for VoiceOver.

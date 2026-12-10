@@ -6,6 +6,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- Settings show the version and build number, with a link to the source code
+
 ## [0.1.1] - 2026-12-10
 
 ### Fixed
