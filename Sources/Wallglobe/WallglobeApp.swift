@@ -5,10 +5,25 @@ struct WallglobeApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
-        MenuBarExtra("Wallglobe", systemImage: delegate.store.menuBarSymbol) {
+        MenuBarExtra {
             MenuView().environment(delegate.store)
+        } label: {
+            Image(nsImage: Self.menuBarImage(delegate.store.menuBarSymbol))
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+extension WallglobeApp {
+    /// SwiftUI names the status item after the SF Symbol ("Photo", "Mountains", …) and ignores
+    /// accessibility labels. An image with its own description keeps the name "Wallglobe" – for
+    /// VoiceOver and for menu bar managers like Bartender, which recognise items by that name.
+    static func menuBarImage(_ symbol: String) -> NSImage {
+        let image =
+            NSImage(systemSymbolName: symbol, accessibilityDescription: "Wallglobe")
+            ?? NSImage(systemSymbolName: "photo", accessibilityDescription: "Wallglobe")!
+        image.isTemplate = true
+        return image
     }
 }
 
