@@ -307,7 +307,7 @@ private struct SettingsView: View {
             )
             row("Folder", help: "Where the images are saved.", divider: false, fixedSize: false) {
                 HStack(spacing: 4) {
-                    Text(Desktop.displayPath(store.folder))
+                    Text(folderLabel)
                         .foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -327,6 +327,13 @@ private struct SettingsView: View {
         about
     }
 
+    private var folderLabel: String {
+        #if DEBUG
+            if Snapshot.isRequested { return Snapshot.folderLabel }
+        #endif
+        return Desktop.displayPath(store.folder)
+    }
+
     static func rotationLabel(_ minutes: Int) -> LocalizedStringKey {
         switch minutes {
         case 0: "Off"
@@ -337,7 +344,10 @@ private struct SettingsView: View {
 
     /// Version from the bundle (set by scripts/build.sh), shown so bug reports can name it.
     private var about: some View {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        var version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        #if DEBUG
+            if Snapshot.isRequested { version = Snapshot.version ?? version }
+        #endif
         return HStack {
             Text(verbatim: "Wallglobe \(version)")
                 .textSelection(.enabled)
