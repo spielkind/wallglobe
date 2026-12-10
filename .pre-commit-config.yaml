@@ -31,6 +31,11 @@ repos:
     hooks:
       - id: zizmor
         args: [--offline]
+      # CI only (needs GH_TOKEN): pre-commit run zizmor-online --hook-stage manual --all-files
+      - id: zizmor
+        alias: zizmor-online
+        name: zizmor (online audits)
+        stages: [manual]
 
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: a6564f5d57444e123433a5c9af733e3975c77229  # frozen: v0.11.0.1-1

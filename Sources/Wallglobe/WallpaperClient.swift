@@ -52,7 +52,9 @@ nonisolated struct WallpaperClient: WallpaperService {
 
     /// User actions: wait for the network (e.g. right after wake) for up to 5 minutes.
     let session = makeSession(waitForNetwork: true, timeout: 300)
-    /// Background checks: give up quickly and try again at the next due check.
+    /// Background checks and downloads don't wait: without a usable network (none yet after wake, or only
+    /// Low Data Mode or an expensive one for images) they fail at once with an offline error, which doesn't
+    /// count as an attempt; the store checks again when the network comes back. At most a minute each.
     let backgroundSession = makeSession(waitForNetwork: false, timeout: 60)
 
     private static func makeSession(waitForNetwork: Bool, timeout: TimeInterval) -> URLSession {
@@ -79,8 +81,15 @@ nonisolated struct WallpaperClient: WallpaperService {
         return error.networkUnavailableReason != nil || codes.contains(error.code)
     }
 
+    /// No (usable) network: nothing reached the server, so it doesn't count as an attempt. Includes a
+    /// background request that isn't allowed on the current network (Low Data Mode, expensive).
+    static func isOffline(_ error: Error) -> Bool {
+        guard let error = error as? URLError else { return false }
+        return error.code == .notConnectedToInternet || error.networkUnavailableReason != nil
+    }
+
     /// A feed without any usable image counts as a failure, so the stored history is kept.
-    /// `automatic`: a background check – it waits for the network and respects Low Data Mode.
+    /// `automatic`: a background check – it doesn't wait for a network (only the user's requests do).
     @concurrent
     func fetch(_ source: Source, market: String, automatic: Bool = false) async throws -> [Wallpaper] {
         let images =
@@ -137,6 +146,7 @@ nonisolated struct WallpaperClient: WallpaperService {
         return try await withTaskCancellationHandler {
             try await collector.run(task)
         } onCancel: {
+            collector.cancel()
             task.cancel()
         }
     }
@@ -171,21 +181,41 @@ nonisolated struct WallpaperClient: WallpaperService {
 
 /// Collects a response in chunks, enforcing the allowlist (also after redirects), status 200 and a size
 /// limit while receiving.
-private final class LimitedCollector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+nonisolated final class LimitedCollector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let limit: Int
-    // Delegate callbacks for one task arrive serially; the lock guards against the cancellation path
+    // Delegate callbacks for one task arrive serially; the lock guards against the cancellation path.
+    // `run` and the end of the transfer (completion or cancellation) may come in either order: whichever
+    // comes second resumes the caller, exactly once.
     private let lock = NSLock()
     private var data = Data()
     private var continuation: CheckedContinuation<Data, Error>?
+    private var result: Result<Data, Error>?
     private var failure: URLError?
 
     init(limit: Int) { self.limit = limit }
 
-    func run(_ task: URLSessionDataTask) async throws -> Data {
+    func run(_ task: URLSessionTask) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
-            lock.withLock { self.continuation = continuation }
-            task.resume()
+            let finished: Result<Data, Error>? = lock.withLock {
+                if let result { return result }
+                self.continuation = continuation
+                return nil
+            }
+            if let finished { continuation.resume(with: finished) } else { task.resume() }
         }
+    }
+
+    /// Ends the transfer as cancelled (also before `run`, which then doesn't start it).
+    func cancel() { finish(.failure(URLError(.cancelled))) }
+
+    private func finish(_ outcome: Result<Data, Error>) {
+        let continuation: CheckedContinuation<Data, Error>? = lock.withLock {
+            guard result == nil else { return nil }  // ended before
+            result = outcome
+            defer { self.continuation = nil }
+            return self.continuation
+        }
+        continuation?.resume(with: outcome)
     }
 
     func urlSession(
@@ -220,13 +250,12 @@ private final class LimitedCollector: NSObject, URLSessionDataDelegate, @uncheck
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let (continuation, result): (CheckedContinuation<Data, Error>?, Result<Data, Error>) = lock.withLock {
-            defer { self.continuation = nil }
-            if let failure { return (self.continuation, .failure(failure)) }
-            if let error { return (self.continuation, .failure(error)) }
-            return (self.continuation, .success(data))
+        let outcome: Result<Data, Error> = lock.withLock {
+            if let failure { return .failure(failure) }
+            if let error { return .failure(error) }
+            return .success(data)
         }
-        continuation?.resume(with: result)
+        finish(outcome)
     }
 }
 

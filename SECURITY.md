@@ -34,10 +34,14 @@ reads that time from the feed and checks once shortly after it – and, if the i
 every 30 minutes until it is. In practice that is one or two feed requests a day plus one image.
 Spotlight is checked once a day. The check runs when macOS schedules background work (about hourly,
 coalesced with other work), on wake and on unlock – but only uses the network when a check is due,
-and not again for 10 minutes after a failed attempt. Background checks give up after a minute
-without network and stay quiet; automatic image downloads wait for a network that is neither in
-Low Data Mode nor expensive (personal hotspot, cellular). *Refresh now*, changing source or region and browsing images that aren't cached
-yet connect right away. Spotlight has no small previews, so its 4K image is only loaded when you
+and not again for 10 minutes after a failed attempt (a check that failed only because there was no
+network at all doesn't count). Background checks and downloads don't wait for a network: without
+one they stay quiet and run again when a network comes back (a due check; missing images and, right
+away, a new image that still has to be set once it is neither in Low Data Mode nor expensive) or at
+the next wake or scheduled check;
+automatic image downloads only use a network that is neither in Low Data Mode nor expensive
+(personal hotspot, cellular). *Refresh now*, changing source or region and browsing images that
+aren't cached yet connect right away. Spotlight has no small previews, so its 4K image is only loaded when you
 click *Show Preview* or use the image.
 
 **Sleep.** Wallglobe never keeps the Mac awake or wakes it: it takes no power assertion and uses no
@@ -68,13 +72,18 @@ left alone.
 
 Downloads are written to a temporary file and moved into place only if no file of that name exists
 – Wallglobe never overwrites a file. It only deletes files it downloaded itself: it records each one
-with its file identity when writing it, so a file you put at the same path later is never deleted.
+with its file identity in a record that is on disk before the file gets its name (if that fails, the
+file isn't written), so a file you put at the same path later is never deleted. While that record can't
+be read, nothing is deleted. Before deleting, it moves the
+file into a private folder next to it and checks it there; a file that took its place meanwhile is
+put back untouched (under a "recovered" name if its name is taken again), and anything a crash left
+in that folder is put back at the next launch – never deleted.
 And only when *Keep downloaded images* is off, the image is in no history any more and is not – or
 recently was not – on the desktop. Folders, links, saved copies and files with other names are never
 deleted. Everything read from the feeds or from the stored history is validated before it is used
 in a file name or a URL.
 
-**Code.** No third-party code: only Apple frameworks. The whole app is about 1,500 lines in
+**Code.** No third-party code: only Apple frameworks. The whole app is about 4,000 lines in
 [Sources/Wallglobe](Sources/Wallglobe) – easy to review.
 
 ## Verifying releases

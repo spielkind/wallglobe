@@ -56,6 +56,14 @@ struct MenuView: View {
 
 private struct Gallery: View {
     @Environment(WallpaperStore.self) private var store
+    /// Previews loaded on request; all cancelled when the menu closes.
+    @State private var previewTasks: [Task<Void, Never>] = []
+    /// The preview takes the keyboard focus when the gallery appears, so ← / → browse right away.
+    @FocusState private var focused: Bool
+    /// The focus was given to the preview once the window became key – only once per appearance, not
+    /// again after every switch to a panel or another app.
+    @State private var initialFocusDone = false
+    @Environment(\.controlActiveState) private var controlActiveState
 
     var body: some View {
         @Bindable var store = store
@@ -81,7 +89,27 @@ private struct Gallery: View {
                 .fixedSize(horizontal: false, vertical: true)
                 actions(wallpaper)
             }
-            .task(id: [wallpaper.id, String(store.menuOpenCount), store.collection.rawValue]) { await store.preview(for: wallpaper) }
+            // Also once a download for the preview ends – it may have been started before the menu was reopened
+            .task(id: [
+                wallpaper.id, String(store.menuOpenCount), store.collection.rawValue, "\(store.isLoadingPreviewDownload(wallpaper))",
+            ]) {
+                await store.preview(for: wallpaper)
+            }
+            .defaultFocus($focused, true)
+            // Once the popover or window is key – focus set before that is lost
+            .onChange(of: controlActiveState, initial: true) { _, state in
+                guard state == .key, !initialFocusDone else { return }
+                initialFocusDone = true
+                DispatchQueue.main.async { focused = true }
+            }
+            // Arrive here from the focused preview, or from a focused button or text that doesn't use them
+            .onKeyPress(.leftArrow) { page(1, enabled: store.canShowOlder) }
+            .onKeyPress(.rightArrow) { page(-1, enabled: store.canShowNewer) }
+            .onDisappear {
+                for task in previewTasks { task.cancel() }
+                previewTasks = []
+                initialFocusDone = false
+            }
         } else {
             ContentUnavailableView {
                 Label(store.refreshing ? "Loading…" : "No images yet", systemImage: "photo")
@@ -97,25 +125,37 @@ private struct Gallery: View {
         Rectangle()
             .fill(.quaternary)
             .frame(width: Layout.previewWidth, height: Layout.previewWidth * 9 / 16)
+            // The paging target: no system ring (it isn't a control; the buttons keep theirs), but a
+            // highlight while it has the focus and the keyboard is used to navigate (see below)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focused)
             .overlay {
                 if let image = store.previews[wallpaper.id] {
                     Image(nsImage: image).resizable().scaledToFill().transition(.opacity)
                         .accessibilityLabel(wallpaper.title)
+                } else if store.isLoadingPreviewDownload(wallpaper) {
+                    ProgressView().controlSize(.small)
                 } else if store.failedPreviews.contains(wallpaper.id) {
-                    Button("Retry", systemImage: "arrow.clockwise") { Task { await store.preview(for: wallpaper, download: true) } }
+                    Button("Retry", systemImage: "arrow.clockwise") { loadPreview(wallpaper) }
                 } else if store.needsPreviewDownload(wallpaper) {
                     // Spotlight has no small previews – load the 4K image only when asked
-                    Button("Show Preview (4K, ~4 MB)", systemImage: "arrow.down.circle") {
-                        Task { await store.preview(for: wallpaper, download: true) }
-                    }
+                    Button("Show Preview (4K, ~4 MB)", systemImage: "arrow.down.circle") { loadPreview(wallpaper) }
                 } else {
                     ProgressView().controlSize(.small)
                 }
             }
             .clipShape(.rect(cornerRadius: 12))
+            .overlay {
+                if focused && NSApp.isFullKeyboardAccessEnabled {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(.tint, lineWidth: 3)
+                }
+            }
             .contentShape(.rect)
             // Double-click only: single clicks next to the arrows must not open the image
             .onTapGesture(count: 2) { Task { await store.openFullSize() } }
+            // A click takes the focus back (e.g. from the selectable caption), so ← / → browse again
+            .onTapGesture { focused = true }
             .help("Double-click to open full size")
             .accessibilityElement(children: .contain)
             .accessibilityAction(named: "Open full size") { Task { await store.openFullSize() } }
@@ -154,6 +194,18 @@ private struct Gallery: View {
             .animation(.easeInOut(duration: 0.2), value: store.previews[wallpaper.id] != nil)
     }
 
+    /// A load started earlier for another image keeps going (it shows up when browsing back).
+    private func loadPreview(_ wallpaper: Wallpaper) {
+        previewTasks.append(Task { await store.preview(for: wallpaper, download: true) })
+    }
+
+    /// ← / → browse, like the pager buttons.
+    private func page(_ offset: Int, enabled: Bool) -> KeyPress.Result {
+        guard enabled else { return .ignored }
+        store.select(offset: offset)
+        return .handled
+    }
+
     private func pager(_ symbol: String, label: LocalizedStringKey, offset: Int, enabled: Bool) -> some View {
         Button {
             store.select(offset: offset)
@@ -166,7 +218,6 @@ private struct Gallery: View {
         // Generous hit area around the visible button
         .frame(width: 56, height: 96)
         .contentShape(.rect)
-        .keyboardShortcut(offset > 0 ? .leftArrow : .rightArrow, modifiers: [])
         .opacity(enabled ? 1 : 0)
         .disabled(!enabled)
         .accessibilityHidden(!enabled)
@@ -176,10 +227,13 @@ private struct Gallery: View {
     private func actions(_ wallpaper: Wallpaper) -> some View {
         HStack(spacing: 6) {
             // Uses the desktop state the store read on opening the menu and after changes – no live query per redraw
+            // The title may shrink a little rather than be cut off (longer in German)
             if store.isOnDesktop(wallpaper) {
                 Label("Current wallpaper", systemImage: "checkmark").foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
             } else {
                 Button("Set as Wallpaper") { store.applyCurrent() }
+                    .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                     .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(store.isApplying)
@@ -187,8 +241,8 @@ private struct Gallery: View {
             }
             if store.hasMultipleDisplays {
                 Menu {
-                    ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { index, screen in
-                        Button(Self.displayName(screen, index: index)) { store.applyCurrent(on: screen) }
+                    ForEach(store.displays) { display in
+                        Button(display.name) { store.applyCurrent(onDisplay: display) }
                     }
                 } label: {
                     Image(systemName: "display.2")
@@ -200,28 +254,25 @@ private struct Gallery: View {
                 .help("Set on one display")
                 .accessibilityLabel("Set on one display")
             }
-            Spacer()
+            Spacer(minLength: 0)
             if store.busy { ProgressView().controlSize(.small) }
-            iconButton("shuffle", "Random Wallpaper") { Task { await store.applyRandom() } }
-            iconButton("arrow.up.left.and.arrow.down.right", "Open full size") { Task { await store.openFullSize() } }
-            iconButton("info.circle", "Learn more") { store.openInfo() }
-                .disabled(wallpaper.infoURL == nil)
-            iconButton("square.and.arrow.down", "Save a copy… (⌘S)") { Task { await store.saveCopy() } }
-                .keyboardShortcut("s")
-            iconButton("folder", "Show in Finder") { Task { await store.revealInFinder() } }
-            iconButton("arrow.clockwise", "Refresh now (⌘R)") { store.refresh(force: true) }
-                .keyboardShortcut("r")
-                .disabled(store.refreshing)
+            // Close together: seven icons, the title and the display menu share the width
+            HStack(spacing: 2) {
+                iconButton("sun.max", "Set Image of the Day") { Task { await store.applyNewest() } }
+                iconButton("shuffle", "Random Wallpaper") { Task { await store.applyRandom() } }
+                iconButton("arrow.up.left.and.arrow.down.right", "Open full size") { Task { await store.openFullSize() } }
+                iconButton("info.circle", "Learn more") { store.openInfo() }
+                    .disabled(wallpaper.infoURL == nil)
+                iconButton("square.and.arrow.down", "Save a copy… (⌘S)") { Task { await store.saveCopy() } }
+                    .keyboardShortcut("s")
+                iconButton("folder", "Show in Finder") { Task { await store.revealInFinder() } }
+                iconButton("arrow.clockwise", "Refresh now (⌘R)") { store.refresh(force: true) }
+                    .keyboardShortcut("r")
+                    .disabled(store.refreshing)
+            }
+            .fixedSize()
         }
         .font(.callout)
-    }
-
-    /// Two monitors of the same model have the same name; the main one is marked, others numbered.
-    static func displayName(_ screen: NSScreen, index: Int) -> String {
-        let screens = NSScreen.screens
-        let name = screen.localizedName
-        if index == 0 { return String(localized: "\(name) (main display)") }
-        return screens.filter({ $0.localizedName == name }).count > 1 ? "\(name) \(index + 1)" : name
     }
 
     private func iconButton(_ symbol: String, _ help: LocalizedStringKey, action: @escaping () -> Void) -> some View {

@@ -1,7 +1,7 @@
 import AppKit
 import os
 
-let log = Logger(subsystem: "io.github.spielkind.wallglobe", category: "app")
+nonisolated let log = Logger(subsystem: "io.github.spielkind.wallglobe", category: "app")
 
 /// Where downloaded images live and how they're put on the desktop.
 enum Desktop {
@@ -33,10 +33,13 @@ enum Desktop {
     }
 
     private static func uuid(of screen: NSScreen) -> String {
-        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
-            let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue()
-        else { return screen.localizedName }
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(number(of: screen))?.takeRetainedValue() else { return screen.localizedName }
         return CFUUIDCreateString(nil, uuid) as String
+    }
+
+    /// The display's number while it is connected (`kCGNullDirectDisplay` if unknown).
+    static func number(of screen: NSScreen) -> CGDirectDisplayID {
+        screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? kCGNullDirectDisplay
     }
 
     /// Sets the image on every screen. Keeps going if one screen fails and reports the first error.
@@ -95,8 +98,9 @@ enum Desktop {
     /// Wallpapers Wallglobe may replace when re-applying on other Spaces and displays: the macOS default,
     /// pictures that definitely no longer exist and Wallglobe's own images in its folder(s). Everything
     /// else – including Apple pictures and pictures the sandbox can't see – was chosen by the user.
+    /// A screen whose wallpaper can't be read (`nil`) is left alone: it may show anything.
     nonisolated static func isReplaceable(_ url: URL?, ownFolders: [URL]) -> Bool {
-        guard let url else { return true }
+        guard let url else { return false }
         if isDefaultWallpaper(url) || isMissing(url) { return true }
         let folder = url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
         let inOwnFolder = ownFolders.contains { $0.standardizedFileURL.path(percentEncoded: false) == folder }
@@ -107,6 +111,13 @@ enum Desktop {
     nonisolated static func isMissing(_ url: URL) -> Bool {
         var info = stat()
         return lstat(url.path(percentEncoded: false), &info) != 0 && errno == ENOENT
+    }
+
+    /// A folder that can be opened and listed right now (not on an unmounted volume or out of the sandbox's reach).
+    nonisolated static func isReadableFolder(_ path: String) -> Bool {
+        guard let folder = opendir(path) else { return false }
+        closedir(folder)
+        return true
     }
 
     /// Our files are named `yyyy-MM-dd_<source>_<name>-<hash>_<uhd|hd>.jpg` (ASCII only), dimmed variants
@@ -147,28 +158,200 @@ enum Desktop {
         return "\(info.st_dev):\(info.st_ino)"
     }
 
-    /// File I/O off the main thread.
+    /// File I/O off the main thread. Writes a temporary file, then moves it into place only if nothing
+    /// is there yet: complete files only, and never replacing a file someone else put there meanwhile.
     @concurrent
     nonisolated static func write(_ data: Data, to url: URL) async throws {
+        let (partial, _) = try await writePartial(data, for: url)
+        try await publish(partial, to: url)
+    }
+
+    /// First half of `write`: the complete temporary file next to `url` and its identity. The identity
+    /// stays the same when `publish` renames it, so it can be recorded as Wallglobe's before the file
+    /// appears under its real name (a crash in between leaves no unrecorded file).
+    @concurrent
+    nonisolated static func writePartial(_ data: Data, for url: URL) async throws -> (partial: URL, identity: String) {
         let folder = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        // Write a temporary file, then move it into place only if nothing is there yet: complete files
-        // only, and never replacing a file someone else put there in the meantime
-        let partial = folder.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).partial")
-        defer { try? FileManager.default.removeItem(at: partial) }
-        try data.write(to: partial)
-        try moveIntoPlace(partial, url)
+        let partial = partialURL(for: url)
+        do {
+            try data.write(to: partial, options: .withoutOverwriting)
+            guard let identity = fileIdentity(partial) else { throw CocoaError(.fileWriteUnknown) }
+            return (partial, identity)
+        } catch {
+            unlinkFile(partial)
+            throw error
+        }
+    }
+
+    /// Second half of `write`: moves the temporary file into place, or removes it if that fails.
+    @concurrent
+    nonisolated static func publish(_ partial: URL, to url: URL) async throws {
+        do { try moveIntoPlace(partial, url) } catch {
+            unlinkFile(partial)
+            throw error
+        }
+    }
+
+    /// `.<name>.<UUID>.partial` next to the file.
+    nonisolated static func partialURL(for url: URL) -> URL {
+        url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).partial")
+    }
+
+    /// Removes a temporary file of our own. `unlink` never removes a folder, and removes a link, not its target.
+    nonisolated static func unlinkFile(_ url: URL) {
+        _ = unlink(url.path(percentEncoded: false))
+    }
+
+    /// Deletes files Wallglobe wrote (path → identity) off the main thread; returns the paths removed.
+    @concurrent
+    nonisolated static func removeOwnFiles(_ files: [String: String]) async -> Set<String> {
+        Set(files.filter { removeOwnFile(URL(filePath: $0.key), identity: $0.value) }.keys)
+    }
+
+    /// A private folder (0700) next to the files, where a file is moved before it is checked and deleted.
+    nonisolated static let trashName = ".wallglobe-trash"
+
+    /// Deletes a file Wallglobe wrote – only if the path still is that very file (`identity`, see
+    /// `fileIdentity`) and a regular file. Never recursive: a folder or link is never removed.
+    /// Checking and then deleting by name would leave a gap in which another file could take the name.
+    /// So the entry is first moved (atomically, relative to the open folder) into `trashName` as
+    /// `<name>.<UUID>` and checked there: only the recorded file is deleted, anything else is put back (see
+    /// `restore`). `beforeMoving` and `ignoresOwnership` are for tests.
+    @discardableResult
+    nonisolated static func removeOwnFile(
+        _ url: URL, identity: String, beforeMoving: () -> Void = {}, ignoresOwnership: (Int32) -> Bool = volumeIgnoresOwnership
+    ) -> Bool {
+        let folder = open(url.deletingLastPathComponent().path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard folder >= 0 else { return false }
+        defer { close(folder) }
+        let name = url.lastPathComponent
+        // Nothing is moved unless it looks like the recorded file
+        guard isFile(name, in: folder, identity: identity), let trash = openTrash(in: folder, ignoresOwnership: ignoresOwnership)
+        else { return false }
+        defer {
+            close(trash)
+            _ = unlinkat(folder, trashName, AT_REMOVEDIR)  // only removed when empty
+        }
+        beforeMoving()
+        let staged = "\(name).\(UUID().uuidString)"
+        guard renameatx_np(folder, name, trash, staged, UInt32(RENAME_EXCL)) == 0 else { return false }
+        if isFile(staged, in: trash, identity: identity) { return unlinkat(trash, staged, 0) == 0 }
+        // Another file took the name meanwhile: it goes back, untouched
+        restore(staged, from: trash, to: folder)
+        return false
+    }
+
+    /// Puts an entry of the trash back into the folder under its name (`<name>.<UUID>` → `<name>`, never
+    /// replacing anything). If that name is taken meanwhile, it gets a name of its own next to it –
+    /// `<name> (recovered <time>).<extension>` – rather than staying hidden in the trash.
+    @discardableResult
+    nonisolated private static func restore(_ staged: String, from trash: Int32, to folder: Int32) -> Bool {
+        let name = originalName(ofStaged: staged)
+        if renameatx_np(trash, staged, folder, name, UInt32(RENAME_EXCL)) == 0 { return true }
+        guard errno == EEXIST else {
+            let code = errno
+            log.error("Could not put a file back from \(trashName, privacy: .public): \(code, privacy: .public)")
+            return false
+        }
+        let ext = (name as NSString).pathExtension, stem = (name as NSString).deletingPathExtension
+        let now = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: .now)
+        let stamp = String(
+            format: "%04d-%02d-%02d %02d.%02d.%02d", now.year ?? 0, now.month ?? 0, now.day ?? 0, now.hour ?? 0, now.minute ?? 0,
+            now.second ?? 0)
+        for attempt in 0..<10 {
+            let suffix = attempt == 0 ? stamp : "\(stamp)-\(attempt + 1)"
+            let recovered = ext.isEmpty ? "\(stem) (recovered \(suffix))" : "\(stem) (recovered \(suffix)).\(ext)"
+            if renameatx_np(trash, staged, folder, recovered, UInt32(RENAME_EXCL)) == 0 {
+                log.notice("A file from \(trashName, privacy: .public) was put back under another name: its name was taken")
+                return true
+            }
+            guard errno == EEXIST else { break }
+        }
+        let code = errno
+        log.error("Could not put a file back from \(trashName, privacy: .public): \(code, privacy: .public)")
+        return false
+    }
+
+    /// `<name>.<UUID>` → `<name>`; anything else (not staged by this version) keeps its name.
+    nonisolated static func originalName(ofStaged staged: String) -> String {
+        guard let dot = staged.lastIndex(of: "."), dot != staged.startIndex,
+            UUID(uuidString: String(staged[staged.index(after: dot)...])) != nil
+        else { return staged }
+        return String(staged[..<dot])
+    }
+
+    /// Puts back what a crash or forced quit left in the folder's trash (between moving a file there and
+    /// deleting or restoring it) – nothing in it is deleted, since it can't be told apart from a file
+    /// that took the name. Then removes the trash if it is empty.
+    @concurrent
+    nonisolated static func recoverTrash(
+        in folderURL: URL, ignoresOwnership: @Sendable (Int32) -> Bool = volumeIgnoresOwnership
+    ) async {
+        let folder = open(folderURL.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard folder >= 0 else { return }
+        defer { close(folder) }
+        guard let trash = openTrash(in: folder, create: false, ignoresOwnership: ignoresOwnership) else { return }
+        defer {
+            close(trash)
+            _ = unlinkat(folder, trashName, AT_REMOVEDIR)
+        }
+        let names =
+            (try? FileManager.default.contentsOfDirectory(atPath: folderURL.appending(path: trashName).path(percentEncoded: false))) ?? []
+        for name in names { restore(name, from: trash, to: folder) }
+    }
+
+    /// Whether `name` in the open folder is a regular file with this identity (links are not followed).
+    nonisolated private static func isFile(_ name: String, in folder: Int32, identity: String) -> Bool {
+        var info = stat()
+        return fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 && (info.st_mode & S_IFMT) == S_IFREG
+            && "\(info.st_dev):\(info.st_ino)" == identity
+    }
+
+    /// Opens (or creates) `trashName` in the open folder – never a link, only a real folder, and one of this
+    /// user that nobody else can access unless the volume doesn't keep ownership and permissions at all
+    /// (exFAT and FAT drives: there every file looks like the user's, with made-up permissions). A trash
+    /// created here that fails the checks is removed again (if empty).
+    nonisolated private static func openTrash(in folder: Int32, create: Bool = true, ignoresOwnership: (Int32) -> Bool) -> Int32? {
+        var created = false
+        if create {
+            if mkdirat(folder, trashName, 0o700) == 0 { created = true } else if errno != EEXIST { return nil }
+        }
+        let trash = openat(folder, trashName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        var info = stat()
+        guard trash >= 0, fstat(trash, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+            ignoresOwnership(trash) || (info.st_uid == geteuid() && info.st_mode & 0o077 == 0)
+        else {
+            if trash >= 0 { close(trash) }
+            if created { _ = unlinkat(folder, trashName, AT_REMOVEDIR) }  // never a link: only removes a folder
+            return nil
+        }
+        return trash
+    }
+
+    /// Whether the volume of an open file ignores ownership (an external drive with "Ignore ownership on
+    /// this volume", or a file system without owners such as exFAT and FAT).
+    nonisolated static func volumeIgnoresOwnership(_ descriptor: Int32) -> Bool {
+        var info = statfs()
+        guard fstatfs(descriptor, &info) == 0 else { return false }
+        if info.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0 { return true }
+        let type = withUnsafeBytes(of: info.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return ["msdos", "exfat"].contains(type)
     }
 
     /// Removes temporary files (`.<own name>.<UUID>.partial`) a crash or a forced quit left behind while
-    /// writing. Called at launch, when nothing is being written. Other files are never touched.
+    /// writing. Only files older than `minimumAge` – a younger one may still be written right now
+    /// (downloads start at launch, too). Other files are never touched.
     @concurrent
-    nonisolated static func removeStalePartials(in folder: URL) async {
+    nonisolated static func removeStalePartials(in folder: URL, minimumAge: TimeInterval = 10 * 60, now: Date = .now) async {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
         for name in names where isStalePartial(name) {
             let url = folder.appending(path: name)
-            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
-            try? FileManager.default.removeItem(at: url)
+            var info = stat()
+            guard lstat(url.path(percentEncoded: false), &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { continue }
+            let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
+            guard now.timeIntervalSince(modified) >= minimumAge else { continue }
+            removeOwnFile(url, identity: "\(info.st_dev):\(info.st_ino)")
         }
     }
 
@@ -187,6 +370,18 @@ enum Desktop {
         guard renamex_np(partial.path(percentEncoded: false), url.path(percentEncoded: false), UInt32(RENAME_EXCL)) == 0 else {
             throw CocoaError(errno == EEXIST ? .fileWriteFileExists : .fileWriteUnknown)
         }
+    }
+
+    /// The names in a folder, listed off the main thread (it may be on a network drive). Empty if unreadable.
+    @concurrent
+    nonisolated static func fileNames(in folder: URL) async -> Set<String> {
+        Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [])
+    }
+
+    /// Reads a whole file off the main thread.
+    @concurrent
+    nonisolated static func read(_ url: URL) async throws -> Data {
+        try Data(contentsOf: url)
     }
 
     /// Copies a file atomically: an existing target is replaced by the complete copy or left untouched.

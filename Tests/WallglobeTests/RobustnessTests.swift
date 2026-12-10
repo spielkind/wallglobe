@@ -168,6 +168,24 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         #expect(!WallpaperClient.isTransient(CocoaError(.fileWriteNoPermission)))
     }
 
+    /// The transfer may end (completion, cancellation) before or after the caller starts waiting – it
+    /// must be resumed exactly once either way, never left hanging.
+    @Test func aTransferThatEndedBeforeWaitingStillReturns() async throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        // Never resumed: nothing is sent
+        let task = session.dataTask(with: URL(string: "https://www.bing.com/")!)
+        let collector = LimitedCollector(limit: 10)
+        collector.urlSession(session, task: task, didCompleteWithError: URLError(.timedOut))
+        collector.cancel()  // too late: the first end counts
+        await #expect(throws: URLError(.timedOut)) { try await collector.run(task) }
+        #expect(task.state == .suspended, "not started after it ended")
+
+        let cancelled = LimitedCollector(limit: 10)
+        cancelled.cancel()
+        await #expect(throws: URLError(.cancelled)) { try await cancelled.run(task) }
+    }
+
     @Test func onlyCompleteJPEGsOfSaneSizeAreImages() throws {
         let full = try jpeg()
         #expect(WallpaperClient.isImage(full))
@@ -234,7 +252,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let store = sandbox.store()
         #expect(store.source == .bing && store.menuBarSymbol == MenuBarSymbol.all[0].name)
         #expect(store.rotation == 0 && store.rotationPool == .recent)
-        #expect(store.prefs.date(.lastCheck) == nil && store.prefs.ownedFiles.isEmpty && store.prefs.screenFiles.isEmpty)
+        #expect(store.prefs.date(.lastCheck) == nil && store.ownedFiles.files.isEmpty && store.prefs.screenFiles.isEmpty)
         store.select(offset: 5)
         store.select(offset: -99)
         #expect(store.index == 0 && store.current == nil)

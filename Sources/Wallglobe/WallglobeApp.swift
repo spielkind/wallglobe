@@ -20,11 +20,14 @@ struct WallglobeApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    #if DEBUG
-        let store = Snapshot.isRequested ? Snapshot.makeStore() : WallpaperStore()
-    #else
-        let store = WallpaperStore()
-    #endif
+    let store: WallpaperStore = {
+        #if DEBUG
+            if let request = Snapshot.request { return Snapshot.makeStore(request) }
+        #endif
+        // A bare executable (`swift run`) has no bundle identifier and isn't the installed app: it runs on
+        // temporary settings and folders and never changes the desktop or the login item
+        return Bundle.main.bundleIdentifier == nil ? .temporary(name: "unbundled") : WallpaperStore()
+    }()
     private var statusItem: StatusItemController?
 
     override init() {
@@ -45,6 +48,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             showWindow()
         }
         store.start()
+    }
+
+    /// A favorites change waiting for the favorites file to be read again is made first (for up to 5 s).
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard store.waitingFavoriteChanges > 0 else { return .terminateNow }
+        Task {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while store.waitingFavoriteChanges > 0, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // History, favorites, archive and the record of Wallglobe's files are saved in the background; the
+        // last saves must not be lost
+        Library.waitForPendingWrites()
+        OwnedFiles.waitForPendingWrites()
+        store.removeTemporaryData()
     }
 
     /// A menu bar app keeps running when its popover or window closes.

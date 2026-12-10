@@ -131,7 +131,7 @@ import Testing
         let exported = FileManager.default.temporaryDirectory.appending(path: "2026-12-09_bing_A-0a1b2c3d_uhd.jpg")
         try Data("x".utf8).write(to: mine)
         let own = [dir]
-        #expect(Desktop.isReplaceable(nil, ownFolders: own))
+        #expect(!Desktop.isReplaceable(nil, ownFolders: own), "unreadable: may be anything, left alone")
         #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic"), ownFolders: own))
         #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/Wallpapers/.default/DefaultAerial.heic"), ownFolders: own))
         #expect(Desktop.isReplaceable(dir.appending(path: "gone.jpg"), ownFolders: own), "really missing")

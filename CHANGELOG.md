@@ -6,6 +6,78 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-10
+
+### Added
+- *Set Image of the Day* is now also a button in the gallery, so it works with the keyboard, VoiceOver and
+  when the menu bar icon is hidden.
+
+### Fixed
+- A background check that finds no network (e.g. right after wake) no longer counts as an attempt and pauses
+  checks for 10 minutes; it runs again as soon as a network is back – also if it comes back while the
+  failing check is still running – and missing favorites are fetched once the network is neither in Low
+  Data Mode nor expensive. Background checks and
+  downloads no longer wait for a network, so a download held up by Low Data Mode can't block *Set as Wallpaper*, and
+  asking for an image that is being downloaded in the background starts your own download – which the
+  background work then waits for, too.
+- Choosing the current custom folder again no longer drops access to it; a folder on an external or network
+  volume is picked up again once it is mounted, and resolving it never shows a prompt.
+- Cleanup only deletes files Wallglobe recorded itself, moves each one aside and checks it there before
+  deleting (a file that took its place meanwhile is put back, under a "recovered" name if needed, and
+  anything a crash left aside is put back at the next launch), also works on exFAT and FAT drives, never
+  deletes a folder, deletes nothing when
+  a history can't be read, and no longer forgets a file written while it ran or one in a folder that is
+  unavailable.
+- An unreadable archive or favorites file is no longer overwritten; changing the favorites reads the file
+  again first and shows an error if it still can't be read, instead of silently not saving.
+- A download is recorded as Wallglobe's own before it gets its final name, in a file of its own in the app's
+  container that is flushed to disk first (if it can't be written, the file isn't either; while it can't be
+  read, nothing is deleted), so a crash can't orphan it. The record no longer lives in the settings, which
+  the system saves later; it is taken over once. Leftover partial downloads are only removed once they are
+  older than 10 minutes.
+- A wallpaper that macOS can't report is no longer replaced automatically.
+- Moving the folder, a random pick or rotation no longer overrides a wallpaper you set in the meantime.
+- Switching folders back and forth no longer keeps an extra access to the first folder.
+- Closing the menu stops loading a 4K Spotlight preview that nothing else needs; browsing away and back
+  or reopening the menu while it loads shows its progress and then the preview.
+- A download that is being cancelled is no longer joined by a new request.
+- Two quick favorites changes after the favorites file couldn't be read no longer lose one of them, and
+  quitting waits for them.
+- Library changes made right before quitting are saved.
+- Two writes of the same image share one write, so they no longer show an error or skip dimming.
+- A cancelled download can no longer hang.
+- Sleep, display sleep and fast user switching are tracked separately, so a background instance stays quiet
+  while another user is active.
+- Folder listing, copying, cleanup and library writes no longer block the menu.
+- The display menu follows displays being connected or rearranged, and sets the image on the display
+  chosen even if two identical monitors swapped places meanwhile.
+- Save and folder dialogs are no longer covered by the popover.
+- ← / → browse right after the menu opens and again after clicking the preview; buttons keep their focus
+  rings, the preview shows its focus when Keyboard navigation is on, and switching to another app or a
+  dialog and back no longer moves the focus.
+- The actions row no longer cuts off longer translations of *Set as Wallpaper*.
+- Hiding the Dock icon no longer closes the popover on a slow machine.
+- A preview that finishes late no longer changes the cache of a closed gallery.
+- `swift run` uses temporary settings and a folder of its own per run (never removed while the run is
+  going) and never changes the desktop.
+- German: fixed two translations.
+
+### Security
+- Releases verify the exact ZIP they ship: both architectures, and for each of them the signature,
+  designated requirement, entitlements and hardened runtime; resources, Siri phrases and a launch test: the
+  app starts, keeps running for 30 s and can be stopped (only its own process, by its PID).
+- A full re-run of the release workflow uses its own build, not the first attempt's.
+- The release gate requires a successful CI run for the tagged commit; a re-run of an already published
+  release doesn't download its build (which may have expired) and takes the cask checksum from the
+  published asset. If the release can't be looked up, the run fails instead of assuming it is unpublished.
+- CI artifacts are kept per run attempt.
+- Xcode is pinned in all workflows; zizmor also runs online in CI.
+
+### Changed
+- CI runs on `main` are never cancelled or replaced by a newer push.
+- The installer in `scripts/build.sh` keeps the old app until the new one has started.
+- `brew uninstall --zap` no longer lists a group container Wallglobe never used.
+
 ## [0.3.2] - 2026-12-10
 
 ### Fixed
@@ -99,7 +171,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/spielkind/wallglobe/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/spielkind/wallglobe/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/spielkind/wallglobe/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/spielkind/wallglobe/compare/v0.2.0...v0.3.0
