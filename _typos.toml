@@ -1,0 +1,9 @@
+# typos configuration – https://github.com/crate-ci/typos
+[default.extend-words]
+# in-toto attestation format (*.intoto.jsonl)
+intoto = "intoto"
+
+[default.extend-identifiers]
+# Bing feed field names
+fullstartdate = "fullstartdate"
+copyrightlink = "copyrightlink"

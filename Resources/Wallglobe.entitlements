@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- App Sandbox: the app can only do what is listed here -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- Download the feeds and images (outgoing HTTPS only, no server) -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- Default image folder ~/Pictures/Wallglobe -->
+	<key>com.apple.security.assets.pictures.read-write</key>
+	<true/>
+	<!-- "Save a copy…" and a custom folder, only where you choose in a dialog -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
+</dict>
+</plist>

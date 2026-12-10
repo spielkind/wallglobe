@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      # File checks, typos, actionlint, zizmor, shellcheck; the Swift and plist checks run on macOS below
+      - name: pre-commit
+        run: uvx pre-commit run --all-files --show-diff-on-failure
+        env:
+          SKIP: gitleaks,swift-format,plutil
+
+  secrets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # scan all commits of a push / pull request
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
+
+  build:
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # build number = commit count
+          persist-credentials: false
+      - run: xcodebuild -version && swift --version
+      - name: swift format
+        run: swift format lint --strict --recursive Sources Tests Package.swift
+      - name: plutil
+        run: plutil -lint Resources/Info.plist Resources/Wallglobe.entitlements
+      - name: Tests
+        run: swift test
+      - name: Build app (universal)
+        run: scripts/build.sh dist
+        env:
+          UNIVERSAL: "1"
+      - name: Check bundle
+        run: |
+          lipo -archs build/app.noindex/Wallglobe.app/Contents/MacOS/Wallglobe
+          codesign -d --entitlements - -r- build/app.noindex/Wallglobe.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Wallglobe-${{ github.sha }}
+          path: build/Wallglobe-*.zip
+          if-no-files-found: error
+          retention-days: 14

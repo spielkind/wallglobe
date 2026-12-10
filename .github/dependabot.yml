@@ -1,0 +1,32 @@
+version: 2
+updates:
+  # The app has no dependencies; only the CI actions and pre-commit hooks are updated.
+  # New versions are only proposed after a cooldown of 7 days (supply-chain safety).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+    labels: [dependencies, github_actions]
+
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      pre-commit:
+        patterns: ["*"]
+    commit-message:
+      prefix: chore
+    labels: [dependencies]

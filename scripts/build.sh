@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Builds Wallglobe.app from source.
+#   scripts/build.sh            build build/app.noindex/Wallglobe.app
+#   scripts/build.sh install    build, move to /Applications and launch
+#   scripts/build.sh dist       build and package build/Wallglobe-<version>.zip
+# Env: VERSION (default: from Resources/Info.plist), BUILD_NUMBER, UNIVERSAL=1 (arm64 + x86_64;
+#      default: this Mac's architecture)
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+if ! xcrun --find actool >/dev/null 2>&1; then
+  echo "error: needs Xcode 26 or later (the Command Line Tools lack SwiftUI's macros and actool)." >&2
+  echo "       Install it from the App Store, then: sudo xcode-select -s /Applications/Xcode.app" >&2
+  exit 1
+fi
+# *.noindex: Spotlight and Launchpad ignore the build output, so only /Applications/Wallglobe.app shows up
+APP=build/app.noindex/Wallglobe.app
+BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' Resources/Info.plist)
+PLIST=Resources/Info.plist
+VERSION=${VERSION:-$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$PLIST")}
+BUILD_NUMBER=${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
+
+if [[ "${UNIVERSAL:-0}" == 1 ]]; then archs=(--arch arm64 --arch x86_64); else archs=(--arch "$(uname -m)"); fi
+
+echo "→ Building Wallglobe $VERSION ($BUILD_NUMBER)"
+swift build -c release "${archs[@]}" --product Wallglobe
+BIN=$(swift build -c release "${archs[@]}" --show-bin-path)/Wallglobe
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/Wallglobe"
+cp "$PLIST" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString $VERSION" -c "Set CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
+
+# App icon (Liquid Glass): compiles the Icon Composer file into Assets.car + AppIcon.icns
+xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" \
+  --app-icon AppIcon --platform macosx --minimum-deployment-target 26.0 \
+  --output-partial-info-plist build/icon-info.plist --output-format human-readable-text \
+  --errors --warnings
+
+# Ad-hoc signature with hardened runtime and the sandbox entitlements (free, no Apple account).
+# An ad-hoc signature's default requirement is the code hash, which changes with every build – macOS
+# would then treat each update as a different app (sandbox container, folder access, login item).
+# Pinning the requirement to the bundle identifier keeps the identity stable across updates.
+codesign --force --options runtime --timestamp=none \
+  --entitlements Resources/Wallglobe.entitlements \
+  --requirements "=designated => identifier \"$BUNDLE_ID\"" --sign - "$APP"
+codesign --verify --strict --verbose=1 "$APP"
+echo "✓ $APP ($(du -sh "$APP" | cut -f1))"
+
+case "${1:-}" in
+  install)
+    TARGET=/Applications/Wallglobe.app
+    osascript -e "quit app id \"$BUNDLE_ID\"" 2>/dev/null || true
+    for _ in {1..20}; do pgrep -qf "$TARGET/Contents/MacOS/Wallglobe" || break; sleep 0.25; done
+    # Swap in the new version; put the old one back if that fails
+    BACKUP=$(mktemp -d)/Wallglobe.app
+    if [[ -d "$TARGET" ]]; then mv "$TARGET" "$BACKUP"; fi
+    if ! mv "$APP" "$TARGET"; then
+      [[ -d "$BACKUP" ]] && mv "$BACKUP" "$TARGET"
+      echo "error: could not install to /Applications" >&2
+      exit 1
+    fi
+    rm -rf "$BACKUP"
+    open "$TARGET"
+    echo "✓ Installed to /Applications"
+    ;;
+  dist)
+    ZIP="build/Wallglobe-$VERSION.zip"
+    rm -f "$ZIP"
+    ditto -c -k --keepParent --sequesterRsrc "$APP" "$ZIP"
+    (cd build && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
+    echo "✓ $ZIP"
+    ;;
+esac
