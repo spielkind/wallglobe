@@ -12,14 +12,13 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     init(store: WallpaperStore) {
         self.store = store
         super.init()
-        // No autosaveName: macOS registers the item as "Item-0" when it is created, and menu bar managers
-        // like Bartender keep knowing it by that name – renaming it gave them a second, orphaned entry.
-        // "Item-0" is also what SwiftUI's MenuBarExtra used in 0.1, so the item stays the same one.
+        // The system-assigned autosave name stays: macOS and menu bar managers like Bartender remember an
+        // item by it, and renaming it (as 0.2 did) leaves them a second, orphaned entry. Like other status
+        // items there is no accessibility title either – VoiceOver reads the image description.
         if let button = item.button {
             button.target = self
             button.action = #selector(clicked)
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
-            button.setAccessibilityTitle("Wallglobe")
         }
         popover.behavior = .transient
         popover.delegate = self
@@ -38,8 +37,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         }
     }
 
-    /// A template image with its own description: VoiceOver and menu bar managers know the item as
-    /// "Wallglobe", not by the symbol's name.
+    /// A template image with its own description: VoiceOver reads "Wallglobe", not the symbol's name.
     static func image(_ symbol: String) -> NSImage {
         let image =
             NSImage(systemSymbolName: symbol, accessibilityDescription: "Wallglobe")

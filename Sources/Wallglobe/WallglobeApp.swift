@@ -37,7 +37,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #if DEBUG
             if Snapshot.runIfRequested(store) { return }
         #endif
-        statusItem = StatusItemController(store: store)
+        if Bundle.main.bundleIdentifier != nil {
+            statusItem = StatusItemController(store: store)
+        } else {
+            // A bare executable (`swift run`, a debug build) has no bundle identifier: menu bar managers
+            // would remember its status item as another app's for good. It shows the window instead.
+            showWindow()
+        }
         store.start()
     }
 
