@@ -6,7 +6,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-09
+## [0.1.0] - 2026-12-10
 
 ### Added
 - Menu bar app with a large preview of the image of the day (double-click or ⤢ to open it full size),
