@@ -68,14 +68,24 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         popover.contentViewController = controller
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        raiseAboveMenuBar(controller.view.window)
         controller.view.window?.makeKey()
         button.highlight(true)
     }
 
     var isPopoverShown: Bool { popover.isShown }
 
+    /// AppKit puts the popover at the menu bar's own window level, and menu bar managers like Bartender
+    /// take every window there for a menu bar item – the open popover showed up as a second Wallglobe
+    /// icon. One level up, where SwiftUI's MenuBarExtra and menus put theirs.
+    private func raiseAboveMenuBar(_ window: NSWindow?) {
+        guard let window, window.level < .popUpMenu else { return }
+        window.level = .popUpMenu
+    }
+
     /// Again once shown: the button un-highlights itself when the click (or menu) that opened it ends.
     func popoverDidShow(_ notification: Notification) {
+        raiseAboveMenuBar(popover.contentViewController?.view.window)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.popover.isShown else { return }
             self.item.button?.highlight(true)

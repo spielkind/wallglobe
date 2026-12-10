@@ -160,6 +160,28 @@ enum Desktop {
         try moveIntoPlace(partial, url)
     }
 
+    /// Removes temporary files (`.<own name>.<UUID>.partial`) a crash or a forced quit left behind while
+    /// writing. Called at launch, when nothing is being written. Other files are never touched.
+    @concurrent
+    nonisolated static func removeStalePartials(in folder: URL) async {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
+        for name in names where isStalePartial(name) {
+            let url = folder.appending(path: name)
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// `.2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg.<UUID>.partial`
+    nonisolated static func isStalePartial(_ name: String) -> Bool {
+        guard name.hasPrefix("."), name.hasSuffix(".partial") else { return false }
+        let inner = name.dropFirst().dropLast(".partial".count)
+        guard let dot = inner.lastIndex(of: "."), UUID(uuidString: String(inner[inner.index(after: dot)...])) != nil else {
+            return false
+        }
+        return isOwnFileName(String(inner[..<dot]))
+    }
+
     /// Moves a complete temporary file to its place – only if nothing is there yet.
     nonisolated static func moveIntoPlace(_ partial: URL, _ url: URL) throws {
         guard renamex_np(partial.path(percentEncoded: false), url.path(percentEncoded: false), UInt32(RENAME_EXCL)) == 0 else {

@@ -6,6 +6,16 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-10
+
+### Fixed
+- Opening the menu made Bartender and other menu bar managers show a second Wallglobe icon (the menu's
+  window was at the menu bar's own level)
+- Temporary files that a crash or forced quit left behind while downloading are removed at launch
+
+### Changed
+- CI starts the packaged app as a smoke test, and tests read data stored by 0.1.1 and 0.2.0
+
 ## [0.3.0] - 2026-12-10
 
 ### Changed
@@ -80,7 +90,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/spielkind/wallglobe/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/spielkind/wallglobe/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/spielkind/wallglobe/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/spielkind/wallglobe/compare/v0.1.0...v0.1.1

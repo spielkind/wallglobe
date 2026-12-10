@@ -69,6 +69,20 @@ jobs:
         run: scripts/build.sh dist
         env:
           UNIVERSAL: "1"
+      # The packaged app starts, sets itself up and keeps running (catches crashes and an app that quits
+      # by itself); it is then quit like at logout
+      - name: Smoke test
+        run: |
+          open build/app.noindex/Wallglobe.app
+          sleep 30
+          pid=$(pgrep -f 'Wallglobe.app/Contents/MacOS/Wallglobe' || true)
+          if [[ -z "$pid" ]]; then
+            echo "::error::Wallglobe is not running 30 s after launch"
+            log show --last 2m --predicate 'process == "Wallglobe"' --style compact | tail -40
+            find ~/Library/Logs/DiagnosticReports -iname "*wallglobe*" -print 2>/dev/null || true
+            exit 1
+          fi
+          kill "$pid"
       - name: Check bundle
         run: |
           lipo -archs build/app.noindex/Wallglobe.app/Contents/MacOS/Wallglobe

@@ -11,7 +11,9 @@ let package = Package(
         ),
         .testTarget(
             name: "WallglobeTests",
-            dependencies: ["Wallglobe"]
+            dependencies: ["Wallglobe"],
+            // Data as earlier versions stored it, for migration tests
+            resources: [.copy("Fixtures")]
         ),
     ]
 )

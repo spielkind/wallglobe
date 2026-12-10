@@ -354,3 +354,73 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         #expect(image.width == 20 && image.height == 40)
     }
 }
+
+/// Data as earlier versions wrote it (Fixtures/) must keep working after an update.
+@Suite @MainActor struct MigrationTests {
+    func fixtures(_ version: String) throws -> URL {
+        try #require(Bundle.module.url(forResource: "Fixtures/\(version)", withExtension: nil))
+    }
+
+    func install(_ version: String, into sandbox: TestSandbox) throws {
+        try FileManager.default.createDirectory(
+            at: sandbox.library.directory.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: try fixtures(version), to: sandbox.library.directory)
+    }
+
+    @Test func dataOf011IsReadAndArchived() throws {
+        // Settings as 0.1.1 stored them
+        let sandbox = TestSandbox(defaults: [
+            "source": "bing", "market": "de-DE", "uhd": false, "keepArchive": false, "menuBarSymbol": "mountain.2",
+            "appliedID": "bing-OHR.CheshireDeer_DE-DE7311699329", "lastCheck": 818_550_000.0,
+        ])
+        defer { sandbox.remove() }
+        try install("v0.1.1", into: sandbox)
+        let store = sandbox.store()
+        #expect(store.history.count == 8 && store.history.first?.name == "CheshireDeer")
+        #expect(!store.uhd && !store.keepArchive && store.menuBarSymbol == "mountain.2" && store.rotation == 0)
+        #expect(store.favorites.isEmpty && store.prefs.date(.lastCheck) != nil)
+        // What start() does for data from before the archive existed
+        store.library.addToArchive(store.library.allHistories() + store.favorites)
+        #expect(sandbox.library.archive.count == 8)
+        #expect(store.wallpaper(withID: "bing-OHR.CheshireDeer_DE-DE7311699329")?.title.isEmpty == false)
+    }
+
+    @Test func dataOf020KeepsFavoritesAndArchive() throws {
+        let sandbox = TestSandbox(defaults: ["source": "bing", "market": "de-DE", "rotation": 180, "rotationPool": "favorites"])
+        defer { sandbox.remove() }
+        try install("v0.2.0", into: sandbox)
+        let store = sandbox.store()
+        #expect(store.history.count == 8 && store.favorites.map(\.name) == ["LaplandTree", "BNPsunrise"])
+        #expect(store.rotation == 180 && store.rotationPool == .favorites && store.pool(.favorites).count == 2)
+        #expect(sandbox.library.archive.count == 8)
+    }
+}
+
+@Suite struct InterruptedWriteTests {
+    @Test(arguments: [
+        (".2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg.\(UUID().uuidString).partial", true),
+        (".2026-12-10_bing_Deer-1a2b3c4d_uhd_dim.heic.\(UUID().uuidString).partial", true),
+        (".2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg.partial", false),  // no UUID: not ours
+        (".mine.jpg.\(UUID().uuidString).partial", false),  // not our naming scheme
+        (".DS_Store", false),
+        ("2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg", false),
+    ])
+    func stalePartials(name: String, stale: Bool) {
+        #expect(Desktop.isStalePartial(name) == stale)
+    }
+
+    @Test func onlyLeftoverTemporaryFilesAreRemoved() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let leftover = ".2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg.\(UUID().uuidString).partial"
+        let kept = ["2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg", ".mine.jpg.\(UUID().uuidString).partial", "notes.txt"]
+        for name in [leftover] + kept { try Data("x".utf8).write(to: dir.appending(path: name)) }
+        // A folder with a matching name is not a file and stays
+        let folderName = ".2026-12-10_bing_Deer-1a2b3c4d_hd.jpg.\(UUID().uuidString).partial"
+        try FileManager.default.createDirectory(at: dir.appending(path: folderName), withIntermediateDirectories: false)
+
+        await Desktop.removeStalePartials(in: dir)
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: dir.path)) == Set(kept + [folderName]))
+    }
+}
