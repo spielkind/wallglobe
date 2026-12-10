@@ -56,8 +56,8 @@ struct MenuView: View {
 
 private struct Gallery: View {
     @Environment(WallpaperStore.self) private var store
-    /// Previews loaded on request, per image; all cancelled when the menu closes.
-    @State private var previewTasks: [String: Task<Void, Never>] = [:]
+    /// Previews loaded on request; all cancelled when the menu closes.
+    @State private var previewTasks: [Task<Void, Never>] = []
     /// The preview takes the keyboard focus when the gallery appears, so ← / → browse right away.
     @FocusState private var focused: Bool
     /// The focus was given to the preview once the window became key – only once per appearance, not
@@ -89,21 +89,25 @@ private struct Gallery: View {
                 .fixedSize(horizontal: false, vertical: true)
                 actions(wallpaper)
             }
-            .task(id: [wallpaper.id, String(store.menuOpenCount), store.collection.rawValue]) { await store.preview(for: wallpaper) }
+            // Also once a download for the preview ends – it may have been started before the menu was reopened
+            .task(id: [
+                wallpaper.id, String(store.menuOpenCount), store.collection.rawValue, "\(store.isLoadingPreviewDownload(wallpaper))",
+            ]) {
+                await store.preview(for: wallpaper)
+            }
             .defaultFocus($focused, true)
             // Once the popover or window is key – focus set before that is lost
-            .onAppear { DispatchQueue.main.async { focused = true } }
-            .onChange(of: controlActiveState) { _, state in
+            .onChange(of: controlActiveState, initial: true) { _, state in
                 guard state == .key, !initialFocusDone else { return }
                 initialFocusDone = true
-                focused = true
+                DispatchQueue.main.async { focused = true }
             }
             // Arrive here from the focused preview, or from a focused button or text that doesn't use them
             .onKeyPress(.leftArrow) { page(1, enabled: store.canShowOlder) }
             .onKeyPress(.rightArrow) { page(-1, enabled: store.canShowNewer) }
             .onDisappear {
-                for task in previewTasks.values { task.cancel() }
-                previewTasks = [:]
+                for task in previewTasks { task.cancel() }
+                previewTasks = []
                 initialFocusDone = false
             }
         } else {
@@ -130,10 +134,10 @@ private struct Gallery: View {
                 if let image = store.previews[wallpaper.id] {
                     Image(nsImage: image).resizable().scaledToFill().transition(.opacity)
                         .accessibilityLabel(wallpaper.title)
-                } else if store.failedPreviews.contains(wallpaper.id) {
-                    Button("Retry", systemImage: "arrow.clockwise") { loadPreview(wallpaper) }
                 } else if store.isLoadingPreviewDownload(wallpaper) {
                     ProgressView().controlSize(.small)
+                } else if store.failedPreviews.contains(wallpaper.id) {
+                    Button("Retry", systemImage: "arrow.clockwise") { loadPreview(wallpaper) }
                 } else if store.needsPreviewDownload(wallpaper) {
                     // Spotlight has no small previews – load the 4K image only when asked
                     Button("Show Preview (4K, ~4 MB)", systemImage: "arrow.down.circle") { loadPreview(wallpaper) }
@@ -192,7 +196,7 @@ private struct Gallery: View {
 
     /// A load started earlier for another image keeps going (it shows up when browsing back).
     private func loadPreview(_ wallpaper: Wallpaper) {
-        previewTasks[wallpaper.id] = Task { await store.preview(for: wallpaper, download: true) }
+        previewTasks.append(Task { await store.preview(for: wallpaper, download: true) })
     }
 
     /// ← / → browse, like the pager buttons.
@@ -238,7 +242,7 @@ private struct Gallery: View {
             if store.hasMultipleDisplays {
                 Menu {
                     ForEach(store.displays) { display in
-                        Button(display.name) { store.applyCurrent(onDisplay: display.id) }
+                        Button(display.name) { store.applyCurrent(onDisplay: display) }
                     }
                 } label: {
                     Image(systemName: "display.2")

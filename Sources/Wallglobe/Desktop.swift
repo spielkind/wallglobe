@@ -33,10 +33,13 @@ enum Desktop {
     }
 
     private static func uuid(of screen: NSScreen) -> String {
-        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
-            let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue()
-        else { return screen.localizedName }
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(number(of: screen))?.takeRetainedValue() else { return screen.localizedName }
         return CFUUIDCreateString(nil, uuid) as String
+    }
+
+    /// The display's number while it is connected (`kCGNullDirectDisplay` if unknown).
+    static func number(of screen: NSScreen) -> CGDirectDisplayID {
+        screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? kCGNullDirectDisplay
     }
 
     /// Sets the image on every screen. Keeps going if one screen fails and reports the first error.
@@ -108,6 +111,13 @@ enum Desktop {
     nonisolated static func isMissing(_ url: URL) -> Bool {
         var info = stat()
         return lstat(url.path(percentEncoded: false), &info) != 0 && errno == ENOENT
+    }
+
+    /// A folder that can be opened and listed right now (not on an unmounted volume or out of the sandbox's reach).
+    nonisolated static func isReadableFolder(_ path: String) -> Bool {
+        guard let folder = opendir(path) else { return false }
+        closedir(folder)
+        return true
     }
 
     /// Our files are named `yyyy-MM-dd_<source>_<name>-<hash>_<uhd|hd>.jpg` (ASCII only), dimmed variants

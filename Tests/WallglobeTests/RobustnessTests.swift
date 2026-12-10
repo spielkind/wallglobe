@@ -252,7 +252,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let store = sandbox.store()
         #expect(store.source == .bing && store.menuBarSymbol == MenuBarSymbol.all[0].name)
         #expect(store.rotation == 0 && store.rotationPool == .recent)
-        #expect(store.prefs.date(.lastCheck) == nil && store.prefs.ownedFiles.isEmpty && store.prefs.screenFiles.isEmpty)
+        #expect(store.prefs.date(.lastCheck) == nil && store.ownedFiles.files.isEmpty && store.prefs.screenFiles.isEmpty)
         store.select(offset: 5)
         store.select(offset: -99)
         #expect(store.index == 0 && store.current == nil)

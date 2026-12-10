@@ -50,9 +50,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.start()
     }
 
+    /// A favorites change waiting for the favorites file to be read again is made first (for up to 5 s).
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard store.waitingFavoriteChanges > 0 else { return .terminateNow }
+        Task {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while store.waitingFavoriteChanges > 0, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        // History, favorites and archive are saved in the background; the last saves must not be lost
+        // History, favorites, archive and the record of Wallglobe's files are saved in the background; the
+        // last saves must not be lost
         Library.waitForPendingWrites()
+        OwnedFiles.waitForPendingWrites()
         store.removeTemporaryData()
     }
 

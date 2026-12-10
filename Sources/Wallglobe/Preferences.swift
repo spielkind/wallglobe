@@ -5,8 +5,9 @@ struct Preferences {
     enum Key: String {
         case source, market, uhd, autoChange, keepArchive, showDockIcon, menuBarSymbol, folderBookmark
         case rotation, rotationPool, perDisplay, dimInDarkMode
-        case appliedID, appliedPath, appliedFiles, autoAppliedID, lastCheck, lastAttempt, lastRotation, ownedFiles,
-            screenFiles
+        case appliedID, appliedPath, appliedFiles, autoAppliedID, lastCheck, lastAttempt, lastRotation, screenFiles
+        /// Until 0.3.2; taken over by `OwnedFiles`.
+        case ownedFiles
     }
 
     let defaults: UserDefaults
@@ -24,14 +25,9 @@ struct Preferences {
     func set(_ value: Any, _ key: Key) { defaults.set(value, forKey: key.rawValue) }
     func set(_ date: Date, _ key: Key) { defaults.set(date.timeIntervalSince1970, forKey: key.rawValue) }
     func remove(_ key: Key) { defaults.removeObject(forKey: key.rawValue) }
+    func has(_ key: Key) -> Bool { defaults.object(forKey: key.rawValue) != nil }
 
     func dictionary(_ key: Key) -> [String: String] { defaults.dictionary(forKey: key.rawValue) as? [String: String] ?? [:] }
-
-    /// Downloaded files: path → file identity (see `Desktop.fileIdentity`).
-    var ownedFiles: [String: String] {
-        get { dictionary(.ownedFiles) }
-        nonmutating set { set(newValue, .ownedFiles) }
-    }
 
     /// Per-display wallpapers: display UUID → path. Displays without an entry show `appliedPath`.
     var screenFiles: [String: String] {

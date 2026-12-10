@@ -6,7 +6,7 @@
 # identifier, entitlements exactly as in Resources/Wallglobe.entitlements), Info.plist, resources,
 # App Intents metadata and the translations of the Siri/Spotlight phrases.
 # --launch also starts the app (a menu bar item appears), checks that it keeps running for 30 s and
-# that it quits on SIGTERM – meant for CI.
+# can be stopped – meant for CI.
 # Env: ARCHS (default: "arm64 x86_64"), VERSION (if set, CFBundleShortVersionString must match)
 set -euo pipefail
 
@@ -123,9 +123,9 @@ EOF
 echo "✓ $(basename "$input") (${expected_archs[*]}, ad hoc, runtime, $bundle_id)"
 
 if [[ "$launch" == 1 ]]; then
-  # The packaged app starts, sets itself up and keeps running (catches crashes and an app that quits by
-  # itself). Its executable is started directly, so the process is known by its PID – never an installed
-  # Wallglobe found by name or bundle identifier – and quit with SIGTERM; it must be gone within 5 s.
+  # The packaged app starts and keeps running for 30 s (catches crashes and an app that quits by itself).
+  # Its executable is started directly, so the process is known by its PID – never an installed Wallglobe
+  # found by name or bundle identifier – and stopped with SIGTERM; it must be gone within 5 s.
   binary=$contents/MacOS/Wallglobe
   # A zombie (exited, not yet reaped) is not running
   running() { local stat; stat=$(ps -o stat= -p "$1" 2>/dev/null) && [[ -n "$stat" && "$stat" != Z* ]]; }
@@ -142,8 +142,8 @@ if [[ "$launch" == 1 ]]; then
   for _ in {1..20}; do running "$pid" || break; sleep 0.25; done
   if running "$pid"; then
     kill -KILL "$pid" 2>/dev/null || true
-    fail "Wallglobe did not quit within 5 s of SIGTERM"
+    fail "Wallglobe could not be stopped within 5 s of SIGTERM"
   fi
   wait "$pid" 2>/dev/null || true
-  echo "✓ launched and quit $(basename "$input")"
+  echo "✓ launched and stopped $(basename "$input")"
 fi

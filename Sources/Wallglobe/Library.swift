@@ -70,8 +70,12 @@ final class Library {
     /// The favorites file exists but its last read failed: changes can't be saved until it is read again.
     var favoritesUnreadable: Bool { unreadable.contains(Self.favoritesName) }
 
+    /// Tests hold the read after a failed read here.
+    var beforeReload: (() async -> Void)?
+
     /// Reads the favorites again, off the main thread (after a failed read). `nil`: still unreadable.
     func reloadFavorites() async -> [Wallpaper]? {
+        await beforeReload?()
         let items = await Self.loadInBackground(directory.appending(path: Self.favoritesName))
         if items == nil {
             unreadable.insert(Self.favoritesName)
@@ -147,13 +151,14 @@ final class Library {
                 return items.compactMap(\.value).filter(\.isValid)
             }
         }
-        // Read, but not a list of images (or far too large): kept for inspection under a unique name
+        return setAside(url) ? [] : nil  // still there: not overwritten either
+    }
+
+    /// Read, but not what it should be (or far too large): kept for inspection under a unique name.
+    nonisolated static func setAside(_ url: URL) -> Bool {
         log.error("Unusable \(url.lastPathComponent, privacy: .public), set aside")
         let stamp = Int(Date.now.timeIntervalSince1970)
-        do { try FileManager.default.moveItem(at: url, to: url.appendingPathExtension("broken-\(stamp)")) } catch {
-            return nil  // still there: not overwritten either
-        }
-        return []
+        return (try? FileManager.default.moveItem(at: url, to: url.appendingPathExtension("broken-\(stamp)"))) != nil
     }
 
     /// Encoded here, written in the background. Refused while the file's last read failed.
@@ -181,50 +186,84 @@ final class Library {
     }
 }
 
-extension Library {
-    nonisolated static let journalName = "pending-owned.json"
+/// The files Wallglobe wrote (path → identity, see `Desktop.fileIdentity`) – the only files cleanup may
+/// delete. Kept as JSON in the app's container and flushed to the disk before a file gets its name (see
+/// `WallpaperStore.writeOwned`), on a queue of its own, so reading the library never waits for a flush.
+/// A file that exists but can't be read is never overwritten: changes are refused, and nothing is deleted,
+/// until it can be read again. One that isn't valid JSON is set aside (`.broken-<time>`).
+final class OwnedFiles {
+    nonisolated static let fileName = "owned-files.json"
+    nonisolated private static let queue = DispatchQueue(label: "io.github.spielkind.wallglobe.owned-files", qos: .utility)
 
-    /// Files Wallglobe gave their final name (path → identity), synced to disk before that happens.
-    /// `ownedFiles` lives in UserDefaults, which the system writes later: a crash after a download could
-    /// lose the record, and the file would never be cleaned up. The entries stay until the next launch,
-    /// which takes over those whose file is still there (see `WallpaperStore.reconcileOwnershipJournal`).
-    /// `removing` drops entries only if they still have that identity. Throws if the journal can't be
-    /// written – a file must then not get its name.
-    @concurrent
-    nonisolated static func updateJournal(in directory: URL, adding: [String: String] = [:], removing: [String: String] = [:])
-        async throws
-    {
-        try io.sync {
-            let url = directory.appending(path: journalName)
-            var entries = loadJournal(url)
-            let before = entries
-            entries.merge(adding) { $1 }
-            for (path, identity) in removing where entries[path] == identity { entries[path] = nil }
-            guard entries != before else { return }
-            do {
-                if entries.isEmpty {
-                    guard unlink(url.path(percentEncoded: false)) == 0 || errno == ENOENT else { throw CocoaError(.fileWriteUnknown) }
-                } else {
-                    try writeDurably(JSONEncoder().encode(entries), to: url)
+    /// Waits until every change queued so far is on disk (before quitting).
+    nonisolated static func waitForPendingWrites() { queue.sync {} }
+
+    let url: URL
+    private(set) var files: [String: String] = [:]
+    /// The file exists but couldn't be read: what is in memory may be incomplete.
+    private(set) var isUnreadable = false
+
+    /// Reads the file. Entries earlier versions kept in UserDefaults are taken over once, then removed there.
+    init(directory: URL, migrating prefs: Preferences) {
+        url = directory.appending(path: Self.fileName)
+        guard let stored = Self.queue.sync(execute: { [url] in Self.load(url) }) else {
+            isUnreadable = true
+            return
+        }
+        files = stored
+        guard prefs.has(.ownedFiles) else { return }
+        files = prefs.dictionary(.ownedFiles).merging(stored) { $1 }
+        do {
+            if files != stored { try Self.queue.sync { [url, files] in try Self.writeDurably(JSONEncoder().encode(files), to: url) } }
+            prefs.remove(.ownedFiles)
+        } catch {
+            log.error("Saving \(Self.fileName, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
+        }
+    }
+
+    /// Changes the entries and waits until they are on disk – written in the order of the changes. Throws
+    /// if the file can't be read (it is tried again first) or written; a file must then not get its name.
+    /// A change that couldn't be written stays in memory and is written with the next one.
+    func update(_ change: (inout [String: String]) -> Void) async throws {
+        if isUnreadable {
+            let stored = await withCheckedContinuation { continuation in
+                Self.queue.async { [url] in continuation.resume(returning: Self.load(url)) }
+            }
+            // Only the first of overlapping reads installs its result; the others change what it installed
+            if isUnreadable, let stored {
+                files = stored
+                isUnreadable = false
+            }
+            guard !isUnreadable else { throw CocoaError(.fileReadNoPermission) }
+        }
+        var changed = files
+        change(&changed)
+        guard changed != files else { return }
+        files = changed
+        let data = try JSONEncoder().encode(changed)
+        // Queued right here, on the main actor: the files are written in the order of the changes
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            Self.queue.async { [url] in
+                do {
+                    try Self.writeDurably(data, to: url)
+                    continuation.resume()
+                } catch {
+                    log.error("Saving \(Self.fileName, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
+                    continuation.resume(throwing: error)
                 }
-            } catch {
-                log.error("Saving \(journalName, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
-                throw error
             }
         }
     }
 
-    @concurrent
-    nonisolated static func readJournal(in directory: URL) async -> [String: String] {
-        io.sync { loadJournal(directory.appending(path: journalName)) }
-    }
-
-    /// Missing, unreadable or broken: empty (the entries only add durability to `ownedFiles`).
-    nonisolated private static func loadJournal(_ url: URL) -> [String: String] {
+    /// No file: empty. `nil`: the file exists but couldn't be read.
+    nonisolated private static func load(_ url: URL) -> [String: String]? {
         var info = stat()
-        guard stat(url.path(percentEncoded: false), &info) == 0, info.st_size <= maxFileBytes, let data = try? Data(contentsOf: url)
-        else { return [:] }
-        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+        guard stat(url.path(percentEncoded: false), &info) == 0 else { return errno == ENOENT ? [:] : nil }
+        if info.st_size <= Library.maxFileBytes {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            if let files = try? JSONDecoder().decode([String: String].self, from: data) { return files }
+        }
+        return Library.setAside(url) ? [:] : nil
     }
 
     /// Writes a temporary file, flushes it to the disk itself and renames it over `url`; then flushes the

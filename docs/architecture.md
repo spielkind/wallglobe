@@ -195,10 +195,12 @@ fail at once, so nothing holds `refreshing` or `applying` (which would block *Se
 waiting. Network errors there are not shown (`WallpaperClient.isTransient`). A check that failed because
 there was no usable network (`WallpaperClient.isOffline`) reached no server: it doesn't count as an
 attempt, doesn't start the 10-minute pause and is retried as soon as an `NWPathMonitor` reports a
-network back that background downloads may use (satisfied, not constrained, not expensive; right after
-wake it often isn't there yet), or at the next wake or scheduler run. If a refresh is still running
+network back (right after wake it often isn't there yet), or at the next wake or scheduler run. When the
+network is also one background downloads may use (not constrained, not expensive), missing favorites are
+fetched, too, and a new image that still has to be set skips the 10-minute pause; while the session is
+inactive nothing happens. If a refresh is still running
 then (the offline attempt may not have failed yet), the event is remembered and handled once it has
-ended; while a new image still has to be set, that check runs even within the 10-minute pause.
+ended.
 Automatic image downloads set `allowsConstrainedNetworkAccess` and `allowsExpensiveNetworkAccess` to
 `false` (Low Data Mode, hotspot, cellular) and fail as offline there; the few-KB feeds and everything the
 user asks for are not restricted. Only the user's requests wait for a network (up to 5 minutes). The UHD → HD
@@ -224,8 +226,7 @@ sequenceDiagram
         C-->>C: fallback GET HD (only if sizes differ, not after cancellation)
         C-->>S: data, gotUHD
         S->>FS: write .partial (off the main actor)
-        S->>S: record path + file identity (dev:inode) of the .partial in ownedFiles
-        S->>S: same entry in the journal pending-owned.json (synced to disk)
+        S->>S: record path + file identity (dev:inode) of the .partial in owned-files.json (flushed to disk)
         S->>FS: renamex_np(RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity)
     end
     S->>S: automatic: same feed & auto-change still on? · still the latest apply?
@@ -241,25 +242,24 @@ first) for *Different image on each display* – the image of the day on the mai
 before on the others, or distinct random picks for rotation. *Set as Wallpaper* can also target a
 single screen; per-screen choices are kept in `screenFiles` (display UUID → path). The display menu
 lists `WallpaperStore.displays`, which is updated when displays change; the chosen display is looked up
-again before applying.
+again by its display number right before applying (identical monitors may swap keys when rearranged), and
+its key is only used to remember the choice.
 
 Concurrent requests for the same image share one download (`downloads[id-uhd]`) – except that a request of
 the user doesn't join a background download (which may not use Low Data Mode and doesn't wait for a
-network): that one is cancelled and the user's starts and takes over its waiters – background work that
-waited for the cancelled one waits for the user's download instead. A download started only for a Spotlight
+network): that one is cancelled and the user's starts and takes over its waiters – the cancelled entry
+points to its successor, so background work that waited for it gets the user's download's result, whichever
+ends first. A download started only for a Spotlight
 preview stops when the last preview waiting for it is cancelled (the menu closed), unless something else
 (applying, a favorite) needs it as well. A cancelled download leaves `downloads` before it is cancelled,
 so nobody joins it while it ends. File writes and
 reads of whole images run off the main actor (`Desktop.writePartial`, `Desktop.publish`, `Desktop.read`,
 `Desktop.copy`, `Desktop.thumbnail`). A file is recorded as Wallglobe's *before* it is renamed into place,
-so a crash in between leaves no unrecorded file. UserDefaults are written to disk later by the system, so
-the record also goes to a small journal (`pending-owned.json` in Application Support, written atomically
-and flushed with `F_FULLFSYNC`, `fsync` where that isn't supported) before the rename; if the journal
-can't be written, the file doesn't get its name. Entries stay until the next launch, which takes over
-those whose file is still there with the recorded identity into `ownedFiles`; they are cleared once a
-launch finds them in the saved `ownedFiles` (or the file gone), and when cleanup deletes the file. If another of Wallglobe's writers put the same file
-there first (both sizes at once, a dimmed variant for two applies), that counts as success when the file
-there is the one it recorded.
+so a crash in between leaves no unrecorded file: the record (`OwnedFiles`, `owned-files.json` in Application
+Support) is written atomically and flushed with `F_FULLFSYNC` (`fsync` where that isn't supported) before
+the rename; if it can't be written, the file doesn't get its name. Writes of the same file at once (a dimmed
+variant for two applies) share the first writer's result; if an earlier writer put the file there, that
+counts as success when it is the file Wallglobe recorded.
 
 ### Spaces and displays
 
@@ -325,8 +325,9 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   (the folder listing for *Downloaded images*, rotation and random picks) are `@concurrent`; so are the
   cleanup's scan of the recorded files and stored histories, whose result is checked again on the main
   actor, and the deletion itself (`Desktop.removeOwnFiles`), during which downloads and writes wait.
-  `Library` writes its JSON files and the ownership journal on a serial background queue; reads wait for
-  pending writes. The UI reads no files while drawing (e.g. whether a Spotlight preview needs a download
+  `Library` writes its JSON files on a serial background queue; reads wait for pending writes.
+  `OwnedFiles` flushes its record on a queue of its own, in the order of the changes, so library reads
+  never wait for a flush. The UI reads no files while drawing (e.g. whether a Spotlight preview needs a download
   is found when the preview is loaded).
 - **Parsers and the client** are `nonisolated` value types (`Sendable`); pure helpers in `Desktop`
   are `nonisolated`.
@@ -353,7 +354,7 @@ flowchart TB
         Pics["~/Pictures/Wallglobe/<br/>2026-12-10_bing_CheshireDeer-1a2b3c4d_uhd.jpg …"]
     end
     subgraph Container["~/Library/Containers/io.github.spielkind.wallglobe/Data/Library"]
-        Hist["Application Support/Wallglobe/<br/>bing-de-DE.json · spotlight-de-DE.json …<br/>favorites.json · archive.json"]
+        Hist["Application Support/Wallglobe/<br/>bing-de-DE.json · spotlight-de-DE.json …<br/>favorites.json · archive.json · owned-files.json"]
         Prefs["Preferences/io.github.spielkind.wallglobe.plist"]
     end
     Custom["Custom folder<br/>(security-scoped bookmark)"]
@@ -363,15 +364,15 @@ flowchart TB
 |---|---|---|
 | Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch (without UI and without mounting volumes) and refreshed when stale; if it fails the app falls back to the default, says so and tries again when a volume is mounted or the Mac wakes up. Each security scope that is started is stopped exactly once, never while it is the folder in use |
 | History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON is set aside as `.broken-<time>` |
-| Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error |
+| Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
 | Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
-| State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `lastRotation`, `ownedFiles` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests; `ownedFiles` maps path → file identity |
-| Ownership journal | `Application Support/Wallglobe/pending-owned.json` | path → identity of files written since the last launch, flushed to disk before each gets its final name; taken over into `ownedFiles` at launch and cleared once they are saved there |
+| State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `lastRotation` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests |
+| Owned files | `Application Support/Wallglobe/owned-files.json` | path → file identity of every file Wallglobe wrote, flushed to disk before each gets its final name. Taken over once from the UserDefaults key `ownedFiles` of earlier versions. Unreadable: never overwritten, changes (and so new files) are refused and nothing is deleted until it can be read again; not valid JSON: set aside as `.broken-<time>` |
 | Previews | memory only | 800 px thumbnails of the current image and its neighbours; released when the menu closes |
 
 **Cleanup** (only with *Keep downloaded images* off; after applying and after the history changed)
-deletes nothing but files recorded in `ownedFiles` when Wallglobe wrote them – and only if the file at
+deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at
 that path still has the recorded identity (`dev:inode`, so a file the user put there later is never
 touched), is a regular file with Wallglobe's naming scheme (including the `_dim.heic` variants), is in
 no history of any feed and not a favorite, isn't shown on a screen now and isn't one of the last 16
@@ -384,13 +385,14 @@ then is it removed with `unlinkat`. A file that took the name between the check 
 untouched – under `<name> (recovered <time>).<ext>` if its name is taken again. At launch, anything a
 crash left in the trash is put back the same way; nothing in it is ever deleted. Nothing is ever removed
 recursively, so a folder or link put there meanwhile is never removed. Nothing is deleted while a history or the favorites can't be read (they
-might name the file) or while an image is being set.
-Entries whose file is gone are forgotten – unless the folder itself is unavailable (unmounted volume), the
-file is being written right now or got its name while the scan ran. `ownedFiles` is only written when it
+might name the file), while the record of owned files can't be read or while an image is being set.
+Entries whose file is gone or another one are forgotten – unless the file is being written right now or got
+its name while the scan ran. "Gone" needs `ENOENT` in a folder that can be opened: entries in a folder that
+is unavailable (unmounted volume, no access, I/O error) are kept. The record is only written when it
 changed.
 Temporary `.partial` files a crash left behind are removed at launch once they are older than 10 minutes
 (younger ones may belong to a download that is running).
-A *Save a copy* target is removed from `ownedFiles`, so a saved copy is never cleaned up.
+A *Save a copy* target is removed from the record, so a saved copy is never cleaned up.
 **Changing the folder** copies the images on screen and the favorites into the new folder while the old
 one is still accessible (no network needed), then moves each screen's wallpaper along.
 
@@ -444,7 +446,8 @@ flowchart LR
   gallery from a focused button or text that doesn't use them. Buttons keep their focus rings. A single
   click on the preview only takes the focus back (e.g. from the selectable caption); a double-click
   opens it, so near-misses don't open the image. A 4K Spotlight preview that is loading shows a spinner,
-  also after browsing away and back; it keeps loading until the menu closes.
+  also after browsing away and back or reopening the menu, and the preview once the download has ended; it
+  keeps loading until the menu closes.
 - The actions row is tight (seven icons, the title, the display menu, the spinner in 392 pt): the icons
   sit close together and the title may shrink slightly rather than be cut off.
 - *Set Image of the Day* (the sun) is in the gallery's actions as well as in the right-click menu.
@@ -508,8 +511,9 @@ rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks a
 `RobustnessTests` collects the hostile-input cases from an adversarial test run. `FeatureTests` covers
 favorites (also after a failed read), the archive, cleanup with favorites, deleting through the trash (a
 file that takes the name meanwhile is put back, leftovers are recovered, volumes without ownership), the
-ownership journal (kept until the next launch, required before publishing), overlapping favorites changes
-after a failed read, shared, replaced and cancelled downloads, rotation and random picks, daily images per display and the light/dark HEIC; the store runs there against a stub `WallpaperService`, its own UserDefaults suite
+record of owned files (on disk before publishing, taken over from UserDefaults, never overwritten while
+unreadable, shared writes, entries in unavailable folders), overlapping favorites changes after a failed
+read, shared, replaced (both completion orders) and cancelled downloads, rotation and random picks, daily images per display and the light/dark HEIC; the store runs there against a stub `WallpaperService`, its own UserDefaults suite
 and temporary folders (`TestSandbox`), never the real desktop or `~/Pictures`.
 
 The UI is checked with `swift run Wallglobe --snapshot <dir> [--source spotlight] [--market en-US]`
