@@ -94,9 +94,9 @@ Get `Wallglobe-<version>.zip` from the [releases](https://github.com/spielkind/w
 Verify that it was built from this repository by GitHub Actions **before** unzipping it:
 
 ```sh
-gh attestation verify Wallglobe-0.3.1.zip --repo spielkind/wallglobe \
+gh attestation verify Wallglobe-0.3.2.zip --repo spielkind/wallglobe \
   --signer-workflow spielkind/wallglobe/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.1 --deny-self-hosted-runners
+  --source-ref refs/tags/v0.3.2 --deny-self-hosted-runners
 ```
 
 Then unzip it and move `Wallglobe.app` to `/Applications`.

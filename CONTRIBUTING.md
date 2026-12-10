@@ -15,7 +15,7 @@ Requires macOS 26 and Xcode 26. Open `Package.swift` in Xcode, or use the comman
 
 ```sh
 swift build && swift test                # Xcode 26+ required
-swift run Wallglobe                      # run without bundling (no sandbox)
+swift run Wallglobe                      # run without bundling (no sandbox, no menu bar item: UI in a window)
 swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu as PNG files and quit (shows a few
                                          # windows briefly; the terminal needs Screen Recording permission)
   [--source spotlight] [--market en-US]  # (fetches the feed into temporary folders, never changes

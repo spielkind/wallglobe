@@ -367,10 +367,13 @@ flowchart LR
   react to a right-click or set a tooltip, and menu bar managers such as Bartender showed its item
   with a black background. The popover hosts `MenuView` in an `NSHostingController` that is created on
   each opening and released on closing; the icon is a template image whose accessibility description
-  is "Wallglobe", so VoiceOver and menu bar managers know the item by that name, whatever symbol is
-  chosen. The item keeps the system's own autosave name ("Item-0", as `MenuBarExtra` had): renaming it
-  after creation left menu bar managers with a second, orphaned entry. `applicationShouldTerminateAfterLastWindowClosed` returns `false` – otherwise closing the
-  popover would quit the app.
+  is "Wallglobe" (what VoiceOver reads), with no extra accessibility title. The item keeps the system's
+  own autosave name: menu bar managers like Bartender identify items by bundle id and that name, and
+  0.2's rename to "Wallglobe" left them a second, orphaned entry. Builds without a bundle identifier
+  (`swift run`) create no status item at all – a manager would remember it for good – and show the window.
+  `applicationShouldTerminateAfterLastWindowClosed` returns `false` – otherwise closing the popover would
+  quit the app. The popover window is raised to the pop-up menu level; at the status bar level, managers
+  took it for another menu bar item.
 - **Popover and window views get no reliable size proposal.** Anything that only has an aspect ratio or
   is a scroll view (`Form`, `List`) can collapse to zero height. The preview therefore has a fixed
   frame (`Layout.previewWidth` × 9/16) and the settings are plain rows in a `VStack`.

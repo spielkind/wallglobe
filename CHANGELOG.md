@@ -6,6 +6,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-10
+
+### Fixed
+- Bartender could show a second Wallglobe entry (the app icon) next to the real one: the menu bar item no
+  longer carries an extra accessibility title, so menu bar managers identify it like any other item;
+  VoiceOver still reads "Wallglobe"
+- Builds without a bundle (`swift run`) no longer create a menu bar item that menu bar managers would
+  remember; they show the window instead
+
 ## [0.3.1] - 2026-12-10
 
 ### Fixed
@@ -90,7 +99,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/spielkind/wallglobe/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/spielkind/wallglobe/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/spielkind/wallglobe/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/spielkind/wallglobe/compare/v0.1.1...v0.2.0
