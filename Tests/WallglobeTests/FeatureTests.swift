@@ -112,6 +112,20 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         #expect(Plan.randomPick(from: [], count: 2, avoiding: [], using: &generator).isEmpty)
     }
 
+    @Test func randomPicksFromEverythingAvailableWithoutFetching() {
+        let downloaded = [sample("local", day: "2026-10-01")]
+        let archive = [
+            sample("local", day: "2026-10-01"), sample("recent", day: "2026-12-01"), sample("old", day: "2026-10-15"),
+            Wallpaper(
+                source: .spotlight, id: "spotlight-x", name: "x", title: "x", caption: "", credit: nil, infoURL: nil, day: "2026-12-05",
+                uhdURL: URL(string: "https://res.public.onecdn.static.microsoft/x_3840x2160.jpg")!,
+                hdURL: URL(string: "https://res.public.onecdn.static.microsoft/x_3840x2160.jpg")!, thumbnailURL: nil),
+        ]
+        let pool = Plan.randomPool(downloaded: downloaded, archive: archive, source: .bing, since: "2026-11-10")
+        // Every downloaded image (any age), plus the current source's last 30 days – no duplicates
+        #expect(pool.map(\.name) == ["local", "recent"])
+    }
+
     @Test func dailyImagesGoNewestFirstAcrossDisplays() {
         let history = [sample("new"), sample("old")]
         #expect(Plan.daily(history, count: 3).map(\.name) == ["new", "old", "new"])
@@ -196,6 +210,27 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         #expect(FileManager.default.fileExists(atPath: file.path), "a favorite is never cleaned up")
         store.toggleFavorite(old)
         #expect(!FileManager.default.fileExists(atPath: file.path), "removed once it is neither a favorite nor in a history")
+    }
+}
+
+@Suite @MainActor struct GalleryTests {
+    @Test func thePreviewFollowsAnImageSetFromElsewhere() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store(feed: [sample("a"), sample("b")])
+        await store.refreshAndWait(force: true)
+        store.toggleFavorite(sample("fav"))
+
+        store.focus(sample("b"))
+        #expect(store.collection == .recent && store.current?.name == "b")
+        store.focus(sample("fav"))
+        #expect(store.collection == .favorites && store.current?.name == "fav")
+
+        // From the archive only: shown on its own; browsing goes back into the list
+        store.focus(sample("archived", day: "2026-11-01"))
+        #expect(store.current?.name == "archived" && store.canShowOlder && !store.canShowNewer)
+        store.select(offset: 1)
+        #expect(store.current?.name == "fav")
     }
 }
 

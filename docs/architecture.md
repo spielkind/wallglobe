@@ -368,7 +368,8 @@ flowchart LR
   with a black background. The popover hosts `MenuView` in an `NSHostingController` that is created on
   each opening and released on closing; the icon is a template image whose accessibility description
   is "Wallglobe", so VoiceOver and menu bar managers know the item by that name, whatever symbol is
-  chosen. `applicationShouldTerminateAfterLastWindowClosed` returns `false` – otherwise closing the
+  chosen. The item keeps the system's own autosave name ("Item-0", as `MenuBarExtra` had): renaming it
+  after creation left menu bar managers with a second, orphaned entry. `applicationShouldTerminateAfterLastWindowClosed` returns `false` – otherwise closing the
   popover would quit the app.
 - **Popover and window views get no reliable size proposal.** Anything that only has an aspect ratio or
   is a scroll view (`Form`, `List`) can collapse to zero height. The preview therefore has a fixed
