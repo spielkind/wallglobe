@@ -6,6 +6,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
+### Changed
+- The README screenshots show the app as it looks (Liquid Glass, accent colors)
+- Code scanning runs in its own workflow instead of GitHub's default setup, so a busy macOS runner queue no
+  longer cancels it
+
 ### Fixed
 - After *Random wallpaper* or a rotation the preview shows the new wallpaper, also when it is an older
   downloaded image that is in neither list
@@ -69,7 +76,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/spielkind/wallglobe/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/spielkind/wallglobe/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/spielkind/wallglobe/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/spielkind/wallglobe/releases/tag/v0.1.0
