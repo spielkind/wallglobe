@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Checks a built Wallglobe.app – or the app inside a release zip, exactly as shipped:
+#   scripts/verify-app.sh build/app.noindex/Wallglobe.app
+#   scripts/verify-app.sh [--launch] build/Wallglobe-<version>.zip
+# Architectures, signature (ad hoc, hardened runtime, designated requirement pinned to the bundle
+# identifier, entitlements exactly as in Resources/Wallglobe.entitlements), Info.plist, resources,
+# App Intents metadata and the translations of the Siri/Spotlight phrases.
+# --launch also starts the app (a menu bar item appears), checks that it keeps running for 30 s and
+# quits it – meant for CI.
+# Env: ARCHS (default: "arm64 x86_64"), VERSION (if set, CFBundleShortVersionString must match)
+set -euo pipefail
+
+launch=0
+if [[ "${1:-}" == --launch ]]; then launch=1; shift; fi
+if [[ $# -ne 1 || ! -e "$1" ]]; then
+  echo "usage: $0 [--launch] <Wallglobe.app | Wallglobe-<version>.zip>" >&2
+  exit 2
+fi
+input=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+cd "$(dirname "$0")/.."
+
+fail() { echo "error: $*" >&2; exit 1; }
+
+if [[ "$input" == *.zip ]]; then
+  # *.noindex: Spotlight and Launchpad ignore the extracted copy
+  extract=$PWD/build/verify.noindex
+  rm -rf "$extract"
+  mkdir -p "$extract"
+  trap 'rm -rf "$extract"' EXIT
+  ditto -x -k "$input" "$extract"
+  [[ "$(ls -A "$extract")" == Wallglobe.app ]] || fail "$(basename "$input") must contain only Wallglobe.app"
+  app=$extract/Wallglobe.app
+else
+  app=$input
+fi
+[[ -d "$app" && "$(basename "$app")" == Wallglobe.app ]] || fail "$app is not Wallglobe.app"
+contents=$app/Contents
+
+# Bundle layout
+for file in MacOS/Wallglobe Info.plist _CodeSignature/CodeResources Resources/AppIcon.icns Resources/Assets.car \
+  Resources/Metadata.appintents/extract.actionsdata Resources/Metadata.appintents/version.json \
+  Resources/de.lproj/Localizable.strings Resources/de.lproj/AppShortcuts.strings; do
+  [[ -f "$contents/$file" ]] || fail "missing Contents/$file"
+done
+
+# Info.plist
+bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' Resources/Info.plist)
+plist() { /usr/libexec/PlistBuddy -c "Print $1" "$contents/Info.plist" 2>/dev/null || true; }
+[[ "$(plist CFBundleIdentifier)" == "$bundle_id" ]] || fail "CFBundleIdentifier is '$(plist CFBundleIdentifier)'"
+[[ "$(plist CFBundleExecutable)" == Wallglobe ]] || fail "CFBundleExecutable is '$(plist CFBundleExecutable)'"
+[[ -n "$(plist CFBundleIconName)" ]] || fail "Info.plist lacks CFBundleIconName"
+if [[ -n "${VERSION:-}" && "$(plist CFBundleShortVersionString)" != "$VERSION" ]]; then
+  fail "CFBundleShortVersionString is '$(plist CFBundleShortVersionString)', expected '$VERSION'"
+fi
+
+# Architectures: exactly the expected ones
+read -r -a expected_archs <<<"${ARCHS:-arm64 x86_64}"
+for arch in "${expected_archs[@]}"; do
+  xcrun lipo "$contents/MacOS/Wallglobe" -verify_arch "$arch" || fail "binary lacks $arch"
+done
+actual_archs=$(xcrun lipo -archs "$contents/MacOS/Wallglobe")
+[[ $(wc -w <<<"$actual_archs") -eq ${#expected_archs[@]} ]] \
+  || fail "binary has architectures '$actual_archs', expected '${expected_archs[*]}'"
+
+# Signature
+codesign --verify --strict --deep --verbose=2 "$app"
+info=$(codesign -d --verbose=2 "$app" 2>&1)
+grep -Fxq "Identifier=$bundle_id" <<<"$info" || fail "signing identifier is not $bundle_id"
+grep -Fxq "Signature=adhoc" <<<"$info" || fail "not signed ad hoc"
+flags=$(sed -n 's/^CodeDirectory .* flags=0x[0-9a-f]*(\([^)]*\)).*/\1/p' <<<"$info")
+[[ ",$flags," == *,runtime,* ]] || fail "hardened runtime is off (flags: $flags)"
+requirement=$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')
+[[ "$requirement" == "identifier \"$bundle_id\"" ]] \
+  || fail "designated requirement is '$requirement', expected 'identifier \"$bundle_id\"'"
+SIGNED_ENTITLEMENTS=$(codesign -d --entitlements - --xml "$app" 2>/dev/null) python3 - Resources/Wallglobe.entitlements \
+  <<'EOF' || fail "entitlements differ from Resources/Wallglobe.entitlements"
+import os, plistlib, sys
+signed = os.environ["SIGNED_ENTITLEMENTS"]
+signed = plistlib.loads(signed.encode()) if signed else {}
+expected = plistlib.load(open(sys.argv[1], "rb"))
+if signed != expected:
+    print(f"signed:   {signed}\nexpected: {expected}", file=sys.stderr)
+    sys.exit(1)
+EOF
+
+# App Intents metadata: every intent is there, and every Siri/Spotlight phrase names the app and is
+# translated (with the app name) in every language the bundle ships
+python3 - "$contents/Resources" <<'EOF' || fail "App Intents metadata or phrase translations are incomplete"
+import glob, json, os, plistlib, sys
+resources = sys.argv[1]
+metadata = json.load(open(os.path.join(resources, "Metadata.appintents/extract.actionsdata")))
+errors = []
+actions = metadata.get("actions", {})
+for intent in ["SetImageOfTheDayIntent", "SetRandomWallpaperIntent", "RefreshIntent",
+               "FavoriteCurrentWallpaperIntent", "GetCurrentWallpaperIntent"]:
+    if intent not in actions:
+        errors.append(f"App Intents metadata is missing {intent}")
+phrases = [template["key"] for shortcut in metadata.get("autoShortcuts", [])
+           for template in shortcut.get("phraseTemplates", [])]
+if not phrases:
+    errors.append("App Intents metadata has no App Shortcut phrases")
+languages = sorted(glob.glob(os.path.join(resources, "*.lproj")))
+for lproj in languages:
+    path = os.path.join(lproj, "AppShortcuts.strings")
+    table = plistlib.load(open(path, "rb")) if os.path.exists(path) else {}
+    for phrase in phrases:
+        translation = table.get(phrase)
+        if not translation:
+            errors.append(f"{os.path.basename(lproj)}: no translation of '{phrase}' (Resources/AppShortcuts.xcstrings)")
+        elif "${applicationName}" not in translation:
+            errors.append(f"{os.path.basename(lproj)}: '{translation}' lacks ${{applicationName}}")
+for phrase in phrases:
+    if "${applicationName}" not in phrase:
+        errors.append(f"phrase '{phrase}' lacks ${{applicationName}}")
+for error in errors:
+    print("error: " + error, file=sys.stderr)
+sys.exit(1 if errors else 0)
+EOF
+
+echo "✓ $(basename "$input") (${expected_archs[*]}, ad hoc, runtime, $bundle_id)"
+
+if [[ "$launch" == 1 ]]; then
+  # The packaged app starts, sets itself up and keeps running (catches crashes and an app that quits by
+  # itself); it is then quit like at logout
+  binary=$contents/MacOS/Wallglobe
+  open "$app"
+  sleep 30
+  pid=$(pgrep -f "^$binary" || true)
+  if [[ -z "$pid" ]]; then
+    echo "error: Wallglobe is not running 30 s after launch" >&2
+    log show --last 2m --predicate 'process == "Wallglobe"' --style compact | tail -40 || true
+    find ~/Library/Logs/DiagnosticReports -iname "*wallglobe*" -print 2>/dev/null || true
+    exit 1
+  fi
+  xargs kill <<<"$pid"
+  for _ in {1..20}; do pgrep -qf "^$binary" || break; sleep 0.25; done
+  echo "✓ launched and quit $(basename "$input")"
+fi

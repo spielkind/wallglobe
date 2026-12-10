@@ -39,13 +39,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The Xcode version CI and releases are built with (see CONTRIBUTING.md)
+      - name: Select Xcode
+        if: matrix.language == 'swift'
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
       # The app target only, as the release build compiles it (faster than autobuild's guesswork)
       - if: matrix.language == 'swift'
-        run: swift build -c release --build-system swiftbuild --product Wallglobe
+        run: xcrun swift build -c release --build-system swiftbuild --product Wallglobe
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}

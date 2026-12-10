@@ -5,9 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Superseded pull request runs are cancelled; every push to main gets a complete run (the release
+# workflow requires a successful one for the tagged commit)
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions: {}
 
@@ -26,6 +28,12 @@ jobs:
         run: uvx pre-commit@4.7.0 run --all-files --show-diff-on-failure
         env:
           SKIP: gitleaks,swift-format,plutil
+      # zizmor's online audits (impostor commits, known-vulnerable actions, ref confusion) need the
+      # GitHub API; the pre-commit hook above runs offline
+      - name: zizmor (online audits)
+        run: uvx pre-commit@4.7.0 run zizmor-online --hook-stage manual --all-files
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   secrets:
     runs-on: ubuntu-latest
@@ -58,35 +66,26 @@ jobs:
         with:
           fetch-depth: 0 # build number = commit count
           persist-credentials: false
-      - run: xcodebuild -version && swift --version
+      # The Xcode version CI and releases are built with (see CONTRIBUTING.md)
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version && xcrun swift --version
       - name: swift format
-        run: swift format lint --strict --recursive Sources Tests Package.swift
+        run: xcrun swift format lint --strict --recursive Sources Tests Package.swift
       - name: plutil
         run: plutil -lint Resources/Info.plist Resources/Wallglobe.entitlements
       - name: Tests
-        run: swift test
+        run: xcrun swift test
       - name: Build app (universal)
         run: scripts/build.sh dist
         env:
           UNIVERSAL: "1"
-      # The packaged app starts, sets itself up and keeps running (catches crashes and an app that quits
-      # by itself); it is then quit like at logout
-      - name: Smoke test
-        run: |
-          open build/app.noindex/Wallglobe.app
-          sleep 30
-          pid=$(pgrep -f 'Wallglobe.app/Contents/MacOS/Wallglobe' || true)
-          if [[ -z "$pid" ]]; then
-            echo "::error::Wallglobe is not running 30 s after launch"
-            log show --last 2m --predicate 'process == "Wallglobe"' --style compact | tail -40
-            find ~/Library/Logs/DiagnosticReports -iname "*wallglobe*" -print 2>/dev/null || true
-            exit 1
-          fi
-          kill "$pid"
-      - name: Check bundle
-        run: |
-          lipo -archs build/app.noindex/Wallglobe.app/Contents/MacOS/Wallglobe
-          codesign -d --entitlements - -r- build/app.noindex/Wallglobe.app
+      # The zip as it would be shipped: architectures, signature, entitlements, resources; the app then
+      # starts, sets itself up and keeps running (catches crashes and an app that quits by itself) and
+      # is quit like at logout
+      - name: Check the zip and smoke test
+        run: scripts/verify-app.sh --launch build/Wallglobe-*.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Wallglobe-${{ github.sha }}

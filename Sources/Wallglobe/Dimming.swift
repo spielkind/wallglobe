@@ -13,7 +13,16 @@ nonisolated enum Dimming {
     @discardableResult
     @concurrent
     static func makeAppearanceImage(from source: URL, to target: URL) async throws -> Bool {
-        if !Desktop.isMissing(target) { return false }
+        guard let (partial, _) = try await makeAppearancePartial(from: source, for: target) else { return false }
+        try await Desktop.publish(partial, to: target)
+        return true
+    }
+
+    /// The light/dark HEIC as a temporary file next to `target` and its identity, for `Desktop.publish`
+    /// (see `Desktop.writePartial`); `nil` if something is at `target` already.
+    @concurrent
+    static func makeAppearancePartial(from source: URL, for target: URL) async throws -> (partial: URL, identity: String)? {
+        if !Desktop.isMissing(target) { return nil }
         guard let input = CGImageSourceCreateWithURL(source as CFURL, nil),
             let properties = CGImageSourceCopyPropertiesAtIndex(input, 0, nil) as? [CFString: Any],
             let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
@@ -28,17 +37,22 @@ nonisolated enum Dimming {
             let dark = darkened(light)
         else { throw CocoaError(.fileReadCorruptFile) }
 
-        let partial = target.deletingLastPathComponent().appending(path: ".\(target.lastPathComponent).\(UUID().uuidString).partial")
-        defer { try? FileManager.default.removeItem(at: partial) }
-        guard let output = CGImageDestinationCreateWithURL(partial as CFURL, UTType.heic.identifier as CFString, 2, nil) else {
-            throw CocoaError(.fileWriteUnknown)
+        let partial = Desktop.partialURL(for: target)
+        do {
+            guard let output = CGImageDestinationCreateWithURL(partial as CFURL, UTType.heic.identifier as CFString, 2, nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let options = [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary
+            CGImageDestinationAddImageAndMetadata(output, light, try appearanceMetadata(), options)
+            CGImageDestinationAddImage(output, dark, options)
+            guard CGImageDestinationFinalize(output), let identity = Desktop.fileIdentity(partial) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return (partial, identity)
+        } catch {
+            Desktop.unlinkFile(partial)
+            throw error
         }
-        let options = [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary
-        CGImageDestinationAddImageAndMetadata(output, light, try appearanceMetadata(), options)
-        CGImageDestinationAddImage(output, dark, options)
-        guard CGImageDestinationFinalize(output) else { throw CocoaError(.fileWriteUnknown) }
-        try Desktop.moveIntoPlace(partial, target)
-        return true
     }
 
     /// XMP `apple_desktop:apr`: a property list naming the light (`l`) and dark (`d`) image index.

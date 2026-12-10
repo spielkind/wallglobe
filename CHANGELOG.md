@@ -6,6 +6,49 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-10
+
+### Added
+- *Set Image of the Day* is now also a button in the gallery, so it works with the keyboard, VoiceOver and
+  when the menu bar icon is hidden.
+
+### Fixed
+- After wake, background checks wait up to a minute for the network instead of failing at once and then
+  pausing for 10 minutes; a check that failed only for lack of network no longer counts as an attempt.
+- Choosing the current custom folder again no longer drops access to it; a folder on an external or network
+  volume is picked up again once it is mounted, and resolving it never shows a prompt.
+- Cleanup only deletes files Wallglobe recorded itself, rechecks them right before deleting, never deletes a
+  folder, and deletes nothing when a history can't be read.
+- An unreadable archive or favorites file is no longer overwritten.
+- A download is recorded as Wallglobe's own before it gets its final name, so a crash can't orphan it;
+  leftover partial downloads are only removed once they are older than 10 minutes.
+- A wallpaper that macOS can't report is no longer replaced automatically.
+- Moving the folder or a random pick no longer overrides a wallpaper you set in the meantime.
+- Two writes of the same image no longer show an error or skip dimming.
+- A cancelled download can no longer hang.
+- Sleep, display sleep and fast user switching are tracked separately, so a background instance stays quiet
+  while another user is active.
+- Folder listing, copying, cleanup and library writes no longer block the menu.
+- The display menu follows displays being connected or rearranged.
+- Save and folder dialogs are no longer covered by the popover.
+- Arrow keys go to the focused control first; the gallery handles them only otherwise.
+- Hiding the Dock icon no longer closes the popover on a slow machine.
+- A preview that finishes late no longer changes the cache of a closed gallery.
+- `swift run` uses a temporary folder and never changes the desktop.
+- German: “Als Hintergrundbild”, “Setze ein zufälliges Hintergrundbild”.
+
+### Security
+- Releases verify the exact ZIP they ship: both architectures, strict signature, designated requirement,
+  entitlements, hardened runtime, resources, Siri phrases and a launch test.
+- The release gate requires a successful CI run for the tagged commit; a re-run takes the cask checksum from
+  the published asset.
+- Xcode is pinned in all workflows; zizmor also runs online in CI.
+
+### Changed
+- CI runs on `main` are never cancelled by a newer push.
+- The installer in `scripts/build.sh` keeps the old app until the new one has started.
+- `brew uninstall --zap` no longer lists a group container Wallglobe never used.
+
 ## [0.3.2] - 2026-12-10
 
 ### Fixed
@@ -99,7 +142,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/spielkind/wallglobe/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/spielkind/wallglobe/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/spielkind/wallglobe/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/spielkind/wallglobe/compare/v0.2.0...v0.3.0

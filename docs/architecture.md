@@ -123,7 +123,8 @@ links are only kept if they are `https` (`WallpaperClient.webLink`).
 Downloads go through `LimitedCollector`, a per-task `URLSessionDataDelegate`: it checks the allowlist and
 status 200 on the response, rejects a declared length over the limit before any body arrives, counts
 the received chunks and cancels the transfer as soon as the limit is exceeded (feeds 2 MB, images
-30 MB). Images are then only accepted as complete JPEGs (EOI marker) of at most 10,000 px per side.
+30 MB). The end of a transfer (completion or cancellation) and the caller starting to wait may come in
+either order; whichever comes second resumes the caller, exactly once. Images are then only accepted as complete JPEGs (EOI marker) of at most 10,000 px per side.
 
 ## Refresh and apply
 
@@ -131,7 +132,7 @@ the received chunks and cancels the transfer as soon as the limit is exceeded (f
 
 ```mermaid
 flowchart TD
-    Launch["App launch"] -->|"force only if no history"| R
+    Launch["App launch"] -->|"automatic · force only if no history"| R
     Wake["didWake · screensDidWake ·<br/>session active"] -->|"automatic"| R
     Sched["NSBackgroundActivityScheduler<br/>~hourly ± 15 min, QoS utility<br/>(deferred if macOS asks)"] -->|"automatic"| R
     Manual["Refresh now / Retry"] -->|"force"| R
@@ -181,13 +182,16 @@ Wallglobe never takes a power assertion, never schedules a wake and has no timer
 sleeps; the callback returns `.deferred` when `shouldDefer` is set and `.finished` right away while the
 screens sleep (waking up triggers a check anyway). When the Mac goes to sleep, the
 screens sleep or the session becomes inactive (fast user switching), `pauseAutomaticWork()` cancels a
-running automatic refresh and the downloads it started; automatic checks and re-applying resume when
-the screens wake or the session becomes active again. User-initiated downloads continue. A new image
+running automatic refresh and the downloads it started. The three conditions are tracked separately;
+automatic checks and re-applying resume only once none of them holds any more (screens waking up while
+another user is active resume nothing). User-initiated downloads continue. A new image
 whose automatic download failed or was cancelled counts as due, so it is retried at the next
 opportunity (at most every 10 minutes) instead of the next day.
 
-Background requests use a second `URLSession` that doesn't wait for connectivity and times out after
-60 s; network errors there are not shown (`WallpaperClient.isTransient`). Automatic image downloads
+Background requests – including the check at launch – use a second `URLSession` that waits for
+connectivity (right after wake the network is often not back yet) but gives up after 60 s; network
+errors there are not shown (`WallpaperClient.isTransient`). A check that failed because there was no
+network at all (`WallpaperClient.isOffline`) reached no server and doesn't start the 10-minute pause. Automatic image downloads
 set `allowsConstrainedNetworkAccess` and `allowsExpensiveNetworkAccess` to `false` (Low Data Mode,
 hotspot, cellular); the few-KB feeds and everything the user asks for are not restricted. The UHD → HD
 fallback only happens when UHD is missing or unusable, never on network errors.
@@ -211,8 +215,9 @@ sequenceDiagram
         C->>C: GET UHD (size-limited) → complete JPEG?
         C-->>C: fallback GET HD (only if sizes differ, not after cancellation)
         C-->>S: data, gotUHD
-        S->>FS: write .partial, then renamex_np(RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg
-        S->>S: record path + file identity (dev:inode) in ownedFiles
+        S->>FS: write .partial (off the main actor)
+        S->>S: record path + file identity (dev:inode) of the .partial in ownedFiles
+        S->>FS: renamex_np(RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity)
     end
     S->>S: automatic: same feed & auto-change still on? · still the latest apply?
     opt Dim in Dark Mode
@@ -225,10 +230,16 @@ sequenceDiagram
 `apply` takes a list of images: one for every screen, or one per screen in screen order (main screen
 first) for *Different image on each display* – the image of the day on the main screen and the days
 before on the others, or distinct random picks for rotation. *Set as Wallpaper* can also target a
-single screen; per-screen choices are kept in `screenFiles` (display UUID → path).
+single screen; per-screen choices are kept in `screenFiles` (display UUID → path). The display menu
+lists `WallpaperStore.displays`, which is updated when displays change; the chosen display is looked up
+again before applying.
 
 Concurrent requests for the same image share one download (`downloads[id-uhd]`). File writes and
-reads of whole images run off the main actor (`Desktop.write`, `Desktop.copy`, `Desktop.thumbnail`).
+reads of whole images run off the main actor (`Desktop.writePartial`, `Desktop.publish`, `Desktop.read`,
+`Desktop.copy`, `Desktop.thumbnail`). A file is recorded as Wallglobe's *before* it is renamed into place,
+so a crash in between leaves no unrecorded file. If another of Wallglobe's writers put the same file
+there first (both sizes at once, a dimmed variant for two applies), that counts as success when the file
+there is the one it recorded.
 
 ### Spaces and displays
 
@@ -243,6 +254,7 @@ flowchart LR
     E["activeSpaceDidChange /<br/>didChangeScreenParameters"] --> D["wait 0.5 s<br/>(coalesce bursts)"] --> A{"daily image or rotation on,<br/>session active, file exists?"}
     A -->|no| X["do nothing"]
     A -->|yes| P["for each screen"] --> Q{"current wallpaper"}
+    Q -->|"can't be read (nil)"| Keep
     Q -->|"macOS default desktop<br/>/System/Library/CoreServices/DefaultDesktop.heic,<br/>/System/Library/Wallpapers/.default/…"| Set["set Wallglobe image"]
     Q -->|"file definitely gone<br/>(lstat → ENOENT)"| Set
     Q -->|"Wallglobe-named file<br/>in a Wallglobe folder"| Set
@@ -250,7 +262,9 @@ flowchart LR
 ```
 
 Inside the sandbox, `FileManager.fileExists` also returns `false` for files the app may not read
-(Downloads, Desktop, iCloud …); only `ENOENT` from `lstat` counts as "gone".
+(Downloads, Desktop, iCloud …); only `ENOENT` from `lstat` counts as "gone". A screen whose wallpaper
+can't be read at all is left alone. Setting an image explicitly (*Set as Wallpaper*, the daily image,
+rotation) replaces whatever is shown.
 
 ### Rotation and random images
 
@@ -287,7 +301,10 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
 
 - **Networking** – `WallpaperClient.fetch`, `download`, `getImage` and `get` are `@concurrent`; the
   transfer itself runs in `URLSession`, cancellation is forwarded with `withTaskCancellationHandler`.
-- **Files and images** – `Desktop.write`, `Desktop.copy` and `Desktop.thumbnail` are `@concurrent`.
+- **Files and images** – `Desktop.writePartial`, `publish`, `read`, `copy`, `thumbnail` and `fileNames`
+  (the folder listing for *Downloaded images*) are `@concurrent`; so is the cleanup's scan of the recorded
+  files and stored histories, whose result is checked again on the main actor before anything is
+  deleted. `Library` writes its JSON files on a serial background queue; reads wait for pending writes.
 - **Parsers and the client** are `nonisolated` value types (`Sendable`); pure helpers in `Desktop`
   are `nonisolated`.
 
@@ -297,7 +314,8 @@ against stale results after an `await`:
 | Guard | Bumped when | Checked after `await` in | Prevents |
 |---|---|---|---|
 | `generation` | source or region changes | `runRefresh`, automatic `apply` | results of the old feed overwriting the new one |
-| `applySequence` | every `apply` starts | `apply` | a slow download replacing a newer choice |
+| `applySequence` | every `apply` starts | `apply`, the offline fallback of *Random wallpaper*, moving images to a new folder | a slow download replacing a newer choice |
+| `folderRevision` | the folder changes | moving images to a new folder | an earlier folder change re-applying its images |
 | `refreshTask` / `pendingRefresh` | — | `refresh` | parallel refreshes; requests are merged and run afterwards instead of being dropped |
 
 `refreshing` and `applying` (a counter) are separate, so *Set as Wallpaper* stays usable while a
@@ -319,8 +337,8 @@ flowchart TB
 
 | Data | Where | Notes |
 |---|---|---|
-| Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch and refreshed when stale; if it fails the app falls back to the default and says so |
-| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline |
+| Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch (without UI and without mounting volumes) and refreshed when stale; if it fails the app falls back to the default, says so and tries again when a volume is mounted or the Mac wakes up. Each security scope that is started is stopped exactly once, never while it is the folder in use |
+| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON is set aside as `.broken-<time>` |
 | Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added |
 | Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
@@ -332,8 +350,14 @@ deletes nothing but files recorded in `ownedFiles` when Wallglobe wrote them –
 that path still has the recorded identity (`dev:inode`, so a file the user put there later is never
 touched), is a regular file with Wallglobe's naming scheme (including the `_dim.heic` variants), is in
 no history of any feed and not a favorite, isn't shown on a screen now and isn't one of the last 16
-applied images (inactive Spaces may still show them).
-Entries whose file is gone are forgotten – unless the folder itself is unavailable (unmounted volume).
+applied images (inactive Spaces may still show them). The identity is checked once more right before
+deleting, relative to the open folder, and files are removed with `unlinkat` – never recursively, so a
+folder or link put there meanwhile is never removed. Nothing is deleted while a history or the favorites
+can't be read (they might name the file) or while an image is being set.
+Entries whose file is gone are forgotten – unless the folder itself is unavailable (unmounted volume) or
+the file is being written right now. `ownedFiles` is only written when it changed.
+Temporary `.partial` files a crash left behind are removed at launch once they are older than 10 minutes
+(younger ones may belong to a download that is running).
 A *Save a copy* target is removed from `ownedFiles`, so a saved copy is never cleaned up.
 **Changing the folder** copies the images on screen and the favorites into the new folder while the old
 one is still accessible (no network needed), then moves each screen's wallpaper along.
@@ -370,15 +394,23 @@ flowchart LR
   is "Wallglobe" (what VoiceOver reads), with no extra accessibility title. The item keeps the system's
   own autosave name: menu bar managers like Bartender identify items by bundle id and that name, and
   0.2's rename to "Wallglobe" left them a second, orphaned entry. Builds without a bundle identifier
-  (`swift run`) create no status item at all – a manager would remember it for good – and show the window.
+  (`swift run`) create no status item at all – a manager would remember it for good – and show the window;
+  they run on temporary settings and folders (`WallpaperStore.temporary`) with `dryRun`: the desktop and the
+  login item are never changed.
   `applicationShouldTerminateAfterLastWindowClosed` returns `false` – otherwise closing the popover would
   quit the app. The popover window is raised to the pop-up menu level; at the status bar level, managers
-  took it for another menu bar item.
+  took it for another menu bar item. While its own save or open panel is up (or the Dock icon is being
+  switched) it steps down to the normal level, so it doesn't cover the panel; it is never at the status
+  bar level.
 - **Popover and window views get no reliable size proposal.** Anything that only has an aspect ratio or
   is a scroll view (`Form`, `List`) can collapse to zero height. The preview therefore has a fixed
   frame (`Layout.previewWidth` × 9/16) and the settings are plain rows in a `VStack`.
-- The pager buttons have a large transparent hit area and the shortcuts ← / →. A single click on the
-  preview does nothing (double-click opens it), so near-misses don't open the image.
+- The pager buttons have a large transparent hit area. ← / → browse while the gallery has the keyboard
+  focus (it takes it when shown) – a focused control or selected text keeps its arrow keys. A single
+  click on the preview does nothing (double-click opens it), so near-misses don't open the image.
+- *Set Image of the Day* (the sun) is in the gallery's actions as well as in the right-click menu.
+- Switching the Dock icon keeps the popover or window open until the app is active again (at the latest
+  after 2 s).
 - **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` in a normal window –
   for menu bars where the icon is hidden behind the notch or by a menu bar manager. Like the popover it
   closes when another window becomes key (not while its own save or open panel is in front) and is
@@ -387,7 +419,8 @@ flowchart LR
 - **Desktop state** (`shownWallpapers`, the "Current wallpaper" checkmark) is read when the menu opens
   and after changes – not on every redraw. A screen whose wallpaper can't be read counts as "not ours".
 - **Spotlight previews** need the 4K original (there is no small variant); they are loaded on
-  *Show Preview*, not while browsing.
+  *Show Preview*, not while browsing. A preview that arrives after the menu closed or the user browsed
+  on is dropped; loading is cancelled when the menu closes.
 - **Accessibility:** settings rows use `LabeledContent`, the pager buttons have labels and are hidden
   from VoiceOver when disabled, the preview offers an *Open full size* action.
 - `Snapshot` shows the views in real windows and captures them with ScreenCaptureKit (offscreen rendering
@@ -439,7 +472,7 @@ and temporary folders (`TestSandbox`), never the real desktop or `~/Pictures`.
 
 The UI is checked with `swift run Wallglobe --snapshot <dir> [--source spotlight] [--market en-US]`
 (debug builds), which renders the menu and settings in light and dark mode on temporary settings and
-folders, without changing the wallpaper.
+folders, without changing the wallpaper. Invalid snapshot arguments print the usage and exit.
 
 ## Localization
 

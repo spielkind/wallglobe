@@ -30,7 +30,6 @@ cask "wallglobe" do
   zap trash: [
     "~/Library/Application Scripts/io.github.spielkind.wallglobe",
     "~/Library/Containers/io.github.spielkind.wallglobe",
-    "~/Library/Group Containers/io.github.spielkind.wallglobe",
   ]
 
   caveats <<~EOS

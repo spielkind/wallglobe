@@ -161,9 +161,27 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         library.favorites = [sample("b")]
         library.addToArchive([sample("a"), sample("b", day: "2026-12-10")])
         // Otherwise everything ever archived would count as "in a history" and never be cleaned up
-        #expect(library.allHistories().map(\.name) == ["a"])
+        #expect(library.allHistories()?.map(\.name) == ["a"])
         #expect(library.favorites.map(\.name) == ["b"])
         #expect(library.archive.map(\.name) == ["b", "a"])
+    }
+
+    @Test @MainActor func aListThatCantBeReadIsNeverOverwritten() throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        sandbox.library.favorites = [sample("a")]
+        let file = sandbox.library.directory.appending(path: "favorites.json")
+        _ = sandbox.library.favorites  // waits for the write
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        let library = sandbox.library
+        #expect(library.favorites.isEmpty && library.hasUnreadableLists)
+        library.favorites = [sample("b")]
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        #expect(sandbox.library.favorites.map(\.name) == ["a"], "not replaced by what was read as empty")
+        // Readable again: saving works
+        #expect(library.favorites.map(\.name) == ["a"] && !library.hasUnreadableLists)
+        library.favorites = [sample("b")]
+        #expect(sandbox.library.favorites.map(\.name) == ["b"])
     }
 
     @Test func archiveKeepsOneEntryPerImageNewestFirst() {
@@ -187,7 +205,7 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         #expect(sandbox.library.favorites.map(\.name) == ["b"])
         let file = sandbox.folder.appending(path: b.fileName(uhd: true))
         #expect(await eventually { FileManager.default.fileExists(atPath: file.path) }, "kept offline")
-        #expect(store.pool(.downloaded).map(\.name) == ["b"])
+        #expect(await store.pool(.downloaded).map(\.name) == ["b"])
 
         store.show(.favorites)
         #expect(store.gallery.map(\.name) == ["b"] && store.current?.name == "b")
@@ -203,13 +221,44 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         let old = sample("old", day: "2026-11-01")
         store.toggleFavorite(old)
         let file = sandbox.folder.appending(path: old.fileName(uhd: true))
-        // Wait until the download is recorded as Wallglobe's, not just until the file exists
-        try #require(await eventually { store.prefs.ownedFiles[file.standardizedFileURL.path(percentEncoded: false)] != nil })
+        // Wait until the download is recorded as Wallglobe's and in place
+        try #require(
+            await eventually {
+                store.prefs.ownedFiles[file.standardizedFileURL.path(percentEncoded: false)] != nil
+                    && FileManager.default.fileExists(atPath: file.path)
+            })
 
-        store.cleanUp()
+        await store.cleanUpAndWait()
         #expect(FileManager.default.fileExists(atPath: file.path), "a favorite is never cleaned up")
         store.toggleFavorite(old)
+        await store.cleanUpAndWait()
         #expect(!FileManager.default.fileExists(atPath: file.path), "removed once it is neither a favorite nor in a history")
+    }
+
+    @Test func nothingIsDeletedWhileAHistoryCantBeRead() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let store = sandbox.store(feed: [sample("a")])
+        await store.refreshAndWait(force: true)
+        let old = sample("old", day: "2026-11-01")
+        store.toggleFavorite(old)
+        let file = sandbox.folder.appending(path: old.fileName(uhd: true))
+        try #require(
+            await eventually {
+                store.prefs.ownedFiles[file.standardizedFileURL.path(percentEncoded: false)] != nil
+                    && FileManager.default.fileExists(atPath: file.path)
+            })
+        // Another region's history exists but can't be read: it might name the image
+        let other = sandbox.library.directory.appending(path: "bing-en-US.json")
+        try FileManager.default.createDirectory(at: sandbox.library.directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode([old]).write(to: other)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: other.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: other.path) }
+
+        store.toggleFavorite(old)
+        await store.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: file.path), "kept while the picture is incomplete")
+        #expect(store.prefs.ownedFiles[file.standardizedFileURL.path(percentEncoded: false)] != nil)
     }
 }
 
@@ -380,18 +429,19 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         #expect(!store.uhd && !store.keepArchive && store.menuBarSymbol == "mountain.2" && store.rotation == 0)
         #expect(store.favorites.isEmpty && store.prefs.date(.lastCheck) != nil)
         // What start() does for data from before the archive existed
-        store.library.addToArchive(store.library.allHistories() + store.favorites)
+        store.library.addToArchive((store.library.allHistories() ?? []) + store.favorites)
         #expect(sandbox.library.archive.count == 8)
         #expect(store.wallpaper(withID: "bing-OHR.CheshireDeer_DE-DE7311699329")?.title.isEmpty == false)
     }
 
-    @Test func dataOf020KeepsFavoritesAndArchive() throws {
+    @Test func dataOf020KeepsFavoritesAndArchive() async throws {
         let sandbox = TestSandbox(defaults: ["source": "bing", "market": "de-DE", "rotation": 180, "rotationPool": "favorites"])
         defer { sandbox.remove() }
         try install("v0.2.0", into: sandbox)
         let store = sandbox.store()
         #expect(store.history.count == 8 && store.favorites.map(\.name) == ["LaplandTree", "BNPsunrise"])
-        #expect(store.rotation == 180 && store.rotationPool == .favorites && store.pool(.favorites).count == 2)
+        let favorites = await store.pool(.favorites)
+        #expect(store.rotation == 180 && store.rotationPool == .favorites && favorites.count == 2)
         #expect(sandbox.library.archive.count == 8)
     }
 }
@@ -414,13 +464,39 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let leftover = ".2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg.\(UUID().uuidString).partial"
-        let kept = ["2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg", ".mine.jpg.\(UUID().uuidString).partial", "notes.txt"]
+        // Being written right now (a download that started at launch): stays
+        let inFlight = ".2026-12-10_bing_Fox-1a2b3c4d_uhd.jpg.\(UUID().uuidString).partial"
+        let kept = ["2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg", ".mine.jpg.\(UUID().uuidString).partial", "notes.txt", inFlight]
         for name in [leftover] + kept { try Data("x".utf8).write(to: dir.appending(path: name)) }
+        let hourAgo = Date.now.addingTimeInterval(-3600)
+        for name in [leftover] + kept where name != inFlight {
+            try FileManager.default.setAttributes([.modificationDate: hourAgo], ofItemAtPath: dir.appending(path: name).path)
+        }
         // A folder with a matching name is not a file and stays
         let folderName = ".2026-12-10_bing_Deer-1a2b3c4d_hd.jpg.\(UUID().uuidString).partial"
         try FileManager.default.createDirectory(at: dir.appending(path: folderName), withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.modificationDate: hourAgo], ofItemAtPath: dir.appending(path: folderName).path)
 
         await Desktop.removeStalePartials(in: dir)
         #expect(Set(try FileManager.default.contentsOfDirectory(atPath: dir.path)) == Set(kept + [folderName]))
+    }
+
+    @Test func onlyTheRecordedFileIsDeletedNeverAFolderInItsPlace() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg")
+        try Data("ours".utf8).write(to: file)
+        let identity = try #require(Desktop.fileIdentity(file))
+        #expect(!Desktop.removeOwnFile(file, identity: "0:0"), "another file")
+        #expect(Desktop.removeOwnFile(file, identity: identity) && Desktop.isMissing(file))
+
+        // Replaced by a folder with content: nothing is removed, recursively or otherwise
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        try Data("theirs".utf8).write(to: file.appending(path: "keep.txt"))
+        let folderIdentity = try #require(try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? Int)
+        #expect(!Desktop.removeOwnFile(file, identity: identity))
+        #expect(!Desktop.removeOwnFile(file, identity: "\(folderIdentity)"))
+        #expect(FileManager.default.fileExists(atPath: file.appending(path: "keep.txt").path))
     }
 }

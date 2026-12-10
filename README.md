@@ -90,13 +90,14 @@ brew install --cask spielkind/tap/wallglobe
 
 ### Download
 
-Get `Wallglobe-<version>.zip` from the [releases](https://github.com/spielkind/wallglobe/releases).
-Verify that it was built from this repository by GitHub Actions **before** unzipping it:
+Get `Wallglobe-X.Y.Z.zip` from the [releases](https://github.com/spielkind/wallglobe/releases).
+Verify that it was built from this repository by GitHub Actions **before** unzipping it (replace
+`X.Y.Z` with the version you downloaded, in both places):
 
 ```sh
-gh attestation verify Wallglobe-0.3.2.zip --repo spielkind/wallglobe \
+gh attestation verify Wallglobe-X.Y.Z.zip --repo spielkind/wallglobe \
   --signer-workflow spielkind/wallglobe/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.2 --deny-self-hosted-runners
+  --source-ref refs/tags/vX.Y.Z --deny-self-hosted-runners
 ```
 
 Then unzip it and move `Wallglobe.app` to `/Applications`.

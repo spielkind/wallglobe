@@ -6,32 +6,48 @@
     /// menu (gallery + settings) to PNG files and quits. Runs on temporary settings and folders – nothing of
     /// the real app is touched, and the desktop isn't changed.
     enum Snapshot {
-        static var isRequested: Bool { CommandLine.arguments.contains("--snapshot") }
-        static let suite = "wallglobe-snapshot"
-        static let temp = FileManager.default.temporaryDirectory.appending(path: "wallglobe-snapshot-\(UUID().uuidString)")
+        struct Request {
+            let directory: URL
+            let source: Source
+            let market: String
+        }
 
-        static func makeStore() -> WallpaperStore {
-            let defaults = UserDefaults(suiteName: suite)!
-            defaults.removePersistentDomain(forName: suite)
-            let args = CommandLine.arguments
+        /// The snapshot asked for on the command line, parsed before anything else is set up. A
+        /// `--snapshot` with missing or invalid arguments prints the usage and exits – it never falls
+        /// through to a normal run.
+        static let request: Request? = parse(CommandLine.arguments)
+        static var isRequested: Bool { request != nil }
+
+        static func parse(_ args: [String]) -> Request? {
+            guard args.contains("--snapshot") else { return nil }
             func value(_ name: String) -> String? {
-                args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+                guard let i = args.firstIndex(of: name) else { return nil }
+                return args.indices.contains(i + 1) && !args[i + 1].hasPrefix("--") ? args[i + 1] : ""
             }
-            defaults.register(defaults: [
-                // Defaults as a new user sees them (dryRun keeps the desktop unchanged)
-                "source": value("--source") ?? "bing", "market": value("--market") ?? "en-US",
-            ])
-            return WallpaperStore(
-                preferences: Preferences(defaults), library: Library(directory: temp.appending(path: "support")),
-                folder: temp.appending(path: "Pictures"))
+            let market = value("--market") ?? "en-US"
+            guard let directory = value("--snapshot"), !directory.isEmpty, let source = Source(rawValue: value("--source") ?? "bing"),
+                WallpaperClient.markets.contains(market)
+            else {
+                FileHandle.standardError.write(
+                    Data(
+                        """
+                        usage: Wallglobe --snapshot <dir> [--source bing|spotlight] [--market \(WallpaperClient.markets.joined(separator: "|"))]
+
+                        """.utf8))
+                exit(64)  // EX_USAGE
+            }
+            return Request(directory: URL(filePath: directory, directoryHint: .isDirectory), source: source, market: market)
+        }
+
+        /// Defaults as a new user sees them, on temporary settings and folders, never changing the desktop.
+        static func makeStore(_ request: Request) -> WallpaperStore {
+            .temporary(name: "snapshot", defaults: ["source": request.source.rawValue, "market": request.market])
         }
 
         static func runIfRequested(_ store: WallpaperStore) -> Bool {
-            let args = CommandLine.arguments
-            guard let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) else { return false }
-            let dir = URL(filePath: args[i + 1], directoryHint: .isDirectory)
+            guard let request else { return false }
+            let dir = request.directory
             Task {
-                store.dryRun = true
                 await store.refreshAndWait(force: true)
                 // Spotlight has no small previews: load the image (into the temporary folder)
                 if let current = store.current { await store.preview(for: current, download: true) }
@@ -42,9 +58,7 @@
                             scheme: scheme)
                     }
                 }
-                UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-                try? FileManager.default.removeItem(at: URL.libraryDirectory.appending(path: "Preferences/\(suite).plist"))
-                try? FileManager.default.removeItem(at: temp)
+                store.removeTemporaryData()
                 NSApp.terminate(nil)
             }
             return true

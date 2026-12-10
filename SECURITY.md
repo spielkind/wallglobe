@@ -34,8 +34,9 @@ reads that time from the feed and checks once shortly after it – and, if the i
 every 30 minutes until it is. In practice that is one or two feed requests a day plus one image.
 Spotlight is checked once a day. The check runs when macOS schedules background work (about hourly,
 coalesced with other work), on wake and on unlock – but only uses the network when a check is due,
-and not again for 10 minutes after a failed attempt. Background checks give up after a minute
-without network and stay quiet; automatic image downloads wait for a network that is neither in
+and not again for 10 minutes after a failed attempt (a check that failed only because there was no
+network at all doesn't count). Background checks wait up to a minute for a network, then give up
+and stay quiet; automatic image downloads wait for a network that is neither in
 Low Data Mode nor expensive (personal hotspot, cellular). *Refresh now*, changing source or region and browsing images that aren't cached
 yet connect right away. Spotlight has no small previews, so its 4K image is only loaded when you
 click *Show Preview* or use the image.

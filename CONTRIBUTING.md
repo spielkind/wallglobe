@@ -11,7 +11,8 @@ network hosts or entitlements without a very good reason (and an update of SECUR
 
 ## Development setup
 
-Requires macOS 26 and Xcode 26. Open `Package.swift` in Xcode, or use the command line:
+Requires macOS 26 and Xcode 26 (CI and releases build with Xcode 26.6). Open `Package.swift` in
+Xcode, or use the command line:
 
 ```sh
 swift build && swift test                # Xcode 26+ required
@@ -22,6 +23,7 @@ swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu as PNG
                                          #  the wallpaper or the app's settings)
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
 scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
+scripts/verify-app.sh <app or zip>       # check a built app or release zip (build.sh runs it too)
 uvx pre-commit@4.7.0 install             # gitleaks, typos, swift-format, actionlint, zizmor, shellcheck, …
 ```
 
@@ -83,12 +85,19 @@ they can't be moved or deleted. The tag triggers the [release workflow](.github/
 
 1. **verify** – the tag is signed and on `main`, CI passed for that commit, the tag matches the app
    version and the changelog has a section for it;
-2. **build** (no write permissions) – tests and a universal build;
+2. **build** (no write permissions) – tests, a universal build, and a check of the zip exactly as
+   it is shipped (`scripts/verify-app.sh`: architectures, signature, designated requirement,
+   entitlements, resources, smoke test);
 3. **release** – attests the build provenance and publishes an immutable GitHub release with the
-   changelog section (a draft left by an interrupted run is replaced);
+   changelog section (a draft left by an interrupted run is replaced; an already published release
+   is left alone, and the cask gets the checksum of the published zip);
 4. **homebrew** – updates the cask in [spielkind/homebrew-tap](https://github.com/spielkind/homebrew-tap)
    using the `HOMEBREW_TAP_TOKEN` secret of the `homebrew` environment (a fine-grained token with
    *Contents: read and write* on that repository only; only `v*` tags can use the environment).
    If it fails, *Re-run failed jobs* repeats just this step.
 
-If CI was still running when the tag was pushed, wait for it and re-run the workflow.
+If CI was still running when the tag was pushed, wait for it and re-run the workflow (the latest
+completed run of the CI workflow on `main` for the tagged commit must have succeeded).
+
+The Xcode version is pinned in `.github/workflows/ci.yml`, `release.yml` and `codeql.yml`
+(`xcode-select`); update all three and this file together.

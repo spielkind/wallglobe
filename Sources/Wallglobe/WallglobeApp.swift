@@ -20,11 +20,14 @@ struct WallglobeApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    #if DEBUG
-        let store = Snapshot.isRequested ? Snapshot.makeStore() : WallpaperStore()
-    #else
-        let store = WallpaperStore()
-    #endif
+    let store: WallpaperStore = {
+        #if DEBUG
+            if let request = Snapshot.request { return Snapshot.makeStore(request) }
+        #endif
+        // A bare executable (`swift run`) has no bundle identifier and isn't the installed app: it runs on
+        // temporary settings and folders and never changes the desktop or the login item
+        return Bundle.main.bundleIdentifier == nil ? .temporary(name: "unbundled") : WallpaperStore()
+    }()
     private var statusItem: StatusItemController?
 
     override init() {
@@ -45,6 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             showWindow()
         }
         store.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        store.removeTemporaryData()
     }
 
     /// A menu bar app keeps running when its popover or window closes.

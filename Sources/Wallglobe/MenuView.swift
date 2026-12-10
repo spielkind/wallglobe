@@ -56,6 +56,10 @@ struct MenuView: View {
 
 private struct Gallery: View {
     @Environment(WallpaperStore.self) private var store
+    /// Loading a preview on request; cancelled when the menu closes.
+    @State private var previewTask: Task<Void, Never>?
+    /// The gallery takes the arrow keys only while it has the focus, not from a focused control.
+    @FocusState private var focused: Bool
 
     var body: some View {
         @Bindable var store = store
@@ -82,6 +86,14 @@ private struct Gallery: View {
                 actions(wallpaper)
             }
             .task(id: [wallpaper.id, String(store.menuOpenCount), store.collection.rawValue]) { await store.preview(for: wallpaper) }
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focused)
+            .defaultFocus($focused, true)
+            .onAppear { focused = true }
+            .onKeyPress(.leftArrow) { page(1, enabled: store.canShowOlder) }
+            .onKeyPress(.rightArrow) { page(-1, enabled: store.canShowNewer) }
+            .onDisappear { previewTask?.cancel() }
         } else {
             ContentUnavailableView {
                 Label(store.refreshing ? "Loading…" : "No images yet", systemImage: "photo")
@@ -102,12 +114,10 @@ private struct Gallery: View {
                     Image(nsImage: image).resizable().scaledToFill().transition(.opacity)
                         .accessibilityLabel(wallpaper.title)
                 } else if store.failedPreviews.contains(wallpaper.id) {
-                    Button("Retry", systemImage: "arrow.clockwise") { Task { await store.preview(for: wallpaper, download: true) } }
+                    Button("Retry", systemImage: "arrow.clockwise") { loadPreview(wallpaper) }
                 } else if store.needsPreviewDownload(wallpaper) {
                     // Spotlight has no small previews – load the 4K image only when asked
-                    Button("Show Preview (4K, ~4 MB)", systemImage: "arrow.down.circle") {
-                        Task { await store.preview(for: wallpaper, download: true) }
-                    }
+                    Button("Show Preview (4K, ~4 MB)", systemImage: "arrow.down.circle") { loadPreview(wallpaper) }
                 } else {
                     ProgressView().controlSize(.small)
                 }
@@ -154,6 +164,18 @@ private struct Gallery: View {
             .animation(.easeInOut(duration: 0.2), value: store.previews[wallpaper.id] != nil)
     }
 
+    private func loadPreview(_ wallpaper: Wallpaper) {
+        previewTask?.cancel()
+        previewTask = Task { await store.preview(for: wallpaper, download: true) }
+    }
+
+    /// ← / → browse, like the pager buttons.
+    private func page(_ offset: Int, enabled: Bool) -> KeyPress.Result {
+        guard enabled else { return .ignored }
+        store.select(offset: offset)
+        return .handled
+    }
+
     private func pager(_ symbol: String, label: LocalizedStringKey, offset: Int, enabled: Bool) -> some View {
         Button {
             store.select(offset: offset)
@@ -166,7 +188,6 @@ private struct Gallery: View {
         // Generous hit area around the visible button
         .frame(width: 56, height: 96)
         .contentShape(.rect)
-        .keyboardShortcut(offset > 0 ? .leftArrow : .rightArrow, modifiers: [])
         .opacity(enabled ? 1 : 0)
         .disabled(!enabled)
         .accessibilityHidden(!enabled)
@@ -187,8 +208,8 @@ private struct Gallery: View {
             }
             if store.hasMultipleDisplays {
                 Menu {
-                    ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { index, screen in
-                        Button(Self.displayName(screen, index: index)) { store.applyCurrent(on: screen) }
+                    ForEach(store.displays) { display in
+                        Button(display.name) { store.applyCurrent(onDisplay: display.id) }
                     }
                 } label: {
                     Image(systemName: "display.2")
@@ -202,6 +223,7 @@ private struct Gallery: View {
             }
             Spacer()
             if store.busy { ProgressView().controlSize(.small) }
+            iconButton("sun.max", "Set Image of the Day") { Task { await store.applyNewest() } }
             iconButton("shuffle", "Random Wallpaper") { Task { await store.applyRandom() } }
             iconButton("arrow.up.left.and.arrow.down.right", "Open full size") { Task { await store.openFullSize() } }
             iconButton("info.circle", "Learn more") { store.openInfo() }
@@ -214,14 +236,6 @@ private struct Gallery: View {
                 .disabled(store.refreshing)
         }
         .font(.callout)
-    }
-
-    /// Two monitors of the same model have the same name; the main one is marked, others numbered.
-    static func displayName(_ screen: NSScreen, index: Int) -> String {
-        let screens = NSScreen.screens
-        let name = screen.localizedName
-        if index == 0 { return String(localized: "\(name) (main display)") }
-        return screens.filter({ $0.localizedName == name }).count > 1 ? "\(name) \(index + 1)" : name
     }
 
     private func iconButton(_ symbol: String, _ help: LocalizedStringKey, action: @escaping () -> Void) -> some View {

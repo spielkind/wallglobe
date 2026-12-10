@@ -3,6 +3,9 @@ import Foundation
 /// What Wallglobe remembers about images, as JSON files in the app's container:
 /// one history per source and region (the feed as last fetched), the favorites, and the archive –
 /// every image seen, so downloaded images keep their title after they've left the feed.
+///
+/// A file that exists but can't be read right now (permissions, I/O) is never overwritten: saving it
+/// is refused until a later read succeeds, so a passing problem can't turn into lost favorites.
 final class Library {
     let directory: URL
 
@@ -14,39 +17,62 @@ final class Library {
     /// Larger files are not read at all (a full archive is about 1.5 MB).
     nonisolated static let maxFileBytes = 8_000_000
 
+    /// Files are written here, off the main thread and in order; reads wait for pending writes, so they
+    /// always see the latest save (also of another `Library` on the same folder).
+    nonisolated private static let io = DispatchQueue(label: "io.github.spielkind.wallglobe.library", qos: .utility)
+
     /// The archive is read once and then kept in memory (it is consulted on every random pick and lookup).
     private var archiveCache: [Wallpaper]?
+    /// Names of the files whose last read failed although they exist.
+    private var unreadable: Set<String> = []
 
     init(directory: URL = Library.defaultDirectory) { self.directory = directory }
 
-    func history(source: Source, market: String) -> [Wallpaper] { read(historyFile(source, market)) }
+    /// The favorites or a history could not be read: what is in memory may be incomplete, so nothing
+    /// may be deleted because it seems to be in none of them.
+    var hasUnreadableLists: Bool { unreadable.contains { $0 != Self.archiveName } }
+
+    func history(source: Source, market: String) -> [Wallpaper] { read(historyFile(source, market)) ?? [] }
 
     func saveHistory(_ history: [Wallpaper], source: Source, market: String) {
         write(history, to: historyFile(source, market))
     }
 
     /// Every stored history (all sources and regions) – their images are kept when cleaning up.
-    func allHistories() -> [Wallpaper] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { Self.isHistoryFile($0.lastPathComponent) }.flatMap { read($0) }
+    /// `nil` if the folder or one of them can't be read.
+    func allHistories() -> [Wallpaper]? { Self.readHistories(in: directory) }
+
+    /// `allHistories` for any thread.
+    nonisolated static func readHistories(in directory: URL) -> [Wallpaper]? {
+        io.sync {
+            let names: [String]
+            do { names = try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false)) } catch {
+                return Desktop.isMissing(directory) ? [] : nil
+            }
+            var all: [Wallpaper] = []
+            for name in names.sorted() where isHistoryFile(name) {
+                guard let items = load(directory.appending(path: name)) else { return nil }
+                all += items
+            }
+            return all
+        }
     }
 
     var favorites: [Wallpaper] {
-        get { read(directory.appending(path: "favorites.json")) }
+        get { read(directory.appending(path: "favorites.json")) ?? [] }
         set { write(newValue, to: directory.appending(path: "favorites.json")) }
     }
 
     var archive: [Wallpaper] {
         get {
             if let archiveCache { return archiveCache }
-            guard let archive = readIfPossible(directory.appending(path: "archive.json")) else { return [] }  // try again later
+            guard let archive = read(directory.appending(path: Self.archiveName)) else { return [] }  // try again later
             let limited = Array(archive.prefix(Self.archiveLimit))
             archiveCache = limited
             return limited
         }
         set {
-            archiveCache = newValue
-            write(newValue, to: directory.appending(path: "archive.json"))
+            if write(newValue, to: directory.appending(path: Self.archiveName)) { archiveCache = newValue }
         }
     }
 
@@ -70,34 +96,66 @@ final class Library {
         name.wholeMatch(of: /(bing|spotlight)-[A-Za-z]{2}-[A-Za-z]{2}\.json/) != nil
     }
 
+    nonisolated private static let archiveName = "archive.json"
+
     private func historyFile(_ source: Source, _ market: String) -> URL {
         directory.appending(path: "\(source.rawValue)-\(market).json")
     }
 
-    /// Stored lists are validated like feed data – the files could have been edited. A broken entry is
-    /// skipped, not the whole list; a file that can't be read at all is set aside (`.broken`) instead
-    /// of being overwritten by the next save.
-    private func read(_ url: URL) -> [Wallpaper] { readIfPossible(url) ?? [] }
-
-    /// `nil` if the file couldn't be read right now (permissions, I/O) – nothing is moved then.
-    private func readIfPossible(_ url: URL) -> [Wallpaper]? {
-        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return [] }  // no file
-        guard let data = size <= Self.maxFileBytes ? try? Data(contentsOf: url) : Data() else { return nil }
-        guard size <= Self.maxFileBytes, let items = try? JSONDecoder().decode([Lossy<Wallpaper>].self, from: data) else {
-            // Read, but not a list of images (or far too large): kept for inspection under a unique name
-            log.error("Unusable \(url.lastPathComponent, privacy: .public), set aside")
-            let stamp = Int(Date.now.timeIntervalSince1970)
-            try? FileManager.default.moveItem(at: url, to: url.appendingPathExtension("broken-\(stamp)"))
-            return []
+    /// `nil` if the file exists but couldn't be read right now; remembered, so it isn't overwritten.
+    private func read(_ url: URL) -> [Wallpaper]? {
+        let items = Self.io.sync { Self.load(url) }
+        if items == nil {
+            unreadable.insert(url.lastPathComponent)
+        } else {
+            unreadable.remove(url.lastPathComponent)
         }
-        return items.compactMap(\.value).filter(\.isValid)
+        return items
     }
 
-    private func write(_ items: [Wallpaper], to url: URL) {
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(items).write(to: url, options: .atomic)
-        } catch { log.error("Saving \(url.lastPathComponent, privacy: .public) failed: \((error as NSError).code, privacy: .public)") }
+    /// Stored lists are validated like feed data – the files could have been edited. A broken entry is
+    /// skipped, not the whole list; a file that isn't a list at all is set aside (`.broken`) instead of
+    /// being overwritten by the next save. No file: an empty list. `nil`: the file couldn't be read.
+    nonisolated private static func load(_ url: URL) -> [Wallpaper]? {
+        var info = stat()
+        guard stat(url.path(percentEncoded: false), &info) == 0 else { return errno == ENOENT ? [] : nil }
+        if info.st_size <= maxFileBytes {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            if let items = try? JSONDecoder().decode([Lossy<Wallpaper>].self, from: data) {
+                return items.compactMap(\.value).filter(\.isValid)
+            }
+        }
+        // Read, but not a list of images (or far too large): kept for inspection under a unique name
+        log.error("Unusable \(url.lastPathComponent, privacy: .public), set aside")
+        let stamp = Int(Date.now.timeIntervalSince1970)
+        do { try FileManager.default.moveItem(at: url, to: url.appendingPathExtension("broken-\(stamp)")) } catch {
+            return nil  // still there: not overwritten either
+        }
+        return []
+    }
+
+    /// Encoded here, written in the background. Refused while the file's last read failed.
+    @discardableResult
+    private func write(_ items: [Wallpaper], to url: URL) -> Bool {
+        guard !unreadable.contains(url.lastPathComponent) else {
+            log.error("Not saving \(url.lastPathComponent, privacy: .public): it could not be read")
+            return false
+        }
+        let data: Data
+        do { data = try JSONEncoder().encode(items) } catch {
+            log.error("Encoding \(url.lastPathComponent, privacy: .public) failed")
+            return false
+        }
+        let directory = directory
+        Self.io.async {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                log.error("Saving \(url.lastPathComponent, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
+            }
+        }
+        return true
     }
 }
 

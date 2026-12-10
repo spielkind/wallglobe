@@ -22,8 +22,13 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         }
         popover.behavior = .transient
         popover.delegate = self
-        // A save or open panel or the Dock icon switch takes the focus; the popover waits instead of closing
-        store.onHoldChange = { [weak self] hold in self?.popover.behavior = hold ? .applicationDefined : .transient }
+        // A save or open panel or the Dock icon switch takes the focus; the popover waits instead of closing,
+        // and steps down to the normal window level so that it doesn't cover its own panel
+        store.onHoldChange = { [weak self] hold in
+            guard let self else { return }
+            popover.behavior = hold ? .applicationDefined : .transient
+            setLevel(popover.contentViewController?.view.window)
+        }
         update()
     }
 
@@ -66,7 +71,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         popover.contentViewController = controller
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        raiseAboveMenuBar(controller.view.window)
+        setLevel(controller.view.window)
         controller.view.window?.makeKey()
         button.highlight(true)
     }
@@ -75,15 +80,17 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     /// AppKit puts the popover at the menu bar's own window level, and menu bar managers like Bartender
     /// take every window there for a menu bar item – the open popover showed up as a second Wallglobe
-    /// icon. One level up, where SwiftUI's MenuBarExtra and menus put theirs.
-    private func raiseAboveMenuBar(_ window: NSWindow?) {
-        guard let window, window.level < .popUpMenu else { return }
-        window.level = .popUpMenu
+    /// icon. One level up, where SwiftUI's MenuBarExtra and menus put theirs; while a save or open panel
+    /// of its own is up, at the normal level below it. Never at the status bar level.
+    private func setLevel(_ window: NSWindow?) {
+        guard let window else { return }
+        let level: NSWindow.Level = store.holdingUI > 0 ? .normal : .popUpMenu
+        if window.level != level { window.level = level }
     }
 
     /// Again once shown: the button un-highlights itself when the click (or menu) that opened it ends.
     func popoverDidShow(_ notification: Notification) {
-        raiseAboveMenuBar(popover.contentViewController?.view.window)
+        setLevel(popover.contentViewController?.view.window)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.popover.isShown else { return }
             self.item.button?.highlight(true)
