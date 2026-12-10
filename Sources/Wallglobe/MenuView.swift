@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 
 enum Layout {
@@ -21,6 +22,12 @@ struct MenuView: View {
             } else {
                 Gallery()
             }
+            if let warning = store.folderWarning {
+                Label(warning, systemImage: "folder.badge.questionmark")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(3)
+            }
             if let error = store.errorMessage {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption)
@@ -41,6 +48,9 @@ struct MenuView: View {
         }
         .padding(Layout.padding)
         .frame(width: Layout.width)
+        .onAppear { store.menuOpened() }
+        // Decoded previews are the largest memory use; they're cheap to recreate from the cache
+        .onDisappear { store.releasePreviews() }
     }
 }
 
@@ -62,12 +72,12 @@ private struct Gallery: View {
                 .fixedSize(horizontal: false, vertical: true)
                 actions(wallpaper)
             }
-            .task(id: wallpaper.id) { await store.preview(for: wallpaper) }
+            .task(id: [wallpaper.id, String(store.menuOpenCount)]) { await store.preview(for: wallpaper) }
         } else {
             ContentUnavailableView {
-                Label(store.busy ? "Loading…" : "No images yet", systemImage: "photo")
+                Label(store.refreshing ? "Loading…" : "No images yet", systemImage: "photo")
             } actions: {
-                Button("Retry") { store.refresh(force: true) }.disabled(store.busy)
+                Button("Retry") { store.refresh(force: true) }.disabled(store.refreshing)
             }
             .frame(height: 200)
         }
@@ -81,8 +91,14 @@ private struct Gallery: View {
             .overlay {
                 if let image = store.previews[wallpaper.id] {
                     Image(nsImage: image).resizable().scaledToFill().transition(.opacity)
+                        .accessibilityLabel(wallpaper.title)
                 } else if store.failedPreviews.contains(wallpaper.id) {
-                    Button("Retry", systemImage: "arrow.clockwise") { Task { await store.preview(for: wallpaper) } }
+                    Button("Retry", systemImage: "arrow.clockwise") { Task { await store.preview(for: wallpaper, download: true) } }
+                } else if store.needsPreviewDownload(wallpaper) {
+                    // Spotlight has no small previews – load the 4K image only when asked
+                    Button("Show Preview (4K, ~4 MB)", systemImage: "arrow.down.circle") {
+                        Task { await store.preview(for: wallpaper, download: true) }
+                    }
                 } else {
                     ProgressView().controlSize(.small)
                 }
@@ -92,6 +108,8 @@ private struct Gallery: View {
             // Double-click only: single clicks next to the arrows must not open the image
             .onTapGesture(count: 2) { Task { await store.openFullSize() } }
             .help("Double-click to open full size")
+            .accessibilityElement(children: .contain)
+            .accessibilityAction(named: "Open full size") { Task { await store.openFullSize() } }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 4) {
                     if isCurrent(wallpaper) { Image(systemName: "checkmark.circle.fill") }
@@ -104,29 +122,30 @@ private struct Gallery: View {
             }
             .overlay {
                 HStack {
-                    pager("chevron.left", offset: 1, enabled: store.index < store.history.count - 1)
+                    pager("chevron.left", label: "Older image", offset: 1, enabled: store.index < store.history.count - 1)
                     Spacer()
-                    pager("chevron.right", offset: -1, enabled: store.index > 0)
+                    pager("chevron.right", label: "Newer image", offset: -1, enabled: store.index > 0)
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: store.previews[wallpaper.id] != nil)
     }
 
-    private func pager(_ symbol: String, offset: Int, enabled: Bool) -> some View {
+    private func pager(_ symbol: String, label: LocalizedStringKey, offset: Int, enabled: Bool) -> some View {
         Button {
             store.select(offset: offset)
         } label: {
-            Image(systemName: symbol).font(.body.weight(.semibold))
-                .frame(width: 32, height: 32)
-                .glassEffect(.regular.interactive(), in: .circle)
-                // Generous hit area around the visible circle
-                .frame(width: 56, height: 96)
-                .contentShape(.rect)
+            Label(label, systemImage: symbol).labelStyle(.iconOnly).font(.body.weight(.semibold))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        // Generous hit area around the visible button
+        .frame(width: 56, height: 96)
+        .contentShape(.rect)
         .keyboardShortcut(offset > 0 ? .leftArrow : .rightArrow, modifiers: [])
         .opacity(enabled ? 1 : 0)
         .disabled(!enabled)
+        .accessibilityHidden(!enabled)
         .help(offset > 0 ? "Older (←)" : "Newer (→)")
     }
 
@@ -137,7 +156,7 @@ private struct Gallery: View {
             } else {
                 Button("Set as Wallpaper") { store.applyCurrent() }
                     .buttonStyle(.glassProminent)
-                    .disabled(store.busy)
+                    .disabled(store.isApplying)
             }
             Spacer()
             if store.busy { ProgressView().controlSize(.small) }
@@ -147,16 +166,17 @@ private struct Gallery: View {
             iconButton("square.and.arrow.down", "Save a copy…") { Task { await store.saveCopy() } }
             iconButton("folder", "Show in Finder") { Task { await store.revealInFinder() } }
             iconButton("arrow.clockwise", "Refresh now") { store.refresh(force: true) }
-                .disabled(store.busy)
+                .disabled(store.refreshing)
         }
         .font(.callout)
     }
 
+    /// Uses the desktop state the store read on opening the menu and after changes – not a live query per redraw.
     private func isCurrent(_ wallpaper: Wallpaper) -> Bool {
         wallpaper.id == store.appliedID && store.isOnDesktop(wallpaper)
     }
 
-    private func iconButton(_ symbol: String, _ help: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, _ help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).frame(width: 22, height: 22) }
             .buttonStyle(.borderless)
             .help(help)
@@ -195,16 +215,25 @@ private struct SettingsView: View {
             toggle("Download in 4K (UHD)", $store.uhd)
             toggle("Change wallpaper automatically", $store.autoChange)
             toggle("Launch at login", $store.launchAtLogin)
+            if store.launchAtLoginNeedsApproval {
+                Button("Allow in System Settings → Login Items…", systemImage: "exclamationmark.circle") {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                .padding(.vertical, 6)
+            }
             toggle("Show Dock icon", $store.showDockIcon)
             toggle("Keep downloaded images", $store.keepArchive)
-            row("Folder", divider: false) {
+            row("Folder", divider: false, fixedSize: false) {
                 HStack(spacing: 4) {
                     Text(Desktop.displayPath(store.folder))
                         .foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                         .help(store.folder.path(percentEncoded: false))
-                    Button("Change…") { store.chooseFolder() }
-                    if store.folder != Desktop.defaultFolder {
+                    Button("Change…") { store.chooseFolder() }.fixedSize()
+                    if store.hasCustomFolder {
                         Button("Reset", systemImage: "arrow.uturn.backward") { store.resetFolder() }
                             .labelStyle(.iconOnly)
                             .help("Use ~/Pictures/Wallglobe")
@@ -216,19 +245,22 @@ private struct SettingsView: View {
         .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
     }
 
-    private func row(_ title: String, divider: Bool = true, @ViewBuilder content: () -> some View) -> some View {
+    /// LabeledContent ties the title to its control for VoiceOver.
+    private func row(_ title: LocalizedStringKey, divider: Bool = true, fixedSize: Bool = true, @ViewBuilder content: () -> some View)
+        -> some View
+    {
         VStack(spacing: 0) {
-            HStack {
-                Text(title)
-                Spacer(minLength: 12)
-                content().labelsHidden().fixedSize()
+            LabeledContent {
+                if fixedSize { content().labelsHidden().fixedSize() } else { content().labelsHidden() }
+            } label: {
+                Text(title).fixedSize()
             }
             .frame(minHeight: 36)
             if divider { Divider() }
         }
     }
 
-    private func toggle(_ title: String, _ isOn: Binding<Bool>) -> some View {
+    private func toggle(_ title: LocalizedStringKey, _ isOn: Binding<Bool>) -> some View {
         row(title) {
             Toggle(title, isOn: isOn).toggleStyle(.switch).controlSize(.small)
         }

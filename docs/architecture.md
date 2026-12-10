@@ -1,6 +1,6 @@
 # Architecture
 
-Wallglobe is a single SwiftPM executable target of about 1,200 lines of Swift, without any third-party
+Wallglobe is a single SwiftPM executable target of about 1,500 lines of Swift, without any third-party
 code. This document explains how it is put together, how data flows through it and which rules keep it
 correct, private and cheap to run. For building and contributing see [CONTRIBUTING.md](../CONTRIBUTING.md),
 for the security model [SECURITY.md](../SECURITY.md).
@@ -55,11 +55,13 @@ classDiagram
         credit: String?
         infoURL: URL?
         day: String
+        published: Date?
         uhdURL, hdURL: URL
         thumbnailURL: URL?
         hasSizes: Bool
         fileName(uhd) String
         displayDay: String
+        isValid: Bool
     }
     class WallpaperStore {
         source, market, uhd, autoChange, …
@@ -67,7 +69,7 @@ classDiagram
         index: Int
         appliedID: String?
         previews: [id: NSImage]
-        refresh(force, applyNewest)
+        refresh(force, applyNewest, automatic)
         applyCurrent()
     }
     Wallpaper --> Source
@@ -79,8 +81,16 @@ classDiagram
   gives the start in UTC (`fullstartdate`, e.g. `202612082300` for de-DE), rounding it to the nearest
   UTC day yields the local day of the market (`2026-12-09`) whatever the Mac's time zone is. Spotlight
   images get the day they were fetched.
-- **File names** are `<day>_<source>_<name>_<uhd|hd>.jpg`. The size is part of the name, so an HD
-  fallback never stands in for a later 4K download. Spotlight only serves 4K (`hasSizes == false`).
+- **`published`** is the feed's start time (Bing only); 24 hours after the newest one Bing publishes
+  the next image, which drives the [check schedule](#when-to-check).
+- **File names** are `<day>_<source>_<name>-<hash>_<uhd|hd>.jpg`, e.g.
+  `2026-12-09_bing_TempleApollo-1a2b3c4d_uhd.jpg`. The hash (FNV-1a of the full `id`) keeps images
+  apart that share a name – the same title in another market, Spotlight images without a title. The
+  size is part of the name, so an HD fallback never stands in for a later 4K download. Spotlight only
+  serves 4K (`hasSizes == false`).
+- **`isValid`** checks everything that ends up in a file name or URL (day, name, image hosts, link).
+  Feed entries *and* stored histories are filtered with it, so an edited history file can't point
+  file names outside the folder or "Learn more" at a non-web URL.
 
 ## Feeds
 
@@ -92,8 +102,15 @@ classDiagram
 | New images | once a day at the market's midnight | whenever fetched (Wallglobe fetches once a day) |
 | Parsing | `Bing.parse` | `Spotlight.parse`: each item is a JSON document *inside a string*, decoded twice |
 
-Both parsers drop entries they can't use (missing fields, non-HTTPS or foreign image hosts) instead of
-failing the whole feed. "Learn more" links are only kept if they are `https` (`WallpaperClient.webLink`).
+Both parsers decode each entry on its own and drop the ones they can't use (wrong types, missing fields,
+implausible dates, non-HTTPS or foreign image hosts, duplicates) instead of failing the whole feed. A
+feed with no usable entry at all counts as a failed check, so the stored history is kept. "Learn more"
+links are only kept if they are `https` (`WallpaperClient.webLink`).
+
+Downloads go through `LimitedCollector`, a per-task `URLSessionDataDelegate`: it checks the allowlist and
+status 200 on the response, rejects a declared length over the limit before any body arrives, counts
+the received chunks and cancels the transfer as soon as the limit is exceeded (feeds 2 MB, images
+30 MB). Images are then only accepted as complete JPEGs (EOI marker) of at most 10,000 px per side.
 
 ## Refresh and apply
 
@@ -101,29 +118,66 @@ failing the whole feed. "Learn more" links are only kept if they are `https` (`W
 
 ```mermaid
 flowchart TD
-    Launch["App launch"] -->|"force"| R
-    Wake["didWake / screen unlocked"] --> R
-    Hourly["NSBackgroundActivityScheduler<br/>every 60 min ± 10"] --> R
+    Launch["App launch"] -->|"force only if no history"| R
+    Wake["didWake · screensDidWake ·<br/>session active"] -->|"automatic"| R
+    Sched["NSBackgroundActivityScheduler<br/>~hourly ± 15 min, QoS utility<br/>(deferred if macOS asks)"] -->|"automatic"| R
     Manual["Refresh now / Retry"] -->|"force"| R
     Feed["Source or region changed"] -->|"cancel running · force · applyNewest"| R
     Auto["Auto-change switched on"] -->|"force · applyNewest"| R
+    Sleep["willSleep · screensDidSleep ·<br/>session inactive"] --> Pause["pause: cancel automatic refresh<br/>and automatic downloads,<br/>no automatic work until back"]
 
-    R{"refresh(force, applyNewest)"} -->|"another refresh running"| Pending["remember as pending<br/>(merged flags), run afterwards"]
-    R --> Due{"forced or due?<br/>Bing: >50 min or new day<br/>Spotlight: new day<br/>no failure in last 10 min"}
-    Due -->|no| Skip["nothing (no network)"]
-    Due -->|yes| Fetch["fetch feed"]
-    Fetch --> Merge["merge history · save JSON · keep selection"]
+    R{"refresh(force, applyNewest, automatic)"} -->|"automatic and (paused or not due)"| Skip["nothing (no task, no network)"]
+    R -->|"another refresh running"| Pending["remember as pending<br/>(merged flags), run afterwards"]
+    R --> Due{"forced or due?<br/>(see When to check)<br/>no failure in last 10 min"}
+    Due -->|no| Skip
+    Due -->|yes| Fetch["fetch feed<br/>(automatic: background session,<br/>gives up after 60 s, quiet)"]
+    Fetch -->|"no usable entries"| Fail["failed check: history kept"]
+    Fetch --> Merge["merge history · save JSON only if changed · keep selection"]
     Merge --> NewQ{"auto-change on and<br/>(applyNewest or newest ≠ autoAppliedID)?"}
     NewQ -->|no| Done["done"]
     NewQ -->|yes| Apply["apply(newest, automatic)"]
-    Apply -->|"success"| Mark["autoAppliedID = newest"]
-    Apply -->|"failure"| Retry["autoAppliedID unchanged →<br/>retried on the next due refresh"]
+    Apply -->|"applied"| Mark["autoAppliedID = newest"]
+    Apply -->|"user chose another image meanwhile"| Mark2["autoAppliedID = newest<br/>(the user's choice wins)"]
+    Apply -->|"failed / feed changed / auto-change off"| Retry["autoAppliedID unchanged →<br/>retried on the next due check"]
 ```
 
 **Auto-change applies each new image exactly once.** `autoAppliedID` remembers the newest feed item
-that was applied automatically. A forced refresh (launch, *Refresh now*) only fetches, so an older
-image the user picked stays on the desktop until a genuinely new one is published. Only switching feeds
-or turning auto-change on passes `applyNewest`.
+that was applied automatically. A forced refresh (*Refresh now*) only fetches, so an older image the
+user picked stays on the desktop until a genuinely new one is published. Only switching feeds or
+turning auto-change on passes `applyNewest`.
+
+### When to check
+
+`WallpaperStore.isDue(source:lastCheck:nextPublication:now:)` is a pure function (tested in
+`SchedulingTests`):
+
+| Source | Due when |
+|---|---|
+| Bing | never checked; or the clock was set back; or now ≥ *next publication* (newest `published` + 24 h) and either there was no check since then or the last one is ≥ 30 min ago. Without a publication time: hourly. |
+| Spotlight | never checked, or the last check was on another day |
+
+So a Mac that is in use checks Bing once shortly after midnight in the chosen region (the next
+scheduler run, wake or unlock after that time) and, if the image is late, every 30 minutes until it is
+there: one or two feed requests a day. All other scheduler runs and wake/unlock events end before
+creating a task.
+
+### Sleep
+
+Wallglobe never takes a power assertion, never schedules a wake and has no timers. The scheduler is
+`NSBackgroundActivityScheduler`, which runs work when it suits the system and is skipped while the Mac
+sleeps; the callback returns `.deferred` when `shouldDefer` is set and `.finished` right away while the
+screens sleep (waking up triggers a check anyway). When the Mac goes to sleep, the
+screens sleep or the session becomes inactive (fast user switching), `pauseAutomaticWork()` cancels a
+running automatic refresh and the downloads it started; automatic checks and re-applying resume when
+the screens wake or the session becomes active again. User-initiated downloads continue. A new image
+whose automatic download failed or was cancelled counts as due, so it is retried at the next
+opportunity (at most every 10 minutes) instead of the next day.
+
+Background requests use a second `URLSession` that doesn't wait for connectivity and times out after
+60 s; network errors there are not shown (`WallpaperClient.isTransient`). Automatic image downloads
+set `allowsConstrainedNetworkAccess` and `allowsExpensiveNetworkAccess` to `false` (Low Data Mode,
+hotspot, cellular); the few-KB feeds and everything the user asks for are not restricted. The UHD → HD
+fallback only happens when UHD is missing or unusable, never on network errors.
 
 ### Applying an image
 
@@ -141,45 +195,52 @@ sequenceDiagram
     S->>S: cachedFile? (UHD satisfies HD, not vice versa)
     alt not cached
         S->>C: download(wallpaper, uhd)
-        C->>C: GET UHD → validate image data
-        C-->>C: fallback GET HD (only if sizes differ)
+        C->>C: GET UHD (size-limited) → complete JPEG?
+        C-->>C: fallback GET HD (only if sizes differ, not after cancellation)
         C-->>S: data, gotUHD
-        S->>FS: write <day>_<source>_<name>_<uhd|hd>.jpg (atomic, current folder)
-        S->>S: record path in ownedFiles
+        S->>FS: write .partial, then renamex_np(RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg
+        S->>S: record path + file identity (dev:inode) in ownedFiles
     end
-    S->>S: still the latest apply? (automatic: same feed & auto-change still on)
+    S->>S: automatic: same feed & auto-change still on? · still the latest apply?
     S->>D: setDesktopImageURL on every screen (continue on errors)
-    S->>S: appliedID, appliedPath · cleanUp()
+    S->>S: appliedID, appliedPath, appliedFiles (last 16) · shownWallpapers · cleanUp()
 ```
 
-Concurrent requests for the same image share one download (`downloads[id-uhd]`).
+Concurrent requests for the same image share one download (`downloads[id-uhd]`). File writes and
+reads of whole images run off the main actor (`Desktop.write`, `Desktop.copy`, `Desktop.thumbnail`).
 
 ### Spaces and displays
 
-macOS only lets apps set the wallpaper of the *active* Space of each screen. Wallglobe therefore
-re-applies the current image when the active Space changes or displays are (re)connected – but only
-while *Change wallpaper automatically* is on, and only over wallpapers it may replace:
+macOS only lets apps set the wallpaper of the *active* Space of each screen; there is no public API
+for all Spaces. Wallglobe therefore re-applies the current image when the active Space changes or
+displays are (re)connected – after the events have settled for 0.5 s (they come in bursts), only
+while *Change wallpaper automatically* is on and the session is active, and only over wallpapers it
+may replace (`Desktop.isReplaceable`):
 
 ```mermaid
 flowchart LR
-    E["activeSpaceDidChange /<br/>didChangeScreenParameters"] --> A{"auto-change on and<br/>applied file exists?"}
+    E["activeSpaceDidChange /<br/>didChangeScreenParameters"] --> D["wait 0.5 s<br/>(coalesce bursts)"] --> A{"auto-change on, session active<br/>and applied file exists?"}
     A -->|no| X["do nothing"]
     A -->|yes| P["for each screen"] --> Q{"current wallpaper"}
-    Q -->|"macOS default picture"| Set["set Wallglobe image"]
-    Q -->|"file no longer exists"| Set
-    Q -->|"earlier Wallglobe/Daypaper image"| Set
-    Q -->|"anything else<br/>(chosen by the user)"| Keep["keep"]
+    Q -->|"macOS default desktop<br/>/System/Library/CoreServices/DefaultDesktop.heic,<br/>/System/Library/Wallpapers/.default/…"| Set["set Wallglobe image"]
+    Q -->|"file definitely gone<br/>(lstat → ENOENT)"| Set
+    Q -->|"Wallglobe-named file<br/>in a Wallglobe folder"| Set
+    Q -->|"anything else: own pictures, Apple pictures<br/>picked by the user, files the sandbox can't read"| Keep["keep"]
 ```
+
+Inside the sandbox, `FileManager.fileExists` also returns `false` for files the app may not read
+(Downloads, Desktop, iCloud …); only `ENOENT` from `lstat` counts as "gone".
 
 ## Concurrency
 
 The target is compiled with Swift 6 and `defaultIsolation(MainActor.self)`: everything runs on the
 main actor unless marked otherwise. Work that must not block the UI is explicitly off the main actor:
 
-- **Networking** – `URLSession` async APIs suspend, they don't block.
-- **Image decoding** – `Desktop.thumbnail` is `@concurrent nonisolated` and reads and scales the file
-  or data on a background thread.
-- **Parsers and the client** are `nonisolated` value types (`Sendable`).
+- **Networking** – `WallpaperClient.fetch`, `download`, `getImage` and `get` are `@concurrent`; the
+  transfer itself runs in `URLSession`, cancellation is forwarded with `withTaskCancellationHandler`.
+- **Files and images** – `Desktop.write`, `Desktop.copy` and `Desktop.thumbnail` are `@concurrent`.
+- **Parsers and the client** are `nonisolated` value types (`Sendable`); pure helpers in `Desktop`
+  are `nonisolated`.
 
 The main actor serialises code *between* suspension points, not across them. Three counters guard
 against stale results after an `await`:
@@ -190,15 +251,15 @@ against stale results after an `await`:
 | `applySequence` | every `apply` starts | `apply` | a slow download replacing a newer choice |
 | `refreshTask` / `pendingRefresh` | — | `refresh` | parallel refreshes; requests are merged and run afterwards instead of being dropped |
 
-`busy` is derived from an activity counter (`activity > 0`), so overlapping operations can't clear each
-other's flag.
+`refreshing` and `applying` (a counter) are separate, so *Set as Wallpaper* stays usable while a
+background check waits for the network, and overlapping operations can't clear each other's flag.
 
 ## Storage
 
 ```mermaid
 flowchart TB
     subgraph Real["Real home (via getpwuid – the sandbox redirects NSHomeDirectory)"]
-        Pics["~/Pictures/Wallglobe/<br/>2026-12-10_bing_CheshireDeer_uhd.jpg …"]
+        Pics["~/Pictures/Wallglobe/<br/>2026-12-10_bing_CheshireDeer-1a2b3c4d_uhd.jpg …"]
     end
     subgraph Container["~/Library/Containers/io.github.spielkind.wallglobe/Data/Library"]
         Hist["Application Support/Wallglobe/<br/>bing-de-DE.json · spotlight-de-DE.json …"]
@@ -212,11 +273,16 @@ flowchart TB
 | Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch and refreshed when stale; if it fails the app falls back to the default and says so |
 | History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | |
-| State | UserDefaults: `appliedID`, `appliedPath`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `ownedFiles` | `lastCheck`/`lastAttempt` survive restarts, so wake/unlock don't cause extra requests |
+| State | UserDefaults: `appliedID`, `appliedPath`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `ownedFiles` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests; `ownedFiles` maps path → file identity |
+| Previews | memory only | 800 px thumbnails of the current image and its neighbours; released when the menu closes |
 
-**Cleanup** (only with *Keep downloaded images* off) deletes nothing but paths recorded in `ownedFiles`
-when Wallglobe wrote them, and only if they are regular files (no folders, no symlinks), match the
-naming scheme, are in no history of any feed and aren't the current wallpaper.
+**Cleanup** (only with *Keep downloaded images* off; after applying and after the history changed)
+deletes nothing but files recorded in `ownedFiles` when Wallglobe wrote them – and only if the file at
+that path still has the recorded identity (`dev:inode`, so a file the user put there later is never
+touched), is a regular file with Wallglobe's naming scheme, is in no history of any feed, isn't shown
+on a screen now and isn't one of the last 16 applied images (inactive Spaces may still show them).
+Entries whose file is gone are forgotten – unless the folder itself is unavailable (unmounted volume).
+A *Save a copy* target is removed from `ownedFiles`, so a saved copy is never cleaned up.
 
 ## Security model
 
@@ -225,17 +291,18 @@ flowchart LR
     subgraph Sandbox["App Sandbox + hardened runtime"]
         App["Wallglobe"]
     end
-    App -- "network.client" --> Allow{"WallpaperClient.isAllowed<br/>https + host in allowlist"}
-    Allow -->|yes| Net["3 Microsoft hosts"]
+    App -- "network.client" --> Allow{"WallpaperClient.isAllowed<br/>https · exact host · port 443 · no user info"}
+    Allow -->|yes| Net["3 Microsoft hosts<br/>(size-limited, JPEG-validated)"]
     Allow -->|no| Block["URLError, request never sent"]
-    Net -. "redirect" .-> Guard{"RedirectGuard<br/>same check"}
+    Net -. "redirect / response" .-> Guard{"LimitedCollector<br/>same check"}
     Guard -->|foreign host| Block
     App -- "assets.pictures.read-write" --> Pics["~/Pictures"]
     App -- "files.user-selected.read-write<br/>+ bookmarks.app-scope" --> Chosen["folders/files picked in a panel"]
     App -- "NSWorkspace.open" --> Browser["browser – https links only"]
 ```
 
-- The allowlist is enforced for every request, every redirect and every image URL that comes from a feed.
+- The allowlist is enforced for every request, every redirect, every response URL and every image URL
+  that comes from a feed. Requests send only `User-Agent: Wallglobe` and `Accept-Language: en`.
 - The ad-hoc signature's designated requirement is pinned to the bundle identifier
   (`codesign -r '=designated => identifier "io.github.spielkind.wallglobe"'`), so macOS treats updates as
   the same app (sandbox container, folder bookmark, login item).
@@ -248,9 +315,15 @@ flowchart LR
 - The pager buttons have a large transparent hit area and the shortcuts ← / →. A single click on the
   preview does nothing (double-click opens it), so near-misses don't open the image.
 - **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` in a normal window –
-  for menu bars where the icon is hidden behind the notch.
-- `Snapshot` renders the views offscreen. Liquid Glass effects aren't drawn there, so the README
-  screenshots show the pager and badges without glass.
+  for menu bars where the icon is hidden behind the notch. The window is released when closed.
+- **Desktop state** (`shownWallpapers`, the "Current wallpaper" checkmark) is read when the menu opens
+  and after changes – not on every redraw. A screen whose wallpaper can't be read counts as "not ours".
+- **Spotlight previews** need the 4K original (there is no small variant); they are loaded on
+  *Show Preview*, not while browsing.
+- **Accessibility:** settings rows use `LabeledContent`, the pager buttons have labels and are hidden
+  from VoiceOver when disabled, the preview offers an *Open full size* action.
+- `Snapshot` renders the views offscreen with `dryRun` (the wallpaper is never changed). Liquid Glass
+  effects aren't drawn there, so the README screenshots show the pager and badges without glass.
 
 ## Build and release
 
@@ -258,7 +331,7 @@ flowchart LR
 flowchart LR
     subgraph Local["scripts/build.sh"]
         B1["swift build -c release<br/>(host arch or UNIVERSAL=1)"] --> B2["bundle build/app.noindex/Wallglobe.app<br/>Info.plist version + build number"]
-        B2 --> B3["actool: AppIcon.icon →<br/>Assets.car + AppIcon.icns"]
+        B2 --> B3["actool: AppIcon.icon →<br/>Assets.car + AppIcon.icns,<br/>icon keys merged into Info.plist"]
         B3 --> B4["codesign ad hoc<br/>hardened runtime · entitlements ·<br/>pinned designated requirement"]
         B4 --> B5{"install / dist"}
         B5 -->|install| I["swap into /Applications<br/>(rollback on failure) · open"]
@@ -267,12 +340,13 @@ flowchart LR
 
     subgraph CI["GitHub Actions"]
         PR["push / PR"] --> Lint["pre-commit: typos, actionlint,<br/>zizmor, shellcheck, …"]
-        PR --> Leaks["gitleaks"]
+        PR --> Leaks["gitleaks CLI<br/>(pinned + checksum, full history)"]
         PR --> Mac["macos-26: swift-format,<br/>swift test, universal build"]
-        Tag["signed tag vX.Y.Z on main"] --> Rel["release.yml: verify tag signature,<br/>version, changelog · test · build"]
-        Rel --> Att["build provenance attestation<br/>(Sigstore bundle, in-toto)"]
-        Att --> GH["GitHub release (draft → publish)"]
-        GH --> Tap["homebrew job:<br/>update Casks/wallglobe.rb in spielkind/homebrew-tap<br/>(no version rollback)"]
+        Tag["signed tag vX.Y.Z on main<br/>(only the maintainer can create it)"] --> V["verify: tag signed & on main,<br/>CI green for the commit,<br/>version, changelog"]
+        V --> B["build (no write permissions):<br/>swift test · universal zip"]
+        B --> Rel["release: check sha256 ·<br/>provenance attestation (Sigstore bundle)"]
+        Rel --> GH["immutable GitHub release<br/>(draft → publish, resumable)"]
+        GH --> Tap["homebrew (environment secret, v* only):<br/>update Casks/wallglobe.rb<br/>(validated, no version rollback)"]
     end
 ```
 
@@ -282,12 +356,16 @@ The `.noindex` suffix keeps Spotlight and Launchpad from listing the build outpu
 
 `swift test` runs the [Swift Testing](https://developer.apple.com/xcode/swift-testing/) suites in
 [`Tests/WallglobeTests`](../Tests/WallglobeTests). They cover everything that can be checked without the
-network or the desktop: feed parsing (including double-encoded Spotlight items and rejected hosts), the
-market's calendar day, file names, the host allowlist and link filter, file ownership (folders and
-symlinks are never "own files"), the replace rules for Spaces and the market detection.
+network or the desktop: feed parsing (including double-encoded Spotlight items, malformed and
+duplicate entries, implausible dates and rejected hosts), validation of stored histories, the
+market's calendar day, file names and their uniqueness, the host allowlist (ports, user info, look-alike
+hosts) and link filter, JPEG validation (truncated files, other formats, oversized images), file
+ownership and identity (folders and symlinks are never "own files"), exclusive writes, the replace
+rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks and the market detection.
+`RobustnessTests` collects the hostile-input cases from an adversarial test run.
 
 The UI is checked with `swift run Wallglobe --snapshot <dir>` (debug builds), which renders the menu
-and settings in light and dark mode.
+and settings in light and dark mode without changing the wallpaper.
 
 ## Extending
 

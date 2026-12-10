@@ -5,17 +5,14 @@ struct WallglobeApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
-        MenuBarExtra {
+        MenuBarExtra("Wallglobe", systemImage: delegate.store.menuBarSymbol) {
             MenuView().environment(delegate.store)
-        } label: {
-            Image(systemName: delegate.store.menuBarSymbol)
-                .accessibilityLabel("Wallglobe")
         }
         .menuBarExtraStyle(.window)
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let store = WallpaperStore()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -40,10 +37,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.title = "Wallglobe"
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.center()
             self.window = window
         }
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Nothing of the window is kept once it's closed.
+    func windowWillClose(_ notification: Notification) {
+        window = nil
     }
 }

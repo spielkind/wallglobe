@@ -32,11 +32,17 @@ cp "$BIN" "$APP/Contents/MacOS/Wallglobe"
 cp "$PLIST" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString $VERSION" -c "Set CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
 
-# App icon (Liquid Glass): compiles the Icon Composer file into Assets.car + AppIcon.icns
+# App icon (Liquid Glass): compiles the Icon Composer file into Assets.car + AppIcon.icns and adds the
+# icon keys actool reports (CFBundleIconFile, CFBundleIconName) to Info.plist
 xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" \
   --app-icon AppIcon --platform macosx --minimum-deployment-target 26.0 \
   --output-partial-info-plist build/icon-info.plist --output-format human-readable-text \
   --errors --warnings
+/usr/libexec/PlistBuddy -c "Merge build/icon-info.plist" "$APP/Contents/Info.plist"
+plutil -lint "$APP/Contents/Info.plist"
+
+# Local symbols aren't needed at runtime: about half the binary size
+strip -x "$APP/Contents/MacOS/Wallglobe"
 
 # Ad-hoc signature with hardened runtime and the sandbox entitlements (free, no Apple account).
 # An ad-hoc signature's default requirement is the code hash, which changes with every build – macOS
