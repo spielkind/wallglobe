@@ -619,14 +619,26 @@ final class WallpaperStore {
     /// A random image that is already downloaded – works offline. Falls back to the recent images.
     @discardableResult
     func applyRandom() async -> Bool {
-        // Downloaded images (offline) as long as there is one that isn't on screen, else the recent ones
         let downloaded = pool(.downloaded)
-        let pool = downloaded.contains { !isShown($0) } ? downloaded : history
-        let picks = randomPicks(from: pool)
+        let picks = randomPicks(from: randomPool(downloaded: downloaded))
         guard !picks.isEmpty else { return false }
-        guard await apply(picks, reason: .user, anySize: true) == .applied else { return false }
-        focus(picks[0])  // the preview follows
+        if await apply(picks, reason: .user, anySize: true) == .applied {
+            focus(picks[0])  // the preview follows
+            return true
+        }
+        // Not downloaded and the network is away: a downloaded one instead
+        let offline = randomPicks(from: downloaded, preferring: [])
+        guard !offline.isEmpty, offline.map(\.id) != picks.map(\.id),
+            await apply(offline, reason: .user, anySize: true) == .applied
+        else { return false }
+        focus(offline[0])
         return true
+    }
+
+    /// Everything available: the downloaded images and the known ones of the last 30 days (archive).
+    func randomPool(downloaded: [Wallpaper]) -> [Wallpaper] {
+        let since = Wallpaper.dayFormat.string(from: Date.now.addingTimeInterval(-30 * 24 * 60 * 60))
+        return Plan.randomPool(downloaded: downloaded, archive: library.archive, source: source, since: since)
     }
 
     private func rotateIfDue() async {

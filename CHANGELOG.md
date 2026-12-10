@@ -9,11 +9,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [0.3.0] - 2026-12-10
 
 ### Changed
+- *Random wallpaper* picks from every downloaded image and every image of the current source from the last
+  30 days (only the picked one is downloaded); offline it falls back to a downloaded image
 - The README screenshots show the app as it looks (Liquid Glass, accent colors)
 - Code scanning runs in its own workflow instead of GitHub's default setup, so a busy macOS runner queue no
   longer cancels it
 
 ### Fixed
+- Bartender and other menu bar managers showed a second, empty Wallglobe entry after updating to 0.2.0;
+  the menu bar item keeps the identity it had in 0.1 again
 - After *Random wallpaper* or a rotation the preview shows the new wallpaper, also when it is an older
   downloaded image that is in neither list
 

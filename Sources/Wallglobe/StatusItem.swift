@@ -12,7 +12,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     init(store: WallpaperStore) {
         self.store = store
         super.init()
-        item.autosaveName = "Wallglobe"
+        // No autosaveName: macOS registers the item as "Item-0" when it is created, and menu bar managers
+        // like Bartender keep knowing it by that name – renaming it gave them a second, orphaned entry.
+        // "Item-0" is also what SwiftUI's MenuBarExtra used in 0.1, so the item stays the same one.
         if let button = item.button {
             button.target = self
             button.action = #selector(clicked)

@@ -5,7 +5,8 @@ struct Preferences {
     enum Key: String {
         case source, market, uhd, autoChange, keepArchive, showDockIcon, menuBarSymbol, folderBookmark
         case rotation, rotationPool, perDisplay, dimInDarkMode
-        case appliedID, appliedPath, appliedFiles, autoAppliedID, lastCheck, lastAttempt, lastRotation, ownedFiles, screenFiles
+        case appliedID, appliedPath, appliedFiles, autoAppliedID, lastCheck, lastAttempt, lastRotation, ownedFiles,
+            screenFiles
     }
 
     let defaults: UserDefaults

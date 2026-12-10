@@ -141,6 +141,13 @@ nonisolated enum Plan {
         return (0..<count).map { order[$0 % order.count] }
     }
 
+    /// What Random wallpaper picks from: every downloaded image plus every known image of the current
+    /// source from the last 30 days (only the one picked is downloaded).
+    static func randomPool(downloaded: [Wallpaper], archive: [Wallpaper], source: Source, since day: String) -> [Wallpaper] {
+        let known = Set(downloaded.map(\.id))
+        return downloaded + archive.filter { $0.source == source && $0.day >= day && !known.contains($0.id) }
+    }
+
     /// The daily image on the main display, the days before on the others.
     static func daily(_ history: [Wallpaper], count: Int) -> [Wallpaper] {
         guard !history.isEmpty else { return [] }

@@ -112,6 +112,20 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         #expect(Plan.randomPick(from: [], count: 2, avoiding: [], using: &generator).isEmpty)
     }
 
+    @Test func randomPicksFromEverythingAvailableWithoutFetching() {
+        let downloaded = [sample("local", day: "2026-10-01")]
+        let archive = [
+            sample("local", day: "2026-10-01"), sample("recent", day: "2026-12-01"), sample("old", day: "2026-10-15"),
+            Wallpaper(
+                source: .spotlight, id: "spotlight-x", name: "x", title: "x", caption: "", credit: nil, infoURL: nil, day: "2026-12-05",
+                uhdURL: URL(string: "https://res.public.onecdn.static.microsoft/x_3840x2160.jpg")!,
+                hdURL: URL(string: "https://res.public.onecdn.static.microsoft/x_3840x2160.jpg")!, thumbnailURL: nil),
+        ]
+        let pool = Plan.randomPool(downloaded: downloaded, archive: archive, source: .bing, since: "2026-11-10")
+        // Every downloaded image (any age), plus the current source's last 30 days – no duplicates
+        #expect(pool.map(\.name) == ["local", "recent"])
+    }
+
     @Test func dailyImagesGoNewestFirstAcrossDisplays() {
         let history = [sample("new"), sample("old")]
         #expect(Plan.daily(history, count: 3).map(\.name) == ["new", "old", "new"])
