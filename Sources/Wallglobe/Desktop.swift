@@ -205,30 +205,90 @@ enum Desktop {
     /// Deletes a file Wallglobe wrote – only if the path still is that very file (`identity`, see
     /// `fileIdentity`) and a regular file. Never recursive: a folder or link is never removed.
     /// Checking and then deleting by name would leave a gap in which another file could take the name.
-    /// So the entry is first moved (atomically, relative to the open folder) into `trashName` and checked
-    /// there: only the recorded file is deleted, anything else is put back. `beforeMoving` is for tests.
+    /// So the entry is first moved (atomically, relative to the open folder) into `trashName` as
+    /// `<name>.<UUID>` and checked there: only the recorded file is deleted, anything else is put back (see
+    /// `restore`). `beforeMoving` and `ignoresOwnership` are for tests.
     @discardableResult
-    nonisolated static func removeOwnFile(_ url: URL, identity: String, beforeMoving: () -> Void = {}) -> Bool {
+    nonisolated static func removeOwnFile(
+        _ url: URL, identity: String, beforeMoving: () -> Void = {}, ignoresOwnership: (Int32) -> Bool = volumeIgnoresOwnership
+    ) -> Bool {
         let folder = open(url.deletingLastPathComponent().path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard folder >= 0 else { return false }
         defer { close(folder) }
         let name = url.lastPathComponent
         // Nothing is moved unless it looks like the recorded file
-        guard isFile(name, in: folder, identity: identity), let trash = openTrash(in: folder) else { return false }
+        guard isFile(name, in: folder, identity: identity), let trash = openTrash(in: folder, ignoresOwnership: ignoresOwnership)
+        else { return false }
         defer {
             close(trash)
             _ = unlinkat(folder, trashName, AT_REMOVEDIR)  // only removed when empty
         }
         beforeMoving()
-        let staged = UUID().uuidString
+        let staged = "\(name).\(UUID().uuidString)"
         guard renameatx_np(folder, name, trash, staged, UInt32(RENAME_EXCL)) == 0 else { return false }
         if isFile(staged, in: trash, identity: identity) { return unlinkat(trash, staged, 0) == 0 }
         // Another file took the name meanwhile: it goes back, untouched
-        if renameatx_np(trash, staged, folder, name, UInt32(RENAME_EXCL)) != 0 {
+        restore(staged, from: trash, to: folder)
+        return false
+    }
+
+    /// Puts an entry of the trash back into the folder under its name (`<name>.<UUID>` → `<name>`, never
+    /// replacing anything). If that name is taken meanwhile, it gets a name of its own next to it –
+    /// `<name> (recovered <time>).<extension>` – rather than staying hidden in the trash.
+    @discardableResult
+    nonisolated private static func restore(_ staged: String, from trash: Int32, to folder: Int32) -> Bool {
+        let name = originalName(ofStaged: staged)
+        if renameatx_np(trash, staged, folder, name, UInt32(RENAME_EXCL)) == 0 { return true }
+        guard errno == EEXIST else {
             let code = errno
             log.error("Could not put a file back from \(trashName, privacy: .public): \(code, privacy: .public)")
+            return false
         }
+        let ext = (name as NSString).pathExtension, stem = (name as NSString).deletingPathExtension
+        let now = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: .now)
+        let stamp = String(
+            format: "%04d-%02d-%02d %02d.%02d.%02d", now.year ?? 0, now.month ?? 0, now.day ?? 0, now.hour ?? 0, now.minute ?? 0,
+            now.second ?? 0)
+        for attempt in 0..<10 {
+            let suffix = attempt == 0 ? stamp : "\(stamp)-\(attempt + 1)"
+            let recovered = ext.isEmpty ? "\(stem) (recovered \(suffix))" : "\(stem) (recovered \(suffix)).\(ext)"
+            if renameatx_np(trash, staged, folder, recovered, UInt32(RENAME_EXCL)) == 0 {
+                log.notice("A file from \(trashName, privacy: .public) was put back under another name: its name was taken")
+                return true
+            }
+            guard errno == EEXIST else { break }
+        }
+        let code = errno
+        log.error("Could not put a file back from \(trashName, privacy: .public): \(code, privacy: .public)")
         return false
+    }
+
+    /// `<name>.<UUID>` → `<name>`; anything else (not staged by this version) keeps its name.
+    nonisolated static func originalName(ofStaged staged: String) -> String {
+        guard let dot = staged.lastIndex(of: "."), dot != staged.startIndex,
+            UUID(uuidString: String(staged[staged.index(after: dot)...])) != nil
+        else { return staged }
+        return String(staged[..<dot])
+    }
+
+    /// Puts back what a crash or forced quit left in the folder's trash (between moving a file there and
+    /// deleting or restoring it) – nothing in it is deleted, since it can't be told apart from a file
+    /// that took the name. Then removes the trash if it is empty.
+    @concurrent
+    nonisolated static func recoverTrash(
+        in folderURL: URL, ignoresOwnership: @Sendable (Int32) -> Bool = volumeIgnoresOwnership
+    ) async {
+        let folder = open(folderURL.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard folder >= 0 else { return }
+        defer { close(folder) }
+        guard let trash = openTrash(in: folder, create: false, ignoresOwnership: ignoresOwnership) else { return }
+        defer {
+            close(trash)
+            _ = unlinkat(folder, trashName, AT_REMOVEDIR)
+        }
+        let names =
+            (try? FileManager.default.contentsOfDirectory(atPath: folderURL.appending(path: trashName).path(percentEncoded: false))) ?? []
+        for name in names { restore(name, from: trash, to: folder) }
     }
 
     /// Whether `name` in the open folder is a regular file with this identity (links are not followed).
@@ -238,19 +298,35 @@ enum Desktop {
             && "\(info.st_dev):\(info.st_ino)" == identity
     }
 
-    /// Opens (or creates) `trashName` in the open folder – only a real folder of this user that nobody else
-    /// can access, never a link.
-    nonisolated private static func openTrash(in folder: Int32) -> Int32? {
-        if mkdirat(folder, trashName, 0o700) != 0, errno != EEXIST { return nil }
+    /// Opens (or creates) `trashName` in the open folder – never a link, only a real folder, and one of this
+    /// user that nobody else can access unless the volume doesn't keep ownership and permissions at all
+    /// (exFAT and FAT drives: there every file looks like the user's, with made-up permissions). A trash
+    /// created here that fails the checks is removed again (if empty).
+    nonisolated private static func openTrash(in folder: Int32, create: Bool = true, ignoresOwnership: (Int32) -> Bool) -> Int32? {
+        var created = false
+        if create {
+            if mkdirat(folder, trashName, 0o700) == 0 { created = true } else if errno != EEXIST { return nil }
+        }
         let trash = openat(folder, trashName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard trash >= 0 else { return nil }
         var info = stat()
-        guard fstat(trash, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == geteuid(), info.st_mode & 0o077 == 0
+        guard trash >= 0, fstat(trash, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+            ignoresOwnership(trash) || (info.st_uid == geteuid() && info.st_mode & 0o077 == 0)
         else {
-            close(trash)
+            if trash >= 0 { close(trash) }
+            if created { _ = unlinkat(folder, trashName, AT_REMOVEDIR) }  // never a link: only removes a folder
             return nil
         }
         return trash
+    }
+
+    /// Whether the volume of an open file ignores ownership (an external drive with "Ignore ownership on
+    /// this volume", or a file system without owners such as exFAT and FAT).
+    nonisolated static func volumeIgnoresOwnership(_ descriptor: Int32) -> Bool {
+        var info = statfs()
+        guard fstatfs(descriptor, &info) == 0 else { return false }
+        if info.f_flags & UInt32(MNT_IGNORE_OWNERSHIP) != 0 { return true }
+        let type = withUnsafeBytes(of: info.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return ["msdos", "exfat"].contains(type)
     }
 
     /// Removes temporary files (`.<own name>.<UUID>.partial`) a crash or a forced quit left behind while

@@ -48,6 +48,57 @@ nonisolated final class GatedService: WallpaperService, @unchecked Sendable {
     func getImage(_ url: URL, automatic: Bool) async throws -> Data { image }
 }
 
+/// Downloads that wait until the test releases them (by number, from 1) – also when cancelled, like a
+/// transfer that takes a moment to end; a cancelled one then fails.
+nonisolated final class ControlledService: WallpaperService, @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts = (started: 0, cancelled: 0)
+    private var released: Set<Int> = [], releasedAll = false
+    private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    var started: Int { lock.withLock { counts.started } }
+    var cancelled: Int { lock.withLock { counts.cancelled } }
+
+    func release(_ number: Int) {
+        lock.withLock {
+            released.insert(number)
+            return waiting.removeValue(forKey: number)
+        }?.resume()
+    }
+
+    func releaseAll() {
+        let all = lock.withLock {
+            releasedAll = true
+            defer { waiting = [:] }
+            return waiting.values
+        }
+        for continuation in all { continuation.resume() }
+    }
+
+    func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper] { [] }
+    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool) {
+        let number = lock.withLock {
+            counts.started += 1
+            return counts.started
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let go = lock.withLock {
+                    if releasedAll || released.contains(number) { return true }
+                    waiting[number] = continuation
+                    return false
+                }
+                if go { continuation.resume() }
+            }
+        } onCancel: {
+            lock.withLock { counts.cancelled += 1 }
+        }
+        if Task.isCancelled { throw URLError(.cancelled) }
+        return (Data("image".utf8), uhd)
+    }
+    func getImage(_ url: URL, automatic: Bool) async throws -> Data { Data("image".utf8) }
+}
+
 @MainActor struct TestSandbox {
     let suite = "wallglobe-tests-\(UUID().uuidString)"
     let defaults: UserDefaults
@@ -84,6 +135,7 @@ nonisolated final class GatedService: WallpaperService, @unchecked Sendable {
     }
 
     func remove() {
+        Library.waitForPendingWrites()  // a write landing later would leave the folder behind
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: URL.libraryDirectory.appending(path: "Preferences/\(suite).plist"))
@@ -204,7 +256,7 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         defer { sandbox.remove() }
         sandbox.library.favorites = [sample("a")]
         let file = sandbox.library.directory.appending(path: "favorites.json")
-        _ = sandbox.library.favorites  // waits for the write
+        Library.waitForPendingWrites()
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
         let library = sandbox.library
         #expect(library.favorites.isEmpty && library.hasUnreadableLists)
@@ -272,7 +324,7 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         sandbox.library.favorites = [sample("a")]
-        _ = sandbox.library.favorites  // waits for the write
+        Library.waitForPendingWrites()
         let file = sandbox.library.directory.appending(path: "favorites.json")
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
@@ -285,6 +337,27 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         #expect(await store.setFavorite(sample("b"), true))
         #expect(store.favorites.map(\.name) == ["b", "a"], "the change is made to the list read again")
         #expect(sandbox.library.favorites.map(\.name) == ["b", "a"])
+    }
+
+    @Test func overlappingChangesAfterAFailedReadAreAllKept() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        sandbox.library.favorites = [sample("a")]
+        Library.waitForPendingWrites()
+        let file = sandbox.library.directory.appending(path: "favorites.json")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+        let store = sandbox.store()
+        #expect(store.favorites.isEmpty)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+
+        // Both start before the file has been read again
+        let b = Task { await store.setFavorite(sample("b"), true) }
+        let c = Task { await store.setFavorite(sample("c"), true) }
+        let added = (await b.value, await c.value)
+        #expect(added == (true, true))
+        #expect(Set(store.favorites.map(\.name)) == ["a", "b", "c"], "no change is lost")
+        #expect(Set(sandbox.library.favorites.map(\.name)) == ["a", "b", "c"])
     }
 
     @Test func nothingIsDeletedWhileAHistoryCantBeRead() async throws {
@@ -341,6 +414,49 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         try #require(await eventually { service.started == 1 })
         preview.cancel()
         #expect(await eventually { service.cancelled == 1 })
+    }
+}
+
+extension DownloadTests {
+    @Test func aBackgroundDownloadReplacedByThePreviewStillBringsTheImage() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let favorite = sample("fav")
+        sandbox.library.favorites = [favorite]
+        let service = ControlledService()
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        // After a refresh, the missing favorite is downloaded in the background (#1)
+        store.refresh(force: true)
+        try #require(await eventually { service.started == 1 })
+        // The user asks for its preview: that download (#2) replaces it; then the menu closes
+        let preview = Task { await store.preview(for: favorite, download: true) }
+        try #require(await eventually { service.started == 2 && service.cancelled == 1 })
+        preview.cancel()
+        service.release(1)
+        service.release(2)
+        let file = sandbox.folder.appending(path: favorite.fileName(uhd: true))
+        #expect(await eventually { FileManager.default.fileExists(atPath: file.path) }, "the background work waits for #2")
+        #expect(service.cancelled == 1, "#2 is still needed after the preview left")
+    }
+
+    @Test func aDownloadThatIsBeingCancelledIsNotJoined() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let service = ControlledService()
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        let image = sample("spotlight")
+        let preview = Task { await store.preview(for: image, download: true) }
+        try #require(await eventually { service.started == 1 })
+        preview.cancel()
+        try #require(await eventually { service.cancelled == 1 })  // #1 is cancelled but hasn't ended yet
+
+        let favorite = Task { await store.addFavorite(image) }
+        try #require(await eventually { service.started == 2 }, "a download of its own")
+        service.release(2)
+        #expect(await favorite.value)
+        service.release(1)
     }
 }
 
@@ -401,6 +517,7 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         defer { sandbox.remove() }
         let library = sandbox.library
         library.favorites = [sample("a"), sample("b")]
+        Library.waitForPendingWrites()
         let file = library.directory.appending(path: "favorites.json")
         var items = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]])
         items[0]["id"] = 42
@@ -590,6 +707,86 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         #expect(Desktop.removeOwnFile(file, identity: current) && Desktop.isMissing(file) && Desktop.isMissing(trash))
     }
 
+    @Test func leftoversInTheTrashArePutBackNeverDeleted() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let trash = dir.appending(path: Desktop.trashName)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let name = "2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg"
+        #expect(Desktop.originalName(ofStaged: "\(name).\(UUID().uuidString)") == name)
+        #expect(Desktop.originalName(ofStaged: name) == name)
+        // Moved aside by a run that ended before deleting or restoring it
+        try Data("a".utf8).write(to: trash.appending(path: "\(name).\(UUID().uuidString)"))
+        // Its name was taken meanwhile: it goes next to it, under a name of its own
+        try Data("theirs".utf8).write(to: dir.appending(path: "notes.txt"))
+        try Data("b".utf8).write(to: trash.appending(path: "notes.txt.\(UUID().uuidString)"))
+        try Data("c".utf8).write(to: trash.appending(path: "other"))
+
+        await Desktop.recoverTrash(in: dir)
+        #expect(try Data(contentsOf: dir.appending(path: name)) == Data("a".utf8))
+        #expect(try Data(contentsOf: dir.appending(path: "notes.txt")) == Data("theirs".utf8))
+        #expect(try Data(contentsOf: dir.appending(path: "other")) == Data("c".utf8))
+        let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        let recovered = try #require(names.first { $0.hasPrefix("notes (recovered ") && $0.hasSuffix(").txt") })
+        #expect(try Data(contentsOf: dir.appending(path: recovered)) == Data("b".utf8))
+        #expect(Desktop.isMissing(trash) && names.count == 4)
+    }
+
+    @Test func onVolumesWithoutOwnershipAnyRealTrashFolderIsUsed() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg")
+        try Data("ours".utf8).write(to: file)
+        let identity = try #require(Desktop.fileIdentity(file))
+        // What exFAT reports for every folder: open to everyone
+        let trash = dir.appending(path: Desktop.trashName)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o777])
+        #expect(!Desktop.removeOwnFile(file, identity: identity) && !Desktop.isMissing(file), "not private: not used")
+        #expect(Desktop.removeOwnFile(file, identity: identity, ignoresOwnership: { _ in true }) && Desktop.isMissing(file))
+
+        // Still never a link
+        try Data("ours".utf8).write(to: file)
+        let current = try #require(Desktop.fileIdentity(file))
+        try? FileManager.default.removeItem(at: trash)
+        try FileManager.default.createSymbolicLink(at: trash, withDestinationURL: dir)
+        #expect(!Desktop.removeOwnFile(file, identity: current, ignoresOwnership: { _ in true }) && !Desktop.isMissing(file))
+    }
+
+    @Test @MainActor func theJournalKeepsAnEntryUntilTheNextLaunch() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        let favorite = sample("fav")
+        #expect(await store.addFavorite(favorite))
+        let file = sandbox.folder.appending(path: favorite.fileName(uhd: true))
+        let key = file.standardizedFileURL.path(percentEncoded: false)
+        let identity = try #require(Desktop.fileIdentity(file))
+        let journal = sandbox.library.directory
+        #expect(await Library.readJournal(in: journal) == [key: identity], "kept after the file got its name")
+
+        // A launch whose saved settings missed it: taken over, and kept until that is saved, too
+        store.prefs.ownedFiles = [:]
+        await store.reconcileOwnershipJournal(persisted: [:])
+        #expect(store.prefs.ownedFiles == [key: identity])
+        #expect(await Library.readJournal(in: journal).count == 1)
+        await store.reconcileOwnershipJournal(persisted: store.prefs.ownedFiles)
+        #expect(await Library.readJournal(in: journal).isEmpty)
+    }
+
+    @Test @MainActor func aFileDoesNotGetItsNameWithoutAJournalEntry() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let support = sandbox.library.directory
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o500])
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: support.path) }
+        let store = sandbox.store()
+        let favorite = sample("fav")
+        #expect(await !store.addFavorite(favorite))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.folder.path).isEmpty, "no file, no leftover")
+        #expect(store.prefs.ownedFiles.isEmpty)
+    }
+
     @Test @MainActor func theOwnershipJournalIsTakenOverOnlyForTheSameFile() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -602,12 +799,14 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         func key(_ url: URL) -> String { url.standardizedFileURL.path(percentEncoded: false) }
         let identity = try #require(Desktop.fileIdentity(ours))
         let journal = sandbox.library.directory
-        await Library.updateJournal(
+        try await Library.updateJournal(
             in: journal, adding: [key(ours): identity, key(replaced): "0:0", key(foreign): try #require(Desktop.fileIdentity(foreign))])
         #expect(await Library.readJournal(in: journal).count == 3)
 
-        await store.reconcileOwnershipJournal()
+        await store.reconcileOwnershipJournal(persisted: [:])
         #expect(store.prefs.ownedFiles == [key(ours): identity])
+        #expect(await Library.readJournal(in: journal) == [key(ours): identity], "kept until its record is saved")
+        await store.reconcileOwnershipJournal(persisted: store.prefs.ownedFiles)
         #expect(await Library.readJournal(in: journal).isEmpty)
     }
 
@@ -616,10 +815,13 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let stale = "wallglobe-unbundled-\(UUID().uuidString)", running = "wallglobe-unbundled-\(UUID().uuidString)"
-        let kept = [running, "wallglobe-unbundled-mine", "wallglobe-snapshot-\(UUID().uuidString)"]
+        // Running for more than a day: its folder is locked
+        let locked = "wallglobe-unbundled-\(UUID().uuidString)"
+        let kept = [running, locked, "wallglobe-unbundled-mine", "wallglobe-snapshot-\(UUID().uuidString)"]
         let twoDaysAgo = Date.now.addingTimeInterval(-2 * 24 * 60 * 60)
+        #expect(WallpaperStore.lockRun(dir.appending(path: locked)))
         for name in [stale] + kept {
-            try FileManager.default.createDirectory(at: dir.appending(path: name), withIntermediateDirectories: false)
+            try? FileManager.default.createDirectory(at: dir.appending(path: name), withIntermediateDirectories: false)
             guard name != running else { continue }
             try FileManager.default.setAttributes([.modificationDate: twoDaysAgo], ofItemAtPath: dir.appending(path: name).path)
         }

@@ -89,7 +89,7 @@ nonisolated struct WallpaperClient: WallpaperService {
     }
 
     /// A feed without any usable image counts as a failure, so the stored history is kept.
-    /// `automatic`: a background check – it waits for the network and respects Low Data Mode.
+    /// `automatic`: a background check – it doesn't wait for a network (only the user's requests do).
     @concurrent
     func fetch(_ source: Source, market: String, automatic: Bool = false) async throws -> [Wallpaper] {
         let images =

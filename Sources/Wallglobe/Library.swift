@@ -21,6 +21,10 @@ final class Library {
     /// always see the latest save (also of another `Library` on the same folder).
     nonisolated private static let io = DispatchQueue(label: "io.github.spielkind.wallglobe.library", qos: .utility)
 
+    /// Waits until every write queued so far is on disk – before quitting (queued work isn't waited for
+    /// when the process exits) and in tests that look at the files themselves.
+    nonisolated static func waitForPendingWrites() { io.sync {} }
+
     /// The archive is read once and then kept in memory (it is consulted on every random pick and lookup).
     private var archiveCache: [Wallpaper]?
     /// Names of the files whose last read failed although they exist.
@@ -180,14 +184,17 @@ final class Library {
 extension Library {
     nonisolated static let journalName = "pending-owned.json"
 
-    /// Files Wallglobe is about to give their final name (path → identity), synced to disk before that
-    /// happens. `ownedFiles` lives in UserDefaults, which the system writes later: a crash right after a
-    /// download could lose the record, and the file would never be cleaned up. At the next launch the
-    /// entries whose file is still there are taken over (see `WallpaperStore.reconcileOwnershipJournal`).
-    /// `removing` drops entries only if they still have that identity.
+    /// Files Wallglobe gave their final name (path → identity), synced to disk before that happens.
+    /// `ownedFiles` lives in UserDefaults, which the system writes later: a crash after a download could
+    /// lose the record, and the file would never be cleaned up. The entries stay until the next launch,
+    /// which takes over those whose file is still there (see `WallpaperStore.reconcileOwnershipJournal`).
+    /// `removing` drops entries only if they still have that identity. Throws if the journal can't be
+    /// written – a file must then not get its name.
     @concurrent
-    nonisolated static func updateJournal(in directory: URL, adding: [String: String] = [:], removing: [String: String] = [:]) async {
-        io.sync {
+    nonisolated static func updateJournal(in directory: URL, adding: [String: String] = [:], removing: [String: String] = [:])
+        async throws
+    {
+        try io.sync {
             let url = directory.appending(path: journalName)
             var entries = loadJournal(url)
             let before = entries
@@ -202,6 +209,7 @@ extension Library {
                 }
             } catch {
                 log.error("Saving \(journalName, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
+                throw error
             }
         }
     }
@@ -219,20 +227,18 @@ extension Library {
         return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
     }
 
-    /// Writes a temporary file, syncs it to disk and renames it over `url`; then syncs the folder, so the
-    /// rename is on disk, too.
+    /// Writes a temporary file, flushes it to the disk itself and renames it over `url`; then flushes the
+    /// folder, so the rename is on disk, too.
     nonisolated private static func writeDurably(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let temporary = directory.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        guard FileManager.default.createFile(atPath: temporary.path(percentEncoded: false), contents: nil) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
+        let file = open(temporary.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard file >= 0 else { throw CocoaError(.fileWriteUnknown) }
         do {
-            let handle = try FileHandle(forWritingTo: temporary)
-            defer { try? handle.close() }
-            try handle.write(contentsOf: data)
-            try handle.synchronize()
+            defer { close(file) }
+            try FileHandle(fileDescriptor: file, closeOnDealloc: false).write(contentsOf: data)
+            guard flush(file) else { throw CocoaError(.fileWriteUnknown) }
             guard rename(temporary.path(percentEncoded: false), url.path(percentEncoded: false)) == 0 else {
                 throw CocoaError(.fileWriteUnknown)
             }
@@ -241,10 +247,15 @@ extension Library {
             throw error
         }
         let folder = open(directory.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        if folder >= 0 {
-            _ = fsync(folder)
-            close(folder)
-        }
+        guard folder >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(folder) }
+        guard flush(folder) else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    /// `fsync` only hands the data to the drive, which may keep it in its cache; `F_FULLFSYNC` asks the drive
+    /// to write it, too. Not every file system supports it – then `fsync`.
+    nonisolated private static func flush(_ descriptor: Int32) -> Bool {
+        fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0
     }
 }
 

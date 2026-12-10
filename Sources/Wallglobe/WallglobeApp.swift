@@ -51,6 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // History, favorites and archive are saved in the background; the last saves must not be lost
+        Library.waitForPendingWrites()
         store.removeTemporaryData()
     }
 

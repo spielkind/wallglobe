@@ -119,6 +119,8 @@ final class WallpaperStore {
     /// Images without a small preview (Spotlight) whose full image isn't downloaded yet – found when the
     /// preview was asked for, so the view needs no file check per redraw.
     private(set) var awaitingPreviewDownload: Set<String> = []
+    /// Images whose full image is being downloaded for their preview (asked for with `download`).
+    private(set) var loadingPreviewDownload: Set<String> = []
     /// What the screens show right now (refreshed on events, not on every redraw); `nil`: unreadable.
     private(set) var shownWallpapers: [URL?] = []
     /// While > 0 (an open or save panel is up, the Dock icon is being switched), the popover and the
@@ -201,7 +203,11 @@ final class WallpaperStore {
     @ObservationIgnored private var publishedSinceScan: Set<String> = []
     /// Watches for the network coming back: a background check that found none is retried then.
     @ObservationIgnored private var networkTask: Task<Void, Never>?
+    /// The network came back while a refresh was running (see `networkCameBack`).
+    @ObservationIgnored private var networkReturned = false
     @ObservationIgnored private var cleanupAgain = false
+    /// Reading the favorites again after a failed read (see `setFavorite`).
+    @ObservationIgnored private var favoritesReload: Task<Void, Never>?
     /// Releases the hold of a Dock icon switch (see `applyDockPolicy`).
     @ObservationIgnored private var dockSwitchHold: (observer: NSObjectProtocol, fallback: Task<Void, Never>)?
 
@@ -238,8 +244,13 @@ final class WallpaperStore {
         applyDockPolicy(activate: false)
         resolveFolder()
         let folder = folder
-        Task { await Desktop.removeStalePartials(in: folder) }
-        Task { await reconcileOwnershipJournal() }
+        Task {
+            await Desktop.recoverTrash(in: folder)
+            await Desktop.removeStalePartials(in: folder)
+        }
+        // What was saved before this launch (writes of this run are not in it yet)
+        let persisted = prefs.ownedFiles
+        Task { await reconcileOwnershipJournal(persisted: persisted) }
         // Images seen before the archive existed keep their titles
         library.addToArchive((library.allHistories() ?? []) + favorites)
         applied = prefs.string(.appliedID).flatMap(wallpaper(withID:))
@@ -325,15 +336,26 @@ final class WallpaperStore {
             store.updateDisplays()
             store.scheduleReapply()
         }
-        // Background checks don't wait for a network; when it comes back, a due check runs
+        // Background checks don't wait for a network; when one comes back that background downloads may
+        // use (not in Low Data Mode, not expensive), a due check runs
         networkTask = Task { [weak self] in
             var wasAvailable = true
             for await path in NWPathMonitor() {
-                let available = path.status == .satisfied
-                if available, !wasAvailable { self?.refresh(automatic: true) }
+                let available = path.status == .satisfied && !path.isConstrained && !path.isExpensive
+                if available, !wasAvailable { self?.networkCameBack() }
                 wasAvailable = available
             }
         }
+    }
+
+    private func networkCameBack() {
+        // A check running now may still be failing for lack of network: checked again once it has ended
+        if refreshTask != nil {
+            networkReturned = true
+            return
+        }
+        // A new image that couldn't be set yet doesn't wait for the 10-minute pause after a failed attempt
+        refresh(force: pendingApply, automatic: true)
     }
 
     private func resumeAutomaticWork() {
@@ -345,7 +367,11 @@ final class WallpaperStore {
 
     private func pauseAutomaticWork() {
         reapplyTask?.cancel()
-        for download in downloads.values where download.automatic { download.task.cancel() }
+        networkReturned = false
+        for (key, download) in downloads where download.automatic {
+            downloads[key] = nil  // first, so nobody joins a download that is being cancelled
+            download.task.cancel()
+        }
         if automaticRefreshRunning {
             refreshTask?.cancel()
             refreshTask = nil
@@ -380,6 +406,11 @@ final class WallpaperStore {
                 pendingRefresh = nil
                 refresh(force: next.force, applyNewest: next.applyNewest, automatic: next.automatic)
                 return
+            }
+            if networkReturned {
+                networkReturned = false
+                networkCameBack()
+                if refreshTask != nil { return }
             }
             // Work that waited for the refresh: a due rotation (skipped while refreshing), missing favorites
             await rotateIfDue()
@@ -461,10 +492,13 @@ final class WallpaperStore {
     /// Spotlight has no schedule; it is checked once a day.
     private func isDue(now: Date) -> Bool {
         if let attempt = prefs.date(.lastAttempt), (0..<10 * 60).contains(now.timeIntervalSince(attempt)) { return false }
-        // A new image that couldn't be applied yet (download failed or was cancelled by sleep) is retried
-        let pendingApply = autoChange && history.first.map { $0.id != prefs.string(.autoAppliedID) } == true
         return pendingApply
             || Self.isDue(source: source, lastCheck: prefs.date(.lastCheck), nextPublication: nextPublication, now: now)
+    }
+
+    /// A new image that couldn't be applied yet (download failed or was cancelled by sleep): it is retried.
+    private var pendingApply: Bool {
+        autoChange && history.first.map { $0.id != prefs.string(.autoAppliedID) } == true
     }
 
     nonisolated static func isDue(
@@ -598,6 +632,8 @@ final class WallpaperStore {
     /// Spotlight has no small previews; its 4K image (~4 MB) is only loaded when asked for.
     func needsPreviewDownload(_ wallpaper: Wallpaper) -> Bool { awaitingPreviewDownload.contains(wallpaper.id) }
 
+    func isLoadingPreviewDownload(_ wallpaper: Wallpaper) -> Bool { loadingPreviewDownload.contains(wallpaper.id) }
+
     func preview(for wallpaper: Wallpaper, download: Bool = false) async {
         guard previews[wallpaper.id] == nil else { return }
         var file = cachedFile(for: wallpaper, uhd: false)
@@ -609,9 +645,12 @@ final class WallpaperStore {
                 awaitingPreviewDownload.remove(wallpaper.id)
                 // The full image is cached, so applying it later needs no second download. Stops when the
                 // menu closes, unless something else needs the image, too.
+                loadingPreviewDownload.insert(wallpaper.id)
                 file = await ensureDownloaded(wallpaper, forPreview: true)
+                loadingPreviewDownload.remove(wallpaper.id)
             } else {
-                awaitingPreviewDownload.insert(wallpaper.id)
+                // Already on its way (asked for before browsing away and back): it shows up when it's there
+                if !loadingPreviewDownload.contains(wallpaper.id) { awaitingPreviewDownload.insert(wallpaper.id) }
                 return
             }
         }
@@ -663,21 +702,35 @@ final class WallpaperStore {
 
     /// Adds or removes a favorite. If the favorites file couldn't be read before, it is read again first and
     /// the change made to what it holds; while it stays unreadable nothing changes and an error is shown.
+    /// Changes made while the file is read again share one read; its result is installed once, and each
+    /// change is then made to the list as it is by then (with the changes before it).
     @discardableResult
     func setFavorite(_ wallpaper: Wallpaper, _ add: Bool) async -> Bool {
         if library.favoritesUnreadable {
-            guard let stored = await library.reloadFavorites() else {
+            let reload =
+                favoritesReload
+                ?? Task {
+                    // Installed right away: nothing can change the old list once the file counts as readable
+                    if let stored = await library.reloadFavorites() { installFavorites(stored) }
+                    favoritesReload = nil
+                }
+            favoritesReload = reload
+            await reload.value
+            guard !library.favoritesUnreadable else {
                 errorMessage = String(localized: "Favorites can't be changed: the favorites file can't be read.")
                 return false
             }
-            favorites = stored
-            if collection == .favorites {
-                if favorites.isEmpty { collection = .recent } else { index = min(index, favorites.count - 1) }
-            }
-            prunePreviews()
         }
         if isFavorite(wallpaper) != add { changeFavorite(wallpaper, add: add) }
         return true
+    }
+
+    private func installFavorites(_ stored: [Wallpaper]) {
+        favorites = stored
+        if collection == .favorites {
+            if favorites.isEmpty { collection = .recent } else { index = min(index, favorites.count - 1) }
+        }
+        prunePreviews()
     }
 
     private func changeFavorite(_ wallpaper: Wallpaper, add: Bool) {
@@ -1154,39 +1207,51 @@ final class WallpaperStore {
         if anySize, let file = cachedFile(for: wallpaper, uhd: false) { return file }
         if let file = cachedFile(for: wallpaper, uhd: uhd) { return file }
         let key = "\(wallpaper.id)-\(uhd)"
-        var download: Download
-        if let running = downloads[key], automatic || !running.automatic {
-            download = running
-        } else {
-            // A background download may not use Low Data Mode or an expensive network and doesn't wait for
-            // one: the user's request replaces it
-            downloads[key]?.task.cancel()
-            download = startDownload(wallpaper, key: key, uhd: uhd, automatic: automatic, quiet: quiet)
-        }
-        if forPreview { download.previewWaiters += 1 } else { download.pinned = true }
-        downloads[key] = download
-        let token = download.token, task = download.task
-        let file: URL?
-        if forPreview {
-            file = await withTaskCancellationHandler {
-                await task.value
-            } onCancel: {
-                Task { @MainActor in self.previewLeft(key, token) }
+        while true {
+            var download: Download
+            // A cancelled download that hasn't ended yet is not joined
+            if let running = downloads[key], !running.task.isCancelled, automatic || !running.automatic {
+                download = running
+            } else {
+                // A background download may not use Low Data Mode or an expensive network and doesn't wait for
+                // one: the user's request replaces it – and takes over whatever else was waiting for it
+                let replaced = downloads.removeValue(forKey: key)
+                replaced?.task.cancel()
+                download = startDownload(wallpaper, key: key, uhd: uhd, automatic: automatic, quiet: quiet)
+                download.pinned = replaced?.pinned == true
             }
-        } else {
-            file = await task.value
+            if forPreview { download.previewWaiters += 1 } else { download.pinned = true }
+            downloads[key] = download
+            let token = download.token, task = download.task
+            let file: URL?
+            if forPreview {
+                file = await withTaskCancellationHandler {
+                    await task.value
+                } onCancel: {
+                    Task { @MainActor in self.previewLeft(key, token) }
+                }
+            } else {
+                file = await task.value
+            }
+            if let file { return file }
+            // Replaced by the user's request meanwhile: that one brings the image
+            guard !Task.isCancelled, let next = downloads[key], next.token != token, !next.task.isCancelled else { break }
         }
-        if let file { return file }
         // 4K wanted but not available (offline): an HD copy on disk is better than nothing
         return cachedFile(for: wallpaper, uhd: false)
     }
 
     /// A preview stopped waiting for a download: the last one cancels it, unless something else needs it.
+    /// The entry goes first, so nobody joins a download that is being cancelled.
     private func previewLeft(_ key: String, _ token: UUID) {
         guard var download = downloads[key], download.token == token else { return }
         download.previewWaiters -= 1
-        downloads[key] = download
-        if download.previewWaiters <= 0, !download.pinned { download.task.cancel() }
+        if download.previewWaiters <= 0, !download.pinned {
+            downloads[key] = nil
+            download.task.cancel()
+        } else {
+            downloads[key] = download
+        }
     }
 
     private func startDownload(_ wallpaper: Wallpaper, key: String, uhd: Bool, automatic: Bool, quiet: Bool) -> Download {
@@ -1221,8 +1286,9 @@ final class WallpaperStore {
     /// between leaves no file of ours unrecorded. `make` writes the temporary file (`nil`: something is
     /// at `file` already). Returns whether the file at `file` is Wallglobe's now: written here, or by
     /// another of its writers that finished first (same image, both sizes or dimming at once).
-    /// The record is also written to a journal that is on disk before the file gets its name (UserDefaults
-    /// are saved later by the system, see `Library.updateJournal`).
+    /// The record is also written to a journal that is on disk before the file gets its name and stays
+    /// there until the next launch (UserDefaults are saved later by the system, see `Library.updateJournal`);
+    /// if the journal can't be written, the file doesn't get its name.
     private func writeOwned(_ file: URL, _ make: () async throws -> (partial: URL, identity: String)?) async throws -> Bool {
         await waitForDeletion()
         let path = Self.ownedKey(file)
@@ -1232,33 +1298,36 @@ final class WallpaperStore {
         writing[path, default: 0] += 1
         defer { writing[path] = writing[path].flatMap { $0 > 1 ? $0 - 1 : nil } }
         let journal = library.directory
-        await Library.updateJournal(in: journal, adding: [path: identity])
         do {
+            try await Library.updateJournal(in: journal, adding: [path: identity])
             try await Desktop.publish(partial, to: file)
             publishedSinceScan.insert(path)
-            await Library.updateJournal(in: journal, removing: [path: identity])
             return true
         } catch {
-            await Library.updateJournal(in: journal, removing: [path: identity])
+            Desktop.unlinkFile(partial)  // gone already if publishing failed
+            try? await Library.updateJournal(in: journal, removing: [path: identity])
             if prefs.ownedFiles[path] == identity { prefs.ownedFiles[path] = previous }
             if (error as? CocoaError)?.code == .fileWriteFileExists, isRecordedOwnFile(file) { return true }
             throw error
         }
     }
 
-    /// Takes over the journal's entries (see `writeOwned`) whose file is still there and has the recorded
-    /// identity – the record of a crash right after publishing – then clears them.
-    func reconcileOwnershipJournal() async {
+    /// At launch: takes over the journal's entries (see `writeOwned`) whose file is still there and has the
+    /// recorded identity – the record of a crash after publishing. `persisted`: `ownedFiles` as saved before
+    /// this launch. Entries already in it, or whose file is gone or another one, are cleared; the ones taken
+    /// over now stay until the next launch, when their record has been saved, too.
+    func reconcileOwnershipJournal(persisted: [String: String]) async {
         let journal = library.directory
         let pending = await Library.readJournal(in: journal)
         guard !pending.isEmpty else { return }
-        let confirmed = await Self.confirmedFiles(pending)
         // Entries of files being written right now are the writers' business
         let settled = pending.filter { writing[$0.key] == nil }
+        let confirmed = await Self.confirmedFiles(settled)
         var owned = prefs.ownedFiles
-        for (path, identity) in confirmed where settled[path] != nil { owned[path] = identity }
+        for (path, identity) in confirmed where writing[path] == nil { owned[path] = identity }
         if owned != prefs.ownedFiles { prefs.ownedFiles = owned }
-        await Library.updateJournal(in: journal, removing: settled)
+        let done = settled.filter { confirmed[$0.key] == nil || persisted[$0.key] == $0.value }
+        try? await Library.updateJournal(in: journal, removing: done)
     }
 
     /// The entries whose path is one of Wallglobe's file names and still that very file.
@@ -1345,6 +1414,8 @@ final class WallpaperStore {
             deletion = task
             removed = await task.value
             if deletion == task { deletion = nil }
+            // Deleted files need no journal entry until the next launch
+            try? await Library.updateJournal(in: library.directory, removing: removable.filter { removed.contains($0.key) })
         }
         let latest = prefs.ownedFiles
         var owned = latest
@@ -1566,18 +1637,21 @@ extension WallpaperStore {
     /// A store on its own settings and temporary folders that never changes the desktop or the login
     /// item – for snapshots and runs without an app bundle. Nothing of the real app is read or changed.
     /// Each run has its own settings suite and folder, so runs at the same time don't share them; what
-    /// earlier runs left behind (quit with Ctrl-C) is removed after a day.
+    /// earlier runs left behind (quit with Ctrl-C) is removed after a day – unless that run is still going
+    /// (it holds a lock in its folder as long as it runs).
     static func temporary(name: String, defaults values: [String: Any] = [:]) -> WallpaperStore {
         let prefix = "wallglobe-\(name)-"
         let dayAgo = Date.now.addingTimeInterval(-24 * 60 * 60)
-        removeStaleTemporaryData(prefix: prefix, suffix: "", in: FileManager.default.temporaryDirectory, olderThan: dayAgo)
+        let runs = FileManager.default.temporaryDirectory
+        removeStaleTemporaryData(prefix: prefix, suffix: "", in: runs, olderThan: dayAgo)
         removeStaleTemporaryData(
-            prefix: prefix, suffix: ".plist", in: URL.libraryDirectory.appending(path: "Preferences"), olderThan: dayAgo)
+            prefix: prefix, suffix: ".plist", in: URL.libraryDirectory.appending(path: "Preferences"), olderThan: dayAgo, runs: runs)
         let run = UUID().uuidString
         let suite = prefix + run
         let defaults = UserDefaults(suiteName: suite)!
         for (key, value) in values { defaults.set(value, forKey: key) }
-        let directory = FileManager.default.temporaryDirectory.appending(path: prefix + run)
+        let directory = runs.appending(path: prefix + run)
+        lockRun(directory)
         let store = WallpaperStore(
             preferences: Preferences(defaults), library: Library(directory: directory.appending(path: "support")),
             folder: directory.appending(path: "Pictures", directoryHint: .isDirectory))
@@ -1586,16 +1660,44 @@ extension WallpaperStore {
         return store
     }
 
-    /// Removes `<prefix><UUID><suffix>` entries (not links) last changed before `date`.
-    nonisolated static func removeStaleTemporaryData(prefix: String, suffix: String, in folder: URL, olderThan date: Date) {
+    nonisolated static let runLockName = ".lock"
+
+    /// Creates the run's folder and locks it for the rest of the process (the descriptor stays open).
+    @discardableResult
+    nonisolated static func lockRun(_ directory: URL) -> Bool {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let lock = open(
+            directory.appending(path: runLockName).path(percentEncoded: false), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard lock >= 0 else { return false }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+            close(lock)
+            return false
+        }
+        return true
+    }
+
+    /// Whether a running process holds the lock of a run's folder.
+    nonisolated static func isRunLocked(_ directory: URL) -> Bool {
+        let lock = open(directory.appending(path: runLockName).path(percentEncoded: false), O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard lock >= 0 else { return false }  // no lock: a run of an older version, or none
+        defer { close(lock) }
+        return flock(lock, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
+    }
+
+    /// Removes `<prefix><UUID><suffix>` entries (not links) last changed before `date` – not those of a run
+    /// that is still going (its folder `<prefix><UUID>` in `runs` is locked, see `lockRun`).
+    nonisolated static func removeStaleTemporaryData(
+        prefix: String, suffix: String, in folder: URL, olderThan date: Date, runs: URL? = nil
+    ) {
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isSymbolicLinkKey]
         let entries = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []
         for entry in entries {
             let name = entry.lastPathComponent
-            guard name.hasPrefix(prefix), name.hasSuffix(suffix),
-                UUID(uuidString: String(name.dropFirst(prefix.count).dropLast(suffix.count))) != nil,
+            let run = String(name.dropLast(suffix.count))
+            guard name.hasPrefix(prefix), name.hasSuffix(suffix), UUID(uuidString: String(run.dropFirst(prefix.count))) != nil,
                 let values = try? entry.resourceValues(forKeys: keys), values.isSymbolicLink == false,
-                let modified = values.contentModificationDate, modified < date
+                let modified = values.contentModificationDate, modified < date,
+                !isRunLocked((runs ?? folder).appending(path: run))
             else { continue }
             try? FileManager.default.removeItem(at: entry)
         }

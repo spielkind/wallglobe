@@ -56,10 +56,13 @@ struct MenuView: View {
 
 private struct Gallery: View {
     @Environment(WallpaperStore.self) private var store
-    /// Loading a preview on request; cancelled when the menu closes.
-    @State private var previewTask: Task<Void, Never>?
+    /// Previews loaded on request, per image; all cancelled when the menu closes.
+    @State private var previewTasks: [String: Task<Void, Never>] = [:]
     /// The preview takes the keyboard focus when the gallery appears, so ← / → browse right away.
     @FocusState private var focused: Bool
+    /// The focus was given to the preview once the window became key – only once per appearance, not
+    /// again after every switch to a panel or another app.
+    @State private var initialFocusDone = false
     @Environment(\.controlActiveState) private var controlActiveState
 
     var body: some View {
@@ -90,11 +93,19 @@ private struct Gallery: View {
             .defaultFocus($focused, true)
             // Once the popover or window is key – focus set before that is lost
             .onAppear { DispatchQueue.main.async { focused = true } }
-            .onChange(of: controlActiveState) { _, state in if state == .key { focused = true } }
+            .onChange(of: controlActiveState) { _, state in
+                guard state == .key, !initialFocusDone else { return }
+                initialFocusDone = true
+                focused = true
+            }
             // Arrive here from the focused preview, or from a focused button or text that doesn't use them
             .onKeyPress(.leftArrow) { page(1, enabled: store.canShowOlder) }
             .onKeyPress(.rightArrow) { page(-1, enabled: store.canShowNewer) }
-            .onDisappear { previewTask?.cancel() }
+            .onDisappear {
+                for task in previewTasks.values { task.cancel() }
+                previewTasks = [:]
+                initialFocusDone = false
+            }
         } else {
             ContentUnavailableView {
                 Label(store.refreshing ? "Loading…" : "No images yet", systemImage: "photo")
@@ -110,7 +121,8 @@ private struct Gallery: View {
         Rectangle()
             .fill(.quaternary)
             .frame(width: Layout.previewWidth, height: Layout.previewWidth * 9 / 16)
-            // The paging target: focusable without a ring (it isn't a control); the buttons keep theirs
+            // The paging target: no system ring (it isn't a control; the buttons keep theirs), but a
+            // highlight while it has the focus and the keyboard is used to navigate (see below)
             .focusable()
             .focusEffectDisabled()
             .focused($focused)
@@ -120,6 +132,8 @@ private struct Gallery: View {
                         .accessibilityLabel(wallpaper.title)
                 } else if store.failedPreviews.contains(wallpaper.id) {
                     Button("Retry", systemImage: "arrow.clockwise") { loadPreview(wallpaper) }
+                } else if store.isLoadingPreviewDownload(wallpaper) {
+                    ProgressView().controlSize(.small)
                 } else if store.needsPreviewDownload(wallpaper) {
                     // Spotlight has no small previews – load the 4K image only when asked
                     Button("Show Preview (4K, ~4 MB)", systemImage: "arrow.down.circle") { loadPreview(wallpaper) }
@@ -128,9 +142,16 @@ private struct Gallery: View {
                 }
             }
             .clipShape(.rect(cornerRadius: 12))
+            .overlay {
+                if focused && NSApp.isFullKeyboardAccessEnabled {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(.tint, lineWidth: 3)
+                }
+            }
             .contentShape(.rect)
             // Double-click only: single clicks next to the arrows must not open the image
             .onTapGesture(count: 2) { Task { await store.openFullSize() } }
+            // A click takes the focus back (e.g. from the selectable caption), so ← / → browse again
+            .onTapGesture { focused = true }
             .help("Double-click to open full size")
             .accessibilityElement(children: .contain)
             .accessibilityAction(named: "Open full size") { Task { await store.openFullSize() } }
@@ -169,9 +190,9 @@ private struct Gallery: View {
             .animation(.easeInOut(duration: 0.2), value: store.previews[wallpaper.id] != nil)
     }
 
+    /// A load started earlier for another image keeps going (it shows up when browsing back).
     private func loadPreview(_ wallpaper: Wallpaper) {
-        previewTask?.cancel()
-        previewTask = Task { await store.preview(for: wallpaper, download: true) }
+        previewTasks[wallpaper.id] = Task { await store.preview(for: wallpaper, download: true) }
     }
 
     /// ← / → browse, like the pager buttons.

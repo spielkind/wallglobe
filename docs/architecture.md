@@ -1,6 +1,6 @@
 # Architecture
 
-Wallglobe is a single SwiftPM executable target of about 2,500 lines of Swift, without any third-party
+Wallglobe is a single SwiftPM executable target of about 4,000 lines of Swift, without any third-party
 code. This document explains how it is put together, how data flows through it and which rules keep it
 correct, private and cheap to run. For building and contributing see [CONTRIBUTING.md](../CONTRIBUTING.md),
 for the security model [SECURITY.md](../SECURITY.md).
@@ -194,11 +194,14 @@ connectivity (`waitsForConnectivity = false`, at most 60 s per request): without
 fail at once, so nothing holds `refreshing` or `applying` (which would block *Set as Wallpaper*) while
 waiting. Network errors there are not shown (`WallpaperClient.isTransient`). A check that failed because
 there was no usable network (`WallpaperClient.isOffline`) reached no server: it doesn't count as an
-attempt, doesn't start the 10-minute pause and is retried as soon as an `NWPathMonitor` reports the
-network back (right after wake it often isn't there yet), or at the next wake or scheduler run.
+attempt, doesn't start the 10-minute pause and is retried as soon as an `NWPathMonitor` reports a
+network back that background downloads may use (satisfied, not constrained, not expensive; right after
+wake it often isn't there yet), or at the next wake or scheduler run. If a refresh is still running
+then (the offline attempt may not have failed yet), the event is remembered and handled once it has
+ended; while a new image still has to be set, that check runs even within the 10-minute pause.
 Automatic image downloads set `allowsConstrainedNetworkAccess` and `allowsExpensiveNetworkAccess` to
 `false` (Low Data Mode, hotspot, cellular) and fail as offline there; the few-KB feeds and everything the
-user asks for are not restricted and wait for a network (user requests up to 5 minutes). The UHD → HD
+user asks for are not restricted. Only the user's requests wait for a network (up to 5 minutes). The UHD → HD
 fallback only happens when UHD is missing or unusable, never on network errors.
 
 ### Applying an image
@@ -242,15 +245,19 @@ again before applying.
 
 Concurrent requests for the same image share one download (`downloads[id-uhd]`) – except that a request of
 the user doesn't join a background download (which may not use Low Data Mode and doesn't wait for a
-network): that one is cancelled and the user's starts. A download started only for a Spotlight preview
-stops when the last preview waiting for it is cancelled (the menu closed), unless something else (applying,
-a favorite) needs it as well. File writes and
+network): that one is cancelled and the user's starts and takes over its waiters – background work that
+waited for the cancelled one waits for the user's download instead. A download started only for a Spotlight
+preview stops when the last preview waiting for it is cancelled (the menu closed), unless something else
+(applying, a favorite) needs it as well. A cancelled download leaves `downloads` before it is cancelled,
+so nobody joins it while it ends. File writes and
 reads of whole images run off the main actor (`Desktop.writePartial`, `Desktop.publish`, `Desktop.read`,
 `Desktop.copy`, `Desktop.thumbnail`). A file is recorded as Wallglobe's *before* it is renamed into place,
 so a crash in between leaves no unrecorded file. UserDefaults are written to disk later by the system, so
 the record also goes to a small journal (`pending-owned.json` in Application Support, written atomically
-and synced with `FileHandle.synchronize`) before the rename and is removed from it afterwards; at launch,
-entries whose file is still there with the recorded identity are taken over into `ownedFiles`. If another of Wallglobe's writers put the same file
+and flushed with `F_FULLFSYNC`, `fsync` where that isn't supported) before the rename; if the journal
+can't be written, the file doesn't get its name. Entries stay until the next launch, which takes over
+those whose file is still there with the recorded identity into `ownedFiles`; they are cleared once a
+launch finds them in the saved `ownedFiles` (or the file gone), and when cleanup deletes the file. If another of Wallglobe's writers put the same file
 there first (both sizes at once, a dimmed variant for two applies), that counts as success when the file
 there is the one it recorded.
 
@@ -360,7 +367,7 @@ flowchart TB
 | Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
 | State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `lastRotation`, `ownedFiles` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests; `ownedFiles` maps path → file identity |
-| Ownership journal | `Application Support/Wallglobe/pending-owned.json` | path → identity of files about to get their final name, synced to disk; empty (removed) when nothing is being written, taken over into `ownedFiles` at launch |
+| Ownership journal | `Application Support/Wallglobe/pending-owned.json` | path → identity of files written since the last launch, flushed to disk before each gets its final name; taken over into `ownedFiles` at launch and cleared once they are saved there |
 | Previews | memory only | 800 px thumbnails of the current image and its neighbours; released when the menu closes |
 
 **Cleanup** (only with *Keep downloaded images* off; after applying and after the history changed)
@@ -370,10 +377,13 @@ touched), is a regular file with Wallglobe's naming scheme (including the `_dim.
 no history of any feed and not a favorite, isn't shown on a screen now and isn't one of the last 16
 applied images (inactive Spaces may still show them). Deleting runs off the main actor: each file is
 moved (`renameatx_np` with `RENAME_EXCL`, relative to the open folder) into a private `.wallglobe-trash`
-folder next to it (created `0700`, never followed if it is a link, removed again once empty) and its
-identity is checked *there* – only then is it removed with `unlinkat`. A file that took the name between
-the check and the move is put back untouched; nothing is ever removed recursively, so a folder or link put
-there meanwhile is never removed. Nothing is deleted while a history or the favorites can't be read (they
+folder next to it as `<name>.<UUID>` (created `0700` and required to be private – except on volumes
+that ignore ownership, such as exFAT and FAT drives, where any real folder is used; never followed if it is
+a link, removed again once empty or if created but unusable) and its identity is checked *there* – only
+then is it removed with `unlinkat`. A file that took the name between the check and the move is put back
+untouched – under `<name> (recovered <time>).<ext>` if its name is taken again. At launch, anything a
+crash left in the trash is put back the same way; nothing in it is ever deleted. Nothing is ever removed
+recursively, so a folder or link put there meanwhile is never removed. Nothing is deleted while a history or the favorites can't be read (they
 might name the file) or while an image is being set.
 Entries whose file is gone are forgotten – unless the folder itself is unavailable (unmounted volume), the
 file is being written right now or got its name while the scan ran. `ownedFiles` is only written when it
@@ -418,7 +428,7 @@ flowchart LR
   0.2's rename to "Wallglobe" left them a second, orphaned entry. Builds without a bundle identifier
   (`swift run`) create no status item at all – a manager would remember it for good – and show the window;
   they run on temporary settings and folders of their own per run (`WallpaperStore.temporary`; leftovers of
-  runs older than a day are removed) with `dryRun`: the desktop and the login item are never changed.
+  runs older than a day are removed, unless the run still holds the `flock` on its folder's `.lock`) with `dryRun`: the desktop and the login item are never changed.
   `applicationShouldTerminateAfterLastWindowClosed` returns `false` – otherwise closing the popover would
   quit the app. The popover window is raised to the pop-up menu level; at the status bar level, managers
   took it for another menu bar item. While its own save or open panel is up (or the Dock icon is being
@@ -428,10 +438,13 @@ flowchart LR
   is a scroll view (`Form`, `List`) can collapse to zero height. The preview therefore has a fixed
   frame (`Layout.previewWidth` × 9/16) and the settings are plain rows in a `VStack`.
 - The pager buttons have a large transparent hit area. ← / → browse: the preview is the focusable paging
-  target (without a focus ring – it isn't a control) and takes the focus when the gallery appears and
-  whenever the popover or window becomes key; the keys also reach the gallery from a focused button or
-  text that doesn't use them. Buttons keep their focus rings. A single click on the preview does nothing
-  (double-click opens it), so near-misses don't open the image.
+  target (without the system focus ring – it isn't a control; with Keyboard navigation on it shows a
+  tinted border while focused) and takes the focus when the gallery appears and once when the popover or
+  window first becomes key – not again after switching to a panel or another app; the keys also reach the
+  gallery from a focused button or text that doesn't use them. Buttons keep their focus rings. A single
+  click on the preview only takes the focus back (e.g. from the selectable caption); a double-click
+  opens it, so near-misses don't open the image. A 4K Spotlight preview that is loading shows a spinner,
+  also after browsing away and back; it keeps loading until the menu closes.
 - The actions row is tight (seven icons, the title, the display menu, the spinner in 392 pt): the icons
   sit close together and the title may shrink slightly rather than be cut off.
 - *Set Image of the Day* (the sun) is in the gallery's actions as well as in the right-click menu.
@@ -494,8 +507,9 @@ ownership and identity (folders and symlinks are never "own files"), exclusive w
 rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks and the market detection.
 `RobustnessTests` collects the hostile-input cases from an adversarial test run. `FeatureTests` covers
 favorites (also after a failed read), the archive, cleanup with favorites, deleting through the trash (a
-file that takes the name meanwhile is put back), the ownership journal, shared, replaced and cancelled
-downloads, rotation and random picks, daily images per display and the light/dark HEIC; the store runs there against a stub `WallpaperService`, its own UserDefaults suite
+file that takes the name meanwhile is put back, leftovers are recovered, volumes without ownership), the
+ownership journal (kept until the next launch, required before publishing), overlapping favorites changes
+after a failed read, shared, replaced and cancelled downloads, rotation and random picks, daily images per display and the light/dark HEIC; the store runs there against a stub `WallpaperService`, its own UserDefaults suite
 and temporary folders (`TestSandbox`), never the real desktop or `~/Pictures`.
 
 The UI is checked with `swift run Wallglobe --snapshot <dir> [--source spotlight] [--market en-US]`

@@ -16,7 +16,7 @@ if [[ $# -ne 1 || ! -e "$1" ]]; then
   echo "usage: $0 [--launch] <Wallglobe.app | Wallglobe-<version>.zip>" >&2
   exit 2
 fi
-# Physical paths (no symlinks such as /tmp → /private/tmp), so the process is found by its path below
+# Physical paths (no symlinks such as /tmp → /private/tmp)
 input=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
 cd "$(cd "$(dirname "$0")/.." && pwd -P)"
 
@@ -124,24 +124,26 @@ echo "✓ $(basename "$input") (${expected_archs[*]}, ad hoc, runtime, $bundle_i
 
 if [[ "$launch" == 1 ]]; then
   # The packaged app starts, sets itself up and keeps running (catches crashes and an app that quits by
-  # itself). Only this copy's process is quit – found by its path, never an installed Wallglobe by its
-  # bundle identifier – with SIGTERM, and it must be gone within 5 s.
+  # itself). Its executable is started directly, so the process is known by its PID – never an installed
+  # Wallglobe found by name or bundle identifier – and quit with SIGTERM; it must be gone within 5 s.
   binary=$contents/MacOS/Wallglobe
-  open "$app"
+  # A zombie (exited, not yet reaped) is not running
+  running() { local stat; stat=$(ps -o stat= -p "$1" 2>/dev/null) && [[ -n "$stat" && "$stat" != Z* ]]; }
+  "$binary" >/dev/null 2>&1 &
+  pid=$!
   sleep 30
-  pid=$(pgrep -f "^$binary( |$)" || true)
-  if [[ -z "$pid" ]]; then
+  if ! running "$pid"; then
     echo "error: Wallglobe is not running 30 s after launch" >&2
     log show --last 2m --predicate 'process == "Wallglobe"' --style compact | tail -40 || true
     find ~/Library/Logs/DiagnosticReports -iname "*wallglobe*" -print 2>/dev/null || true
     exit 1
   fi
-  [[ $(wc -l <<<"$pid") -eq 1 ]] || fail "more than one process runs $binary: $(tr '\n' ' ' <<<"$pid")"
   kill -TERM "$pid"
-  for _ in {1..20}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
-  if kill -0 "$pid" 2>/dev/null; then
+  for _ in {1..20}; do running "$pid" || break; sleep 0.25; done
+  if running "$pid"; then
     kill -KILL "$pid" 2>/dev/null || true
     fail "Wallglobe did not quit within 5 s of SIGTERM"
   fi
+  wait "$pid" 2>/dev/null || true
   echo "✓ launched and quit $(basename "$input")"
 fi
