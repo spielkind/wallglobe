@@ -7,3 +7,7 @@ intoto = "intoto"
 # Bing feed field names
 fullstartdate = "fullstartdate"
 copyrightlink = "copyrightlink"
+
+[files]
+# String Catalogs hold the translations (German words aren't typos)
+extend-exclude = ["*.xcstrings"]

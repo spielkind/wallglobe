@@ -1,0 +1,56 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "${applicationName} image of the day": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "${applicationName} Bild des Tages"
+          }
+        }
+      }
+    },
+    "${applicationName} random wallpaper": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "${applicationName} zufälliges Hintergrundbild"
+          }
+        }
+      }
+    },
+    "Add the wallpaper to favorites in ${applicationName}": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Füge das Hintergrundbild zu den Favoriten in ${applicationName} hinzu"
+          }
+        }
+      }
+    },
+    "Set a random wallpaper with ${applicationName}": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Setze in zufälliges Hintergrundbild mit ${applicationName}"
+          }
+        }
+      }
+    },
+    "Set the image of the day with ${applicationName}": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Setze das Bild des Tages mit ${applicationName}"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

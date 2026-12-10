@@ -217,20 +217,24 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
     }
 }
 
-/// Uses only the in-memory registration domain, so nothing is written to disk.
-@Suite(.serialized) @MainActor struct PreferenceRobustnessTests {
+@Suite @MainActor struct PreferenceRobustnessTests {
     @Test(arguments: ["42", "xx-XX", "de-DE/../../x", ""])
     func unknownMarketsFallBackToDefault(value: String) {
-        UserDefaults.standard.register(defaults: ["market": value])
-        defer { UserDefaults.standard.register(defaults: ["market": WallpaperClient.defaultMarket]) }
-        #expect(WallpaperClient.markets.contains(WallpaperStore().market))
+        let sandbox = TestSandbox(defaults: ["market": value])
+        defer { sandbox.remove() }
+        #expect(WallpaperClient.markets.contains(sandbox.store().market))
     }
 
     @Test func wrongTypesFallBackSafely() {
-        UserDefaults.standard.register(defaults: ["source": 7, "menuBarSymbol": "trash", "lastCheck": "yesterday", "ownedFiles": ["a", 1]])
-        let store = WallpaperStore()
+        let sandbox = TestSandbox(defaults: [
+            "source": 7, "menuBarSymbol": "trash", "lastCheck": "yesterday", "ownedFiles": ["a", 1], "rotation": 17,
+            "rotationPool": "everything", "screenFiles": "x",
+        ])
+        defer { sandbox.remove() }
+        let store = sandbox.store()
         #expect(store.source == .bing && store.menuBarSymbol == MenuBarSymbol.all[0].name)
-        #expect(Pref.date(.lastCheck) == nil && Pref.ownedFileIdentities.isEmpty)
+        #expect(store.rotation == 0 && store.rotationPool == .recent)
+        #expect(store.prefs.date(.lastCheck) == nil && store.prefs.ownedFiles.isEmpty && store.prefs.screenFiles.isEmpty)
         store.select(offset: 5)
         store.select(offset: -99)
         #expect(store.index == 0 && store.current == nil)

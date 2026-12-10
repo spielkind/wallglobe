@@ -1,8 +1,15 @@
 import Foundation
 import ImageIO
 
+/// What the store needs from the network (a stub in tests).
+nonisolated protocol WallpaperService: Sendable {
+    func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper]
+    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool)
+    func getImage(_ url: URL, automatic: Bool) async throws -> Data
+}
+
 /// Talks only to official Microsoft endpoints over HTTPS. No cookies, no cache, no identifiers.
-nonisolated struct WallpaperClient: Sendable {
+nonisolated struct WallpaperClient: WallpaperService {
     /// The only hosts Wallglobe ever connects to – enforced for every request and redirect.
     static let allowedHosts: Set<String> = ["www.bing.com", "fd.api.iris.microsoft.com", "res.public.onecdn.static.microsoft"]
 
@@ -17,6 +24,8 @@ nonisolated struct WallpaperClient: Sendable {
     static let maxFeedBytes = 2_000_000
     static let maxImageBytes = 30_000_000
     static let maxImagePixels = 10_000
+    /// The same limit everywhere images are decoded (previews, dimming): 8K is 33 megapixels.
+    static let maxImageArea = 40_000_000
 
     /// Links handed to the browser ("Learn more") must be plain web links.
     static func webLink(_ string: String?) -> URL? {
@@ -141,7 +150,8 @@ nonisolated struct WallpaperClient: Sendable {
             let width = properties[kCGImagePropertyPixelWidth] as? Int,
             let height = properties[kCGImagePropertyPixelHeight] as? Int
         else { return false }
-        return (1...maxImagePixels).contains(width) && (1...maxImagePixels).contains(height) && isCompleteJPEG(data)
+        return (1...maxImagePixels).contains(width) && (1...maxImagePixels).contains(height)
+            && width * height <= maxImageArea && isCompleteJPEG(data)
     }
 
     /// JPEG files end with the EOI marker FF D9; a cut-off download doesn't.
@@ -296,10 +306,10 @@ nonisolated enum Bing {
                 host.appending(path: "th").appending(queryItems: [.init(name: "id", value: imageID + suffix)])
             }
             let name = imageID.replacingOccurrences(of: "OHR.", with: "").prefix { $0 != "_" }
-            let (caption, credit) = Wallpaper.splitCopyright(img.copyright ?? "")
+            let (caption, credit) = Wallpaper.splitCopyright(Wallpaper.cleanText(img.copyright ?? ""))
             let wallpaper = Wallpaper(
                 source: .bing, id: "bing-\(imageID)", name: Wallpaper.slug(String(name)),
-                title: img.title ?? caption, caption: caption, credit: credit,
+                title: Wallpaper.cleanText(img.title ?? caption), caption: caption, credit: credit,
                 infoURL: WallpaperClient.webLink(img.copyrightlink), day: day,
                 published: start(fullStartDate: img.fullstartdate, startDate: img.startdate),
                 uhdURL: image("_UHD.jpg"), hdURL: image("_1920x1080.jpg"), thumbnailURL: image("_1280x768.jpg")
@@ -355,8 +365,8 @@ nonisolated enum Spotlight {
             let name = (spotlightID ?? ad.title ?? "image").replacingOccurrences(of: "DS_", with: "")
             let wallpaper = Wallpaper(
                 source: .spotlight, id: "spotlight-\(ad.entityId ?? uhd.absoluteString)",
-                name: Wallpaper.slug(name), title: ad.title ?? location, caption: location,
-                credit: ad.copyright, infoURL: WallpaperClient.webLink(ad.ctaUri), day: day,
+                name: Wallpaper.slug(name), title: Wallpaper.cleanText(ad.title ?? location), caption: Wallpaper.cleanText(location),
+                credit: ad.copyright.map(Wallpaper.cleanText), infoURL: WallpaperClient.webLink(ad.ctaUri), day: day,
                 uhdURL: uhd, hdURL: uhd, thumbnailURL: nil  // Spotlight only serves 4K
             )
             return wallpaper.isValid && seen.insert(wallpaper.id).inserted ? wallpaper : nil

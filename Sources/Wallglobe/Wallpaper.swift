@@ -36,6 +36,9 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
 
     var fileNames: [String] { hasSizes ? [fileName(uhd: true), fileName(uhd: false)] : [fileName(uhd: true)] }
 
+    /// Including the dimmed light/dark variants.
+    var allFileNames: [String] { fileNames + fileNames.map(Desktop.dimmedName) }
+
     /// The day for display, e.g. "9 Dec" (a calendar day, so it is formatted in UTC).
     var displayDay: String {
         guard let date = Self.dayFormat.date(from: day) else { return day }
@@ -47,15 +50,63 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
     /// Everything a feed or a stored history file provides is checked before use: the day and name end
     /// up in file names, the URLs are fetched or opened.
     var isValid: Bool {
-        Self.isValidDay(day) && !name.isEmpty && name == Self.slug(name) && !id.isEmpty
+        Self.isValidDay(day) && !name.isEmpty && name == Self.slug(name) && !id.isEmpty && id.utf8.count <= Self.maxIDBytes
+            && [title, caption, credit ?? ""].allSatisfy { $0.count <= Self.maxTextLength }
             && WallpaperClient.isAllowed(uhdURL) && WallpaperClient.isAllowed(hdURL)
             && (thumbnailURL.map(WallpaperClient.isAllowed) ?? true)
             && (infoURL.map { WallpaperClient.webLink($0.absoluteString) != nil } ?? true)
     }
 
+    static let maxIDBytes = 300
+    static let maxTextLength = 500
+
+    /// `yyyy-MM-dd`, a real calendar day between 2000 and 2199. Plain byte checks: this runs for every
+    /// entry of the archive (thousands) when it is read.
     static func isValidDay(_ day: String) -> Bool {
-        guard day.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}/) != nil, let year = Int(day.prefix(4)) else { return false }
-        return (2000...2199).contains(year) && dayFormat.date(from: day) != nil
+        let b = Array(day.utf8)
+        guard b.count == 10, b[4] == UInt8(ascii: "-"), b[7] == UInt8(ascii: "-") else { return false }
+        func number(_ range: Range<Int>) -> Int? {
+            var value = 0
+            for i in range {
+                guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(b[i]) else { return nil }
+                value = value * 10 + Int(b[i] - UInt8(ascii: "0"))
+            }
+            return value
+        }
+        guard let year = number(0..<4), let month = number(5..<7), let dayOfMonth = number(8..<10),
+            (2000...2199).contains(year), (1...12).contains(month)
+        else { return false }
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+        return (1...days).contains(dayOfMonth)
+    }
+
+    /// Feed text for display: one line, without control characters and bidirectional overrides (which
+    /// could disguise text or a file extension), of sane length. Joiners (emoji, Indic scripts) stay.
+    static func cleanText(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if scalar.properties.isWhitespace
+                && (scalar.properties.generalCategory == .lineSeparator
+                    || scalar.properties.generalCategory == .paragraphSeparator || scalar == "\n" || scalar == "\r" || scalar == "\t")
+            {
+                scalars.append(" ")
+            } else if scalar.properties.generalCategory == .control || [0x200E, 0x200F, 0x061C].contains(scalar.value)
+                || [0x202A...0x202E, 0x2066...0x2069].contains(where: { $0.contains(scalar.value) })
+            {
+                continue
+            } else {
+                scalars.append(scalar)
+            }
+        }
+        return String(String(scalars).trimmingCharacters(in: .whitespaces).prefix(maxTextLength))
+    }
+
+    /// The same image with another day (Spotlight repeats keep the day they were first seen).
+    func withDay(_ day: String) -> Wallpaper {
+        Wallpaper(
+            source: source, id: id, name: name, title: title, caption: caption, credit: credit, infoURL: infoURL, day: day,
+            published: published, uhdURL: uhdURL, hdURL: hdURL, thumbnailURL: thumbnailURL)
     }
 
     static let dayFormat: DateFormatter = {

@@ -1,44 +1,51 @@
+import AppIntents
 import SwiftUI
 
 @main
 struct WallglobeApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
+    // The UI lives in the status item's popover and the reopen window (both AppKit-hosted, see
+    // AppDelegate); SwiftUI only needs a scene, which this one never shows on its own.
     var body: some Scene {
-        MenuBarExtra {
-            MenuView().environment(delegate.store)
-        } label: {
-            Image(nsImage: Self.menuBarImage(delegate.store.menuBarSymbol))
-        }
-        .menuBarExtraStyle(.window)
-    }
-}
-
-extension WallglobeApp {
-    /// SwiftUI names the status item after the SF Symbol ("Photo", "Mountains", …) and ignores
-    /// accessibility labels. An image with its own description keeps the name "Wallglobe" – for
-    /// VoiceOver and for menu bar managers like Bartender, which recognise items by that name.
-    static func menuBarImage(_ symbol: String) -> NSImage {
-        let image =
-            NSImage(systemSymbolName: symbol, accessibilityDescription: "Wallglobe")
-            ?? NSImage(systemSymbolName: "photo", accessibilityDescription: "Wallglobe")!
-        image.isTemplate = true
-        return image
+        Settings { EmptyView() }
+            .commands {
+                // ⌘, and "Settings…" in the app menu (visible with the Dock icon) open the real settings
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { delegate.showSettings() }
+                        .keyboardShortcut(",")
+                }
+            }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let store = WallpaperStore()
+    #if DEBUG
+        let store = Snapshot.isRequested ? Snapshot.makeStore() : WallpaperStore()
+    #else
+        let store = WallpaperStore()
+    #endif
+    private var statusItem: StatusItemController?
+
+    override init() {
+        super.init()
+        let store = store
+        AppDependencyManager.shared.add(dependency: store)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
             if Snapshot.runIfRequested(store) { return }
         #endif
+        statusItem = StatusItemController(store: store)
         store.start()
     }
 
-    /// Opening the running app again (Spotlight, Finder, Launchpad) shows the menu in a window –
-    /// useful when the menu bar icon is hidden behind the notch or switched off in System Settings.
+    /// A menu bar app keeps running when its popover or window closes.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Opening the running app again (Spotlight, Finder, Launchpad) shows the menu in a window – useful
+    /// when the menu bar icon is hidden behind the notch or by a menu bar manager.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showWindow()
         return false
@@ -46,10 +53,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var window: NSWindow?
 
-    private func showWindow() {
+    /// In the popover when it is open, otherwise in the window.
+    func showSettings() {
+        if let statusItem, statusItem.isPopoverShown { statusItem.showPopover(settings: true) } else { showWindow(settings: true) }
+    }
+
+    func showWindow(settings: Bool = false) {
+        if let window, settings {
+            window.contentViewController = NSHostingController(rootView: MenuView(showSettings: true).environment(store))
+        }
         if window == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: MenuView().environment(store)))
+            let content = NSHostingController(rootView: MenuView(showSettings: settings).environment(store))
+            let window = MenuWindow(contentViewController: content)
             window.title = "Wallglobe"
+            // Shown on the current Space, also next to a full-screen app, instead of switching Spaces
+            window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.delegate = self
@@ -60,8 +78,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    /// Like the popover, the window goes away when you click elsewhere – it's a menu, not a document.
+    func windowDidResignKey(_ notification: Notification) {
+        // Not while a sheet or panel of its own (save, choose folder) is in front
+        guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil, store.holdingUI == 0 else { return }
+        window.close()
+    }
+
     /// Nothing of the window is kept once it's closed.
     func windowWillClose(_ notification: Notification) {
         window = nil
     }
+}
+
+/// The reopen window closes with Esc, like the popover.
+private final class MenuWindow: NSWindow {
+    override func cancelOperation(_ sender: Any?) { close() }
 }

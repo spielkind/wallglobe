@@ -58,6 +58,15 @@ private struct Gallery: View {
     @Environment(WallpaperStore.self) private var store
 
     var body: some View {
+        @Bindable var store = store
+        if !store.favorites.isEmpty {
+            Picker("Show", selection: $store.collection) {
+                Text("Recent").tag(WallpaperStore.Collection.recent)
+                Text("Favorites (\(store.favorites.count))").tag(WallpaperStore.Collection.favorites)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
         if let wallpaper = store.current {
             VStack(alignment: .leading, spacing: 10) {
                 preview(wallpaper)
@@ -72,7 +81,7 @@ private struct Gallery: View {
                 .fixedSize(horizontal: false, vertical: true)
                 actions(wallpaper)
             }
-            .task(id: [wallpaper.id, String(store.menuOpenCount)]) { await store.preview(for: wallpaper) }
+            .task(id: [wallpaper.id, String(store.menuOpenCount), store.collection.rawValue]) { await store.preview(for: wallpaper) }
         } else {
             ContentUnavailableView {
                 Label(store.refreshing ? "Loading…" : "No images yet", systemImage: "photo")
@@ -112,7 +121,7 @@ private struct Gallery: View {
             .accessibilityAction(named: "Open full size") { Task { await store.openFullSize() } }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 4) {
-                    if isCurrent(wallpaper) { Image(systemName: "checkmark.circle.fill") }
+                    if store.isShown(wallpaper) { Image(systemName: "checkmark.circle.fill").accessibilityLabel("On the desktop") }
                     Text(wallpaper.displayDay)
                 }
                 .font(.caption.weight(.semibold))
@@ -120,9 +129,24 @@ private struct Gallery: View {
                 .glassEffect()
                 .padding(8)
             }
+            .overlay(alignment: .topTrailing) {
+                let favorite = store.isFavorite(wallpaper)
+                Button {
+                    store.toggleFavorite(wallpaper)
+                } label: {
+                    Label(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "star.fill" : "star")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(favorite ? AnyShapeStyle(.yellow) : AnyShapeStyle(.primary))
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .keyboardShortcut("d")
+                .help(favorite ? "Remove from Favorites (⌘D)" : "Add to Favorites (⌘D)")
+                .padding(8)
+            }
             .overlay {
                 HStack {
-                    pager("chevron.left", label: "Older image", offset: 1, enabled: store.index < store.history.count - 1)
+                    pager("chevron.left", label: "Older image", offset: 1, enabled: store.index < store.gallery.count - 1)
                     Spacer()
                     pager("chevron.right", label: "Newer image", offset: -1, enabled: store.index > 0)
                 }
@@ -151,29 +175,53 @@ private struct Gallery: View {
 
     private func actions(_ wallpaper: Wallpaper) -> some View {
         HStack(spacing: 6) {
-            if isCurrent(wallpaper) {
+            // Uses the desktop state the store read on opening the menu and after changes – no live query per redraw
+            if store.isOnDesktop(wallpaper) {
                 Label("Current wallpaper", systemImage: "checkmark").foregroundStyle(.secondary)
             } else {
                 Button("Set as Wallpaper") { store.applyCurrent() }
                     .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(store.isApplying)
+                    .help("Set on all displays (↩)")
+            }
+            if store.hasMultipleDisplays {
+                Menu {
+                    ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { index, screen in
+                        Button(Self.displayName(screen, index: index)) { store.applyCurrent(on: screen) }
+                    }
+                } label: {
+                    Image(systemName: "display.2")
+                }
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Set on one display")
+                .accessibilityLabel("Set on one display")
             }
             Spacer()
             if store.busy { ProgressView().controlSize(.small) }
+            iconButton("shuffle", "Random Wallpaper") { Task { await store.applyRandom() } }
             iconButton("arrow.up.left.and.arrow.down.right", "Open full size") { Task { await store.openFullSize() } }
             iconButton("info.circle", "Learn more") { store.openInfo() }
                 .disabled(wallpaper.infoURL == nil)
-            iconButton("square.and.arrow.down", "Save a copy…") { Task { await store.saveCopy() } }
+            iconButton("square.and.arrow.down", "Save a copy… (⌘S)") { Task { await store.saveCopy() } }
+                .keyboardShortcut("s")
             iconButton("folder", "Show in Finder") { Task { await store.revealInFinder() } }
-            iconButton("arrow.clockwise", "Refresh now") { store.refresh(force: true) }
+            iconButton("arrow.clockwise", "Refresh now (⌘R)") { store.refresh(force: true) }
+                .keyboardShortcut("r")
                 .disabled(store.refreshing)
         }
         .font(.callout)
     }
 
-    /// Uses the desktop state the store read on opening the menu and after changes – not a live query per redraw.
-    private func isCurrent(_ wallpaper: Wallpaper) -> Bool {
-        wallpaper.id == store.appliedID && store.isOnDesktop(wallpaper)
+    /// Two monitors of the same model have the same name; the main one is marked, others numbered.
+    static func displayName(_ screen: NSScreen, index: Int) -> String {
+        let screens = NSScreen.screens
+        let name = screen.localizedName
+        if index == 0 { return String(localized: "\(name) (main display)") }
+        return screens.filter({ $0.localizedName == name }).count > 1 ? "\(name) \(index + 1)" : name
     }
 
     private func iconButton(_ symbol: String, _ help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
@@ -192,29 +240,57 @@ private struct SettingsView: View {
     var body: some View {
         @Bindable var store = store
         VStack(spacing: 0) {
-            row("Source") {
+            row("Source", help: "Where the images come from: Bing's image of the day (with the last 8 days) or Windows Spotlight (4K).") {
                 Picker("Source", selection: $store.source) {
                     ForEach(Source.allCases) { Text($0.label).tag($0) }
                 }
             }
-            row("Region") {
+            row("Region", help: "Bing shows different images, titles and descriptions per country.") {
                 Picker("Region", selection: $store.market) {
                     ForEach(WallpaperClient.markets, id: \.self) { market in
                         Text(Locale.current.localizedString(forIdentifier: market) ?? market).tag(market)
                     }
                 }
             }
-            row("Menu bar icon") {
+            row("Menu bar icon", help: "The symbol Wallglobe shows in the menu bar.") {
                 Picker("Menu bar icon", selection: $store.menuBarSymbol) {
                     ForEach(MenuBarSymbol.all) { symbol in
-                        Image(systemName: symbol.name).help(symbol.label).accessibilityLabel(symbol.label).tag(symbol.name)
+                        Image(systemName: symbol.name).help(Text(symbol.label)).accessibilityLabel(Text(symbol.label)).tag(symbol.name)
                     }
                 }
                 .pickerStyle(.segmented)
             }
-            toggle("Download in 4K (UHD)", $store.uhd)
-            toggle("Change wallpaper automatically", $store.autoChange)
-            toggle("Launch at login", $store.launchAtLogin)
+            toggle(
+                "New image of the day", $store.autoChange,
+                help: "Sets each new image as wallpaper as soon as it is published. An image you pick stays until the next one appears.")
+            row("Rotate", help: "Changes the wallpaper regularly to another image. Works offline with favorites or downloaded images.") {
+                Picker("Rotate", selection: $store.rotation) {
+                    ForEach(WallpaperStore.rotationIntervals, id: \.self) { Text(Self.rotationLabel($0)).tag($0) }
+                }
+            }
+            if store.rotation > 0 {
+                row("Rotate through", help: "The images rotation picks from: the recent images, your favorites or all downloaded images.") {
+                    Picker("Rotate through", selection: $store.rotationPool) {
+                        Text("Recent images").tag(WallpaperStore.RotationPool.recent)
+                        Text("Favorites").tag(WallpaperStore.RotationPool.favorites)
+                        Text("Downloaded images").tag(WallpaperStore.RotationPool.downloaded)
+                    }
+                }
+            }
+            toggle(
+                "Different image on each display", $store.perDisplay,
+                help:
+                    "With several displays, automatic changes put a different image on each: the image of the day on the main display, the days before on the others."
+            )
+            toggle(
+                "Dim in Dark Mode", $store.dimInDarkMode,
+                help:
+                    "Adds a darker version of each image that macOS shows in Dark Mode – it switches by itself, like Apple's light and dark wallpapers."
+            )
+            toggle(
+                "Download in 4K (UHD)", $store.uhd, help: "Sharper on large and Retina displays; about 3–5 MB per image instead of 0.5 MB.")
+            toggle(
+                "Launch at login", $store.launchAtLogin, help: "Starts Wallglobe when you log in, so new images arrive without opening it.")
             if store.launchAtLoginNeedsApproval {
                 Button("Allow in System Settings → Login Items…", systemImage: "exclamationmark.circle") {
                     SMAppService.openSystemSettingsLoginItems()
@@ -223,16 +299,20 @@ private struct SettingsView: View {
                 .font(.caption)
                 .padding(.vertical, 6)
             }
-            toggle("Show Dock icon", $store.showDockIcon)
-            toggle("Keep downloaded images", $store.keepArchive)
-            row("Folder", divider: false, fixedSize: false) {
+            toggle("Show Dock icon", $store.showDockIcon, help: "Also shows Wallglobe in the Dock and the app switcher.")
+            toggle(
+                "Keep downloaded images", $store.keepArchive,
+                help:
+                    "Keeps every image in the folder. When off, old images are deleted – never favorites, the recent images or what is on screen."
+            )
+            row("Folder", help: "Where the images are saved.", divider: false, fixedSize: false) {
                 HStack(spacing: 4) {
                     Text(Desktop.displayPath(store.folder))
                         .foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .help(store.folder.path(percentEncoded: false))
-                    Button("Change…") { store.chooseFolder() }.fixedSize()
+                    Button("Change…") { Task { await store.chooseFolder() } }.fixedSize()
                     if store.hasCustomFolder {
                         Button("Reset", systemImage: "arrow.uturn.backward") { store.resetFolder() }
                             .labelStyle(.iconOnly)
@@ -247,15 +327,20 @@ private struct SettingsView: View {
         about
     }
 
+    static func rotationLabel(_ minutes: Int) -> LocalizedStringKey {
+        switch minutes {
+        case 0: "Off"
+        case 60: "Every hour"
+        default: "Every \(minutes / 60) hours"
+        }
+    }
+
     /// Version from the bundle (set by scripts/build.sh), shown so bug reports can name it.
     private var about: some View {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "dev"
-        let build = info?["CFBundleVersion"] as? String
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         return HStack {
-            Text("Wallglobe \(version)" + (build.map { " (\($0))" } ?? ""))
+            Text(verbatim: "Wallglobe \(version)")
                 .textSelection(.enabled)
-                .help("Version (build)")
             Spacer()
             Link("Source code", destination: URL(string: "https://github.com/spielkind/wallglobe")!)
                 .foregroundStyle(.tint)
@@ -266,9 +351,11 @@ private struct SettingsView: View {
     }
 
     /// LabeledContent ties the title to its control for VoiceOver.
-    private func row(_ title: LocalizedStringKey, divider: Bool = true, fixedSize: Bool = true, @ViewBuilder content: () -> some View)
-        -> some View
-    {
+    /// `help`: a short description, shown as tooltip over the whole row and read by VoiceOver.
+    private func row(
+        _ title: LocalizedStringKey, help: LocalizedStringKey, divider: Bool = true, fixedSize: Bool = true,
+        @ViewBuilder content: () -> some View
+    ) -> some View {
         VStack(spacing: 0) {
             LabeledContent {
                 if fixedSize { content().labelsHidden().fixedSize() } else { content().labelsHidden() }
@@ -276,12 +363,15 @@ private struct SettingsView: View {
                 Text(title).fixedSize()
             }
             .frame(minHeight: 36)
+            .contentShape(.rect)
+            .help(help)
+            .accessibilityHint(help)
             if divider { Divider() }
         }
     }
 
-    private func toggle(_ title: LocalizedStringKey, _ isOn: Binding<Bool>) -> some View {
-        row(title) {
+    private func toggle(_ title: LocalizedStringKey, _ isOn: Binding<Bool>, help: LocalizedStringKey) -> some View {
+        row(title, help: help) {
             Toggle(title, isOn: isOn).toggleStyle(.switch).controlSize(.small)
         }
     }

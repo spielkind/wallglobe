@@ -6,8 +6,35 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
 ### Added
-- Settings show the version and build number, with a link to the source code
+- Favorites: ☆ on the preview or ⌘D; kept offline and never cleaned up, browsable as their own list
+- Rotation every 1, 3, 6 or 12 hours through the recent images, the favorites or all downloaded images
+- Random wallpaper from the downloaded images, also offline
+- Different image on each display (image of the day on the main display, the days before on the
+  others), and *Set as Wallpaper* on a single display
+- Dim in Dark Mode: a darker variant that macOS switches to with the appearance, like its own
+  light/dark wallpapers
+- Shortcuts actions: set the image of the day, set a random wallpaper, check for new images, add the
+  wallpaper to the favorites, get the current wallpaper
+- Right-click menu on the menu bar icon, and the title of the current image as its tooltip
+- Keyboard shortcuts: ↩ set as wallpaper, ⌘D favorite, ⌘R refresh, ⌘S save a copy
+- German translation (the app follows the system language)
+- Tooltips with a short description for every setting
+- Settings show the version, with a link to the source code
+
+### Changed
+- The menu bar item is a native status item with a popover instead of SwiftUI's `MenuBarExtra` – a custom position of the icon (⌘-drag) or its place in a menu bar manager has to be set once
+  again
+- "Change wallpaper automatically" is now called "New image of the day"
+- The window shown when the app is opened again closes when you click elsewhere or press Esc, and
+  opens on the current Space (also next to a full-screen app)
+- ⌘, opens Wallglobe's settings
+
+### Fixed
+- The menu bar icon had a black background in menu bar managers such as Bartender and in the menu
+  bar of full-screen apps
 
 ## [0.1.1] - 2026-12-10
 
@@ -38,6 +65,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/spielkind/wallglobe/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/spielkind/wallglobe/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/spielkind/wallglobe/releases/tag/v0.1.0

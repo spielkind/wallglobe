@@ -1,6 +1,6 @@
 # Architecture
 
-Wallglobe is a single SwiftPM executable target of about 1,500 lines of Swift, without any third-party
+Wallglobe is a single SwiftPM executable target of about 2,500 lines of Swift, without any third-party
 code. This document explains how it is put together, how data flows through it and which rules keep it
 correct, private and cheap to run. For building and contributing see [CONTRIBUTING.md](../CONTRIBUTING.md),
 for the security model [SECURITY.md](../SECURITY.md).
@@ -11,32 +11,45 @@ for the security model [SECURITY.md](../SECURITY.md).
 flowchart LR
     subgraph App["Wallglobe.app (App Sandbox)"]
         direction TB
+        Item["StatusItemController<br/><i>NSStatusItem · popover · menu</i>"]
         UI["MenuView<br/><i>SwiftUI</i>"]
+        Intents["App Intents<br/><i>Shortcuts</i>"]
         Store["WallpaperStore<br/><i>@Observable, MainActor</i>"]
         Client["WallpaperClient<br/><i>Bing · Spotlight parsers</i>"]
-        Desktop["Desktop<br/><i>files · NSWorkspace</i>"]
+        Desktop["Desktop · Dimming<br/><i>files · NSWorkspace · HEIC</i>"]
+        Lib["Library · Preferences<br/><i>JSON · UserDefaults</i>"]
+        Item --> UI
         UI <--> Store
+        Item --> Store
+        Intents --> Store
         Store --> Client
         Store --> Desktop
+        Store --> Lib
     end
 
     Client -- "HTTPS GET (allowlist)" --> MS[("www.bing.com<br/>fd.api.iris.microsoft.com<br/>res.public.onecdn.static.microsoft")]
     Desktop -- "write JPEG" --> Folder[("~/Pictures/Wallglobe<br/>or chosen folder")]
     Desktop -- "setDesktopImageURL" --> WP["macOS wallpaper<br/>(every screen)"]
-    Store -- "history JSON" --> Container[("App container<br/>Application Support")]
-    Store -- "settings, state" --> Defaults[("UserDefaults")]
+    Lib -- "histories, favorites, archive" --> Container[("App container<br/>Application Support")]
+    Lib -- "settings, state" --> Defaults[("UserDefaults")]
     macOS["macOS events<br/>wake · unlock · Space · display<br/>NSBackgroundActivityScheduler"] --> Store
 ```
 
 | File | Responsibility |
 |---|---|
-| [`WallglobeApp.swift`](../Sources/Wallglobe/WallglobeApp.swift) | `@main` app: the `MenuBarExtra` (window style) with the chosen SF Symbol; `AppDelegate` starts the store and shows the menu in a window when the running app is opened again |
-| [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The whole UI: gallery (preview, pager, actions), settings, footer. Fixed layout sizes, see [UI notes](#ui-notes) |
-| [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: preferences, history, refresh scheduling, applying, downloads, cleanup, folder access, persistence |
-| [`WallpaperClient.swift`](../Sources/Wallglobe/WallpaperClient.swift) | Networking (host allowlist, redirect guard) and the `Bing` and `Spotlight` feed parsers |
+| [`WallglobeApp.swift`](../Sources/Wallglobe/WallglobeApp.swift) | `@main` app; `AppDelegate` creates the store and the status item, registers the store for App Intents and shows the menu in a window when the running app is opened again |
+| [`StatusItem.swift`](../Sources/Wallglobe/StatusItem.swift) | The menu bar item (`NSStatusItem`): icon and tooltip, popover with `MenuView` on click, menu on right-click |
+| [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The whole UI: gallery (recent/favorites, preview, pager, actions), settings, footer. Fixed layout sizes, see [UI notes](#ui-notes) |
+| [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: settings, history, favorites, refresh and rotation scheduling, applying (per display, dimmed), downloads, cleanup, folder access |
+| [`Library.swift`](../Sources/Wallglobe/Library.swift) | `Library`: histories, favorites and archive as JSON. `Plan`: decisions without side effects (cleanup, random picks, daily images per display, rotation due) |
+| [`Preferences.swift`](../Sources/Wallglobe/Preferences.swift) | Typed access to UserDefaults (injectable for tests) |
+| [`WallpaperClient.swift`](../Sources/Wallglobe/WallpaperClient.swift) | Networking (host allowlist, redirect guard) and the `Bing` and `Spotlight` feed parsers; `WallpaperService` is the protocol the store uses |
 | [`Wallpaper.swift`](../Sources/Wallglobe/Wallpaper.swift) | The source-independent `Wallpaper` model, file names, display date |
 | [`Desktop.swift`](../Sources/Wallglobe/Desktop.swift) | Talking to macOS: setting the wallpaper per screen, which wallpapers may be replaced, file ownership checks, thumbnail decoding |
-| [`Snapshot.swift`](../Sources/Wallglobe/Snapshot.swift) | Debug builds only: renders the UI to PNG files (`--snapshot <dir>`) for the README |
+| [`Dimming.swift`](../Sources/Wallglobe/Dimming.swift) | Light/dark HEIC for *Dim in Dark Mode* |
+| [`Intents.swift`](../Sources/Wallglobe/Intents.swift) | Shortcuts actions and their suggested phrases |
+| [`Snapshot.swift`](../Sources/Wallglobe/Snapshot.swift) | Debug builds only: renders the UI to PNG files (`--snapshot <dir>`) for the README, on temporary settings and folders |
+| [`Localizable.xcstrings`](../Resources/Localizable.xcstrings) | English and German texts (String Catalog) |
 
 ## Data model
 
@@ -202,9 +215,17 @@ sequenceDiagram
         S->>S: record path + file identity (dev:inode) in ownedFiles
     end
     S->>S: automatic: same feed & auto-change still on? · still the latest apply?
-    S->>D: setDesktopImageURL on every screen (continue on errors)
-    S->>S: appliedID, appliedPath, appliedFiles (last 16) · shownWallpapers · cleanUp()
+    opt Dim in Dark Mode
+        S->>FS: <name>_dim.heic (original + 35 % darker, tagged apple_desktop:apr)
+    end
+    S->>D: setDesktopImageURL per screen: one image everywhere, or one per screen (continue on errors)
+    S->>S: appliedID (main screen), appliedPath, screenFiles, appliedFiles (last 16) · shownWallpapers · cleanUp()
 ```
+
+`apply` takes a list of images: one for every screen, or one per screen in screen order (main screen
+first) for *Different image on each display* – the image of the day on the main screen and the days
+before on the others, or distinct random picks for rotation. *Set as Wallpaper* can also target a
+single screen; per-screen choices are kept in `screenFiles` (display UUID → path).
 
 Concurrent requests for the same image share one download (`downloads[id-uhd]`). File writes and
 reads of whole images run off the main actor (`Desktop.write`, `Desktop.copy`, `Desktop.thumbnail`).
@@ -214,12 +235,12 @@ reads of whole images run off the main actor (`Desktop.write`, `Desktop.copy`, `
 macOS only lets apps set the wallpaper of the *active* Space of each screen; there is no public API
 for all Spaces. Wallglobe therefore re-applies the current image when the active Space changes or
 displays are (re)connected – after the events have settled for 0.5 s (they come in bursts), only
-while *Change wallpaper automatically* is on and the session is active, and only over wallpapers it
-may replace (`Desktop.isReplaceable`):
+while *New image of the day* or rotation is on and the session is active, and only over wallpapers it
+may replace (`Desktop.isReplaceable`). Each screen gets its entry in `screenFiles`, or `appliedPath`:
 
 ```mermaid
 flowchart LR
-    E["activeSpaceDidChange /<br/>didChangeScreenParameters"] --> D["wait 0.5 s<br/>(coalesce bursts)"] --> A{"auto-change on, session active<br/>and applied file exists?"}
+    E["activeSpaceDidChange /<br/>didChangeScreenParameters"] --> D["wait 0.5 s<br/>(coalesce bursts)"] --> A{"daily image or rotation on,<br/>session active, file exists?"}
     A -->|no| X["do nothing"]
     A -->|yes| P["for each screen"] --> Q{"current wallpaper"}
     Q -->|"macOS default desktop<br/>/System/Library/CoreServices/DefaultDesktop.heic,<br/>/System/Library/Wallpapers/.default/…"| Set["set Wallglobe image"]
@@ -230,6 +251,34 @@ flowchart LR
 
 Inside the sandbox, `FileManager.fileExists` also returns `false` for files the app may not read
 (Downloads, Desktop, iCloud …); only `ENOENT` from `lstat` counts as "gone".
+
+### Rotation and random images
+
+With rotation on, a second `NSBackgroundActivityScheduler` runs at the chosen interval (1–12 hours,
+a tenth of it as tolerance, so macOS can batch it with other work). It applies only when
+`Plan.isRotationDue` (at least 85 % of the interval since `lastRotation`), while the session is active,
+and picks at random from the chosen pool – avoiding what is on screen. Pools: the recent images (may
+download, like automatic downloads not on constrained or expensive networks), the favorites, or
+everything downloaded (the archive entries whose file exists). A new image of the day resets the
+interval, so it stays up for a full period. *Random wallpaper* (menu, right-click, Shortcuts) uses the
+downloaded images and works offline.
+
+### Dimming in Dark Mode
+
+macOS has light/dark wallpapers built in: a HEIC file with two images and the XMP property
+`apple_desktop:apr` (a base64 property list `{l: 0, d: 1}`) – the same as in Apple's
+`Sonoma.heic`. With *Dim in Dark Mode* on, Wallglobe writes such a file next to the JPEG (original +
+a 35 % darker copy, about 0.7 s once per image) and sets it instead; macOS switches with the appearance,
+also on the lock screen and without Wallglobe running. Turning the option on or off swaps Wallglobe's
+images on the screens for their counterpart.
+
+### Shortcuts
+
+`Intents.swift` defines `AppIntent`s that run in the app process and use the same store (registered
+with `AppDependencyManager`). macOS only lists them if the bundle contains
+`Contents/Resources/Metadata.appintents`, which Xcode extracts at build time; `scripts/build.sh` runs
+the same `appintentsmetadataprocessor` on the constant values Swift Build writes (`.swiftconstvalues`)
+and fails if the actions are missing.
 
 ## Concurrency
 
@@ -262,7 +311,7 @@ flowchart TB
         Pics["~/Pictures/Wallglobe/<br/>2026-12-10_bing_CheshireDeer-1a2b3c4d_uhd.jpg …"]
     end
     subgraph Container["~/Library/Containers/io.github.spielkind.wallglobe/Data/Library"]
-        Hist["Application Support/Wallglobe/<br/>bing-de-DE.json · spotlight-de-DE.json …"]
+        Hist["Application Support/Wallglobe/<br/>bing-de-DE.json · spotlight-de-DE.json …<br/>favorites.json · archive.json"]
         Prefs["Preferences/io.github.spielkind.wallglobe.plist"]
     end
     Custom["Custom folder<br/>(security-scoped bookmark)"]
@@ -272,17 +321,22 @@ flowchart TB
 |---|---|---|
 | Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch and refreshed when stale; if it fails the app falls back to the default and says so |
 | History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline |
-| Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | |
-| State | UserDefaults: `appliedID`, `appliedPath`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `ownedFiles` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests; `ownedFiles` maps path → file identity |
+| Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added |
+| Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
+| Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
+| State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `lastRotation`, `ownedFiles` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests; `ownedFiles` maps path → file identity |
 | Previews | memory only | 800 px thumbnails of the current image and its neighbours; released when the menu closes |
 
 **Cleanup** (only with *Keep downloaded images* off; after applying and after the history changed)
 deletes nothing but files recorded in `ownedFiles` when Wallglobe wrote them – and only if the file at
 that path still has the recorded identity (`dev:inode`, so a file the user put there later is never
-touched), is a regular file with Wallglobe's naming scheme, is in no history of any feed, isn't shown
-on a screen now and isn't one of the last 16 applied images (inactive Spaces may still show them).
+touched), is a regular file with Wallglobe's naming scheme (including the `_dim.heic` variants), is in
+no history of any feed and not a favorite, isn't shown on a screen now and isn't one of the last 16
+applied images (inactive Spaces may still show them).
 Entries whose file is gone are forgotten – unless the folder itself is unavailable (unmounted volume).
 A *Save a copy* target is removed from `ownedFiles`, so a saved copy is never cleaned up.
+**Changing the folder** copies the images on screen and the favorites into the new folder while the old
+one is still accessible (no network needed), then moves each screen's wallpaper along.
 
 ## Security model
 
@@ -309,13 +363,23 @@ flowchart LR
 
 ## UI notes
 
-- **`MenuBarExtra(.window)` gives views no size proposal.** Anything that only has an aspect ratio or
+- **The menu bar item is an `NSStatusItem`, not SwiftUI's `MenuBarExtra`.** `MenuBarExtra` can't
+  react to a right-click or set a tooltip, and menu bar managers such as Bartender showed its item
+  with a black background. The popover hosts `MenuView` in an `NSHostingController` that is created on
+  each opening and released on closing; the icon is a template image whose accessibility description
+  is "Wallglobe", so VoiceOver and menu bar managers know the item by that name, whatever symbol is
+  chosen. `applicationShouldTerminateAfterLastWindowClosed` returns `false` – otherwise closing the
+  popover would quit the app.
+- **Popover and window views get no reliable size proposal.** Anything that only has an aspect ratio or
   is a scroll view (`Form`, `List`) can collapse to zero height. The preview therefore has a fixed
   frame (`Layout.previewWidth` × 9/16) and the settings are plain rows in a `VStack`.
 - The pager buttons have a large transparent hit area and the shortcuts ← / →. A single click on the
   preview does nothing (double-click opens it), so near-misses don't open the image.
 - **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` in a normal window –
-  for menu bars where the icon is hidden behind the notch. The window is released when closed.
+  for menu bars where the icon is hidden behind the notch or by a menu bar manager. Like the popover it
+  closes when another window becomes key (not while its own save or open panel is in front) and is
+  released when closed.
+- **Keyboard:** ↩ sets the image, ⌘D toggles the favorite, ⌘R refreshes, ⌘S saves a copy, ← / → browse.
 - **Desktop state** (`shownWallpapers`, the "Current wallpaper" checkmark) is read when the menu opens
   and after changes – not on every redraw. A screen whose wallpaper can't be read counts as "not ours".
 - **Spotlight previews** need the 4K original (there is no small variant); they are loaded on
@@ -332,7 +396,8 @@ flowchart LR
     subgraph Local["scripts/build.sh"]
         B1["swift build -c release<br/>(host arch or UNIVERSAL=1)"] --> B2["bundle build/app.noindex/Wallglobe.app<br/>Info.plist version + build number"]
         B2 --> B3["actool: AppIcon.icon →<br/>Assets.car + AppIcon.icns,<br/>icon keys merged into Info.plist"]
-        B3 --> B4["codesign ad hoc<br/>hardened runtime · entitlements ·<br/>pinned designated requirement"]
+        B3 --> B3b["xcstringstool: String Catalog →<br/>de.lproj · appintentsmetadataprocessor →<br/>Metadata.appintents"]
+        B3b --> B4["codesign ad hoc<br/>hardened runtime · entitlements ·<br/>pinned designated requirement"]
         B4 --> B5{"install / dist"}
         B5 -->|install| I["swap into /Applications<br/>(rollback on failure) · open"]
         B5 -->|dist| Z["zip + sha256"]
@@ -362,10 +427,22 @@ market's calendar day, file names and their uniqueness, the host allowlist (port
 hosts) and link filter, JPEG validation (truncated files, other formats, oversized images), file
 ownership and identity (folders and symlinks are never "own files"), exclusive writes, the replace
 rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks and the market detection.
-`RobustnessTests` collects the hostile-input cases from an adversarial test run.
+`RobustnessTests` collects the hostile-input cases from an adversarial test run. `FeatureTests` covers
+favorites, the archive, cleanup with favorites, rotation and random picks, daily images per display and
+the light/dark HEIC; the store runs there against a stub `WallpaperService`, its own UserDefaults suite
+and temporary folders (`TestSandbox`), never the real desktop or `~/Pictures`.
 
-The UI is checked with `swift run Wallglobe --snapshot <dir>` (debug builds), which renders the menu
-and settings in light and dark mode without changing the wallpaper.
+The UI is checked with `swift run Wallglobe --snapshot <dir> [--source spotlight] [--market en-US]`
+(debug builds), which renders the menu and settings in light and dark mode on temporary settings and
+folders, without changing the wallpaper.
+
+## Localization
+
+Texts live in [`Resources/Localizable.xcstrings`](../Resources/Localizable.xcstrings) (English source,
+German translation); the app follows the system language. `scripts/strings.sh` adds new strings from
+the code (via the compiler's `.stringsdata`) and marks removed ones stale; `scripts/build.sh` compiles
+the catalog into `<lang>.lproj`. Strings outside SwiftUI views use `String(localized:)` or
+`LocalizedStringResource`.
 
 ## Extending
 

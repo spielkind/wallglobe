@@ -1,0 +1,137 @@
+import AppKit
+import SwiftUI
+
+/// The menu bar item. AppKit's own status item rather than SwiftUI's MenuBarExtra: it draws like every
+/// other item (also in the full-screen menu bar and in menu bar managers such as Bartender), and it
+/// can show a tooltip and a menu on right-click. Click: the popover; right-click or ⌃-click: the menu.
+final class StatusItemController: NSObject, NSPopoverDelegate {
+    private let store: WallpaperStore
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let popover = NSPopover()
+
+    init(store: WallpaperStore) {
+        self.store = store
+        super.init()
+        item.autosaveName = "Wallglobe"
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(clicked)
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            button.setAccessibilityTitle("Wallglobe")
+        }
+        popover.behavior = .transient
+        popover.delegate = self
+        // A save or open panel or the Dock icon switch takes the focus; the popover waits instead of closing
+        store.onHoldChange = { [weak self] hold in self?.popover.behavior = hold ? .applicationDefined : .transient }
+        update()
+    }
+
+    /// Icon and tooltip follow the settings and the image on the desktop.
+    private func update() {
+        withObservationTracking {
+            item.button?.image = Self.image(store.menuBarSymbol)
+            item.button?.toolTip = store.applied.map { "Wallglobe – \($0.title)" } ?? "Wallglobe"
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.update() }
+        }
+    }
+
+    /// A template image with its own description: VoiceOver and menu bar managers know the item as
+    /// "Wallglobe", not by the symbol's name.
+    static func image(_ symbol: String) -> NSImage {
+        let image =
+            NSImage(systemSymbolName: symbol, accessibilityDescription: "Wallglobe")
+            ?? NSImage(systemSymbolName: "photo", accessibilityDescription: "Wallglobe")!
+        image.isTemplate = true
+        return image
+    }
+
+    @objc private func clicked() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseDown || event?.modifierFlags.contains(.control) == true {
+            showMenu()
+        } else if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            showPopover()
+        }
+    }
+
+    func showPopover(settings: Bool = false) {
+        guard let button = item.button else { return }
+        if popover.isShown { popover.close() }
+        // Created for each opening and released on closing: nothing of the UI stays in memory
+        let controller = NSHostingController(rootView: MenuView(showSettings: settings).environment(store))
+        controller.sizingOptions = .preferredContentSize
+        popover.contentViewController = controller
+        NSApp.activate()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        controller.view.window?.makeKey()
+        button.highlight(true)
+    }
+
+    var isPopoverShown: Bool { popover.isShown }
+
+    /// Again once shown: the button un-highlights itself when the click (or menu) that opened it ends.
+    func popoverDidShow(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.popover.isShown else { return }
+            self.item.button?.highlight(true)
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        // A click right after closing may have shown it again already
+        guard !popover.isShown else { return }
+        item.button?.highlight(false)
+        popover.contentViewController = nil
+    }
+
+    private func showMenu() {
+        if popover.isShown { popover.close() }
+        store.updateShownWallpapers()
+        let menu = NSMenu()
+        menu.autoenablesItems = false  // the items' enabled state is set here, not by AppKit
+        if let applied = store.applied {
+            let title = NSMenuItem(title: applied.title, action: nil, keyEquivalent: "")
+            title.isEnabled = false
+            menu.addItem(title)
+            let favorite = store.isFavorite(applied)
+            menu.addItem(
+                action(
+                    favorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites"),
+                    symbol: favorite ? "star.slash" : "star"
+                ) { [store] in store.toggleFavorite(applied) })
+            menu.addItem(.separator())
+        }
+        menu.addItem(action(String(localized: "Image of the Day"), symbol: "sun.max") { [store] in Task { await store.applyNewest() } })
+        menu.addItem(action(String(localized: "Random Wallpaper"), symbol: "shuffle") { [store] in Task { await store.applyRandom() } })
+        let refresh = action(String(localized: "Refresh Now"), symbol: "arrow.clockwise") { [store] in store.refresh(force: true) }
+        refresh.isEnabled = !store.refreshing
+        menu.addItem(refresh)
+        menu.addItem(.separator())
+        menu.addItem(action(String(localized: "Settings…"), symbol: "gearshape") { [weak self] in self?.showPopover(settings: true) })
+        menu.addItem(action(String(localized: "Quit Wallglobe"), symbol: "power", key: "q") { NSApp.terminate(nil) })
+        // Shown like the menu of any other status item, then detached again so a click opens the popover
+        item.menu = menu
+        item.button?.performClick(nil)
+        item.menu = nil
+    }
+
+    private func action(_ title: String, symbol: String, key: String = "", _ handler: @escaping @MainActor () -> Void) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(runMenuItem), keyEquivalent: key)
+        item.target = self
+        item.representedObject = MenuHandler(run: handler)
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        return item
+    }
+
+    @objc private func runMenuItem(_ sender: NSMenuItem) {
+        (sender.representedObject as? MenuHandler)?.run()
+    }
+}
+
+private final class MenuHandler {
+    let run: @MainActor () -> Void
+    init(run: @escaping @MainActor () -> Void) { self.run = run }
+}
