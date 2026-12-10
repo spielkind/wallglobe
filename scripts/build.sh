@@ -24,8 +24,8 @@ if [[ "${UNIVERSAL:-0}" == 1 ]]; then archs=(--arch arm64 --arch x86_64); else a
 
 echo "→ Building Wallglobe $VERSION ($BUILD_NUMBER)"
 # Swift Build (the default since Swift 6.2) also writes the constant values App Intents need
-swift build -c release --build-system swiftbuild "${archs[@]}" --product Wallglobe
-BIN=$(swift build -c release --build-system swiftbuild "${archs[@]}" --show-bin-path)/Wallglobe
+swift build -c release --build-system swiftbuild --scratch-path .build "${archs[@]}" --product Wallglobe
+BIN=$(swift build -c release --build-system swiftbuild --scratch-path .build "${archs[@]}" --show-bin-path)/Wallglobe
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

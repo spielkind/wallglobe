@@ -23,8 +23,16 @@ enum Desktop {
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
-    /// A stable key per display (its UUID survives reconnecting and rearranging).
+    /// A stable key per display (its UUID survives reconnecting and rearranging). Identical monitors
+    /// without serial numbers can share a UUID; those get their position appended.
     static func key(of screen: NSScreen) -> String {
+        let screens = NSScreen.screens
+        let base = uuid(of: screen)
+        let before = screens.prefix { $0 !== screen }.filter { uuid(of: $0) == base }.count
+        return before == 0 ? base : "\(base)#\(before + 1)"
+    }
+
+    private static func uuid(of screen: NSScreen) -> String {
         guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
             let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue()
         else { return screen.localizedName }
@@ -71,11 +79,9 @@ enum Desktop {
         return (succeeded, firstError)
     }
 
-    /// What each screen shows right now (display key → picture; `nil` if it can't be read).
-    static var shownWallpapers: [String: URL?] {
-        Dictionary(
-            NSScreen.screens.map { (key(of: $0), NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL) },
-            uniquingKeysWith: { a, _ in a })
+    /// What the screens show right now (`nil` where it can't be read).
+    static var shownWallpapers: [URL?] {
+        NSScreen.screens.map { NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL }
     }
 
     /// What macOS shows on a new Space or display that nobody has configured: the default desktop
@@ -178,7 +184,7 @@ enum Desktop {
         guard let source,
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
-            width > 0, height > 0, width * height <= 60_000_000
+            width > 0, height > 0, width * height <= WallpaperClient.maxImageArea
         else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(
             source, 0,

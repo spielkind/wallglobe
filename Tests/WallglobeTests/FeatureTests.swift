@@ -24,6 +24,7 @@ nonisolated struct StubService: WallpaperService {
     let directory = FileManager.default.temporaryDirectory.appending(path: "wallglobe-tests-\(UUID().uuidString)")
 
     init(defaults values: [String: Any] = [:]) {
+        Self.removeStalePreferenceFiles()
         defaults = UserDefaults(suiteName: suite)!
         // Set in the suite, not registered: registered defaults are shared by the whole test process.
         // Never touch the real desktop: no automatic changes unless a test asks for them.
@@ -36,6 +37,17 @@ nonisolated struct StubService: WallpaperService {
     func store(feed: [Wallpaper] = [], image: Data = Data("image".utf8)) -> WallpaperStore {
         WallpaperStore(
             preferences: Preferences(defaults), library: library, client: StubService(feed: feed, image: image), folder: folder)
+    }
+
+    /// macOS sometimes writes an empty plist for a suite after it was removed; earlier runs' are deleted here.
+    private static func removeStalePreferenceFiles() {
+        let folder = URL.libraryDirectory.appending(path: "Preferences")
+        let files =
+            (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files where file.lastPathComponent.hasPrefix("wallglobe-tests-") {
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if modified < Date.now.addingTimeInterval(-60) { try? FileManager.default.removeItem(at: file) }
+        }
     }
 
     func remove() {
@@ -213,5 +225,90 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         let identity = Desktop.fileIdentity(heic)
         #expect(try await !Dimming.makeAppearanceImage(from: jpeg, to: heic))
         #expect(Desktop.fileIdentity(heic) == identity)
+    }
+}
+
+// Cases from an adversarial review: edited files in the container, hostile feed text, odd images.
+@Suite struct HostileInputTests {
+    @Test @MainActor func oneBrokenFavoriteDoesNotHideTheOthers() throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let library = sandbox.library
+        library.favorites = [sample("a"), sample("b")]
+        let file = library.directory.appending(path: "favorites.json")
+        var items = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]])
+        items[0]["id"] = 42
+        try JSONSerialization.data(withJSONObject: items).write(to: file)
+        #expect(sandbox.library.favorites.map(\.name) == ["b"])
+    }
+
+    @Test @MainActor func unreadableListsAreSetAsideNotOverwritten() throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let library = sandbox.library
+        try FileManager.default.createDirectory(at: library.directory, withIntermediateDirectories: true)
+        try Data("{not json".utf8).write(to: library.directory.appending(path: "favorites.json"))
+        #expect(library.favorites.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: library.directory.appending(path: "favorites.json.broken").path))
+    }
+
+    @Test @MainActor func archiveIsLimitedWhenRead() throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let many = (0..<(Library.archiveLimit + 50)).map { sample("i\($0)") }
+        let file = sandbox.library.directory.appending(path: "archive.json")
+        try FileManager.default.createDirectory(at: sandbox.library.directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(many).write(to: file)
+        #expect(sandbox.library.archive.count == Library.archiveLimit)
+    }
+
+    @Test func feedTextLosesControlAndBidiCharactersAndLength() {
+        let text = Wallpaper.cleanText("  Evil\u{202E}gpj.exe\u{0007}\n" + String(repeating: "x", count: 2000))
+        #expect(!text.unicodeScalars.contains { $0 == "\u{202E}" || $0 == "\u{0007}" || $0 == "\n" })
+        #expect(text.hasPrefix("Evilgpj.exe") && text.count == Wallpaper.maxTextLength)
+    }
+
+    @Test(arguments: [
+        ("2024-02-29", true), ("2023-02-29", false), ("2100-02-29", false), ("2000-02-29", true), ("2026-12-31", true),
+        ("2026-13-01", false), ("2026-04-31", false), ("1999-12-31", false), ("2026-1-01", false), ("２０２６-12-09", false),
+    ])
+    func calendarDays(day: String, valid: Bool) {
+        #expect(Wallpaper.isValidDay(day) == valid)
+    }
+
+    @Test func distinctImagesPerDisplayWhileThereAreEnough() {
+        var generator = SystemRandomNumberGenerator()
+        for _ in 0..<20 {
+            let picks = Plan.randomPick(from: [sample("a"), sample("b")], count: 2, avoiding: ["bing-OHR.a"], using: &generator)
+            #expect(picks.map(\.name) == ["b", "a"], "the shown one goes to another display before anything repeats")
+        }
+    }
+
+    @Test func shortcutFileNamesAreSafe() {
+        var wallpaper = sample("x")
+        wallpaper = Wallpaper(
+            source: .bing, id: wallpaper.id, name: "x", title: "A/B: " + String(repeating: "é", count: 300), caption: "", credit: nil,
+            infoURL: nil, day: "2026-12-10", uhdURL: wallpaper.uhdURL, hdURL: wallpaper.hdURL, thumbnailURL: nil)
+        let name = GetCurrentWallpaperIntent.fileName(wallpaper, extension: "jpg")
+        #expect(!name.contains("/") && !name.contains(":") && name.hasSuffix(".jpg") && name.utf8.count <= 204)
+    }
+
+    @Test func dimmingKeepsTheOrientation() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // 40 × 20 pixels, tagged "rotate 90°": shown as 20 × 40
+        let ctx = try #require(
+            CGContext(
+                data: nil, width: 40, height: 20, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let jpeg = dir.appending(path: "r.jpg"), heic = dir.appending(path: "r_dim.heic")
+        let dest = try #require(CGImageDestinationCreateWithURL(jpeg as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, try #require(ctx.makeImage()), [kCGImagePropertyOrientation: 6] as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+        try await Dimming.makeAppearanceImage(from: jpeg, to: heic)
+        let source = try #require(CGImageSourceCreateWithURL(heic as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 1, nil))
+        #expect(image.width == 20 && image.height == 40)
     }
 }

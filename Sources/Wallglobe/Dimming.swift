@@ -15,7 +15,16 @@ nonisolated enum Dimming {
     static func makeAppearanceImage(from source: URL, to target: URL) async throws -> Bool {
         if !Desktop.isMissing(target) { return false }
         guard let input = CGImageSourceCreateWithURL(source as CFURL, nil),
-            let light = CGImageSourceCreateImageAtIndex(input, 0, nil),
+            let properties = CGImageSourceCopyPropertiesAtIndex(input, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+            width > 0, height > 0, width * height <= WallpaperClient.maxImageArea,
+            // Decoded with its orientation applied and no larger than an 8K screen needs
+            let light = CGImageSourceCreateThumbnailAtIndex(
+                input, 0,
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 7680,
+                    kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
+                ] as CFDictionary),
             let dark = darkened(light)
         else { throw CocoaError(.fileReadCorruptFile) }
 
@@ -49,7 +58,8 @@ nonisolated enum Dimming {
         guard
             let context = CGContext(
                 data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
-                space: image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                // RGB even for CMYK or grayscale sources, which can't be drawn into a context of their own space
+                space: image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { return nil }
         let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)

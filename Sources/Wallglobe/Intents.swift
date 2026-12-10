@@ -65,8 +65,16 @@ struct GetCurrentWallpaperIntent: AppIntent {
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> & ProvidesDialog {
         store.updateShownWallpapers()
         guard let applied = store.applied, let url = await store.appliedFile() else { throw WallglobeError.noWallpaper }
-        let file = IntentFile(fileURL: url, filename: "\(applied.day) \(applied.title).\(url.pathExtension)", type: nil)
+        let file = IntentFile(fileURL: url, filename: Self.fileName(applied, extension: url.pathExtension), type: nil)
         return .result(value: file, dialog: "\(applied.title)")
+    }
+
+    /// "2026-12-10 Breath of the wild.jpg" – without path separators, at most ~200 bytes.
+    static func fileName(_ wallpaper: Wallpaper, extension ext: String) -> String {
+        let title = String(wallpaper.title.map { "/:\\".contains($0) ? "-" : $0 })
+        var name = "\(wallpaper.day) \(title)"
+        while name.utf8.count > 200 { name.removeLast() }
+        return "\(name).\(ext)"
     }
 }
 

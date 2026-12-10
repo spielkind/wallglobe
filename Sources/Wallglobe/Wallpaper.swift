@@ -50,15 +50,45 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
     /// Everything a feed or a stored history file provides is checked before use: the day and name end
     /// up in file names, the URLs are fetched or opened.
     var isValid: Bool {
-        Self.isValidDay(day) && !name.isEmpty && name == Self.slug(name) && !id.isEmpty
+        Self.isValidDay(day) && !name.isEmpty && name == Self.slug(name) && !id.isEmpty && id.utf8.count <= Self.maxIDBytes
+            && [title, caption, credit ?? ""].allSatisfy { $0.count <= Self.maxTextLength }
             && WallpaperClient.isAllowed(uhdURL) && WallpaperClient.isAllowed(hdURL)
             && (thumbnailURL.map(WallpaperClient.isAllowed) ?? true)
             && (infoURL.map { WallpaperClient.webLink($0.absoluteString) != nil } ?? true)
     }
 
+    static let maxIDBytes = 300
+    static let maxTextLength = 500
+
+    /// `yyyy-MM-dd`, a real calendar day between 2000 and 2199. Plain byte checks: this runs for every
+    /// entry of the archive (thousands) when it is read.
     static func isValidDay(_ day: String) -> Bool {
-        guard day.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}/) != nil, let year = Int(day.prefix(4)) else { return false }
-        return (2000...2199).contains(year) && dayFormat.date(from: day) != nil
+        let b = Array(day.utf8)
+        guard b.count == 10, b[4] == UInt8(ascii: "-"), b[7] == UInt8(ascii: "-") else { return false }
+        func number(_ range: Range<Int>) -> Int? {
+            var value = 0
+            for i in range {
+                guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(b[i]) else { return nil }
+                value = value * 10 + Int(b[i] - UInt8(ascii: "0"))
+            }
+            return value
+        }
+        guard let year = number(0..<4), let month = number(5..<7), let dayOfMonth = number(8..<10),
+            (2000...2199).contains(year), (1...12).contains(month)
+        else { return false }
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+        return (1...days).contains(dayOfMonth)
+    }
+
+    /// Feed text for display: without control and bidirectional formatting characters (which could
+    /// disguise text or a file extension), single-line where it matters, and of sane length.
+    static func cleanText(_ text: String) -> String {
+        let cleaned = text.unicodeScalars.filter { scalar in
+            !(scalar.properties.generalCategory == .control || scalar.properties.generalCategory == .format)
+        }
+        return String(String.UnicodeScalarView(cleaned)).trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(maxTextLength).description
     }
 
     static let dayFormat: DateFormatter = {

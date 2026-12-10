@@ -25,7 +25,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Settings show the version, with a link to the source code
 
 ### Changed
-- The menu bar item is a native status item with a popover instead of SwiftUI's `MenuBarExtra`
+- The menu bar item is a native status item with a popover instead of SwiftUI's `MenuBarExtra` – a custom position of the icon (⌘-drag) or its place in a menu bar manager has to be set once
+  again
 - "Change wallpaper automatically" is now called "New image of the day"
 - The window shown when the app is opened again closes when you click elsewhere or press Esc, and
   opens on the current Space (also next to a full-screen app)

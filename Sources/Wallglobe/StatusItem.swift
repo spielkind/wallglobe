@@ -21,6 +21,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         }
         popover.behavior = .transient
         popover.delegate = self
+        // A save or open panel or the Dock icon switch takes the focus; the popover waits instead of closing
+        store.onHoldChange = { [weak self] hold in self?.popover.behavior = hold ? .applicationDefined : .transient }
         update()
     }
 
@@ -29,8 +31,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         withObservationTracking {
             item.button?.image = Self.image(store.menuBarSymbol)
             item.button?.toolTip = store.applied.map { "Wallglobe – \($0.title)" } ?? "Wallglobe"
-            // A save or open panel takes the focus; the popover waits for it instead of closing
-            popover.behavior = store.holdingUI > 0 ? .applicationDefined : .transient
         } onChange: { [weak self] in
             Task { @MainActor in self?.update() }
         }
@@ -67,11 +67,17 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         controller.view.window?.makeKey()
+        button.highlight(true)
     }
 
-    /// Highlighted only now: the button un-highlights itself when the click (or menu) that opened it ends.
+    var isPopoverShown: Bool { popover.isShown }
+
+    /// Again once shown: the button un-highlights itself when the click (or menu) that opened it ends.
     func popoverDidShow(_ notification: Notification) {
-        item.button?.highlight(true)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.popover.isShown else { return }
+            self.item.button?.highlight(true)
+        }
     }
 
     func popoverDidClose(_ notification: Notification) {

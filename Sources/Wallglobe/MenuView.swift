@@ -312,7 +312,7 @@ private struct SettingsView: View {
                         .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .help(store.folder.path(percentEncoded: false))
-                    Button("Change…") { store.chooseFolder() }.fixedSize()
+                    Button("Change…") { Task { await store.chooseFolder() } }.fixedSize()
                     if store.hasCustomFolder {
                         Button("Reset", systemImage: "arrow.uturn.backward") { store.resetFolder() }
                             .labelStyle(.iconOnly)

@@ -3,7 +3,7 @@ import Foundation
 /// What Wallglobe remembers about images, as JSON files in the app's container:
 /// one history per source and region (the feed as last fetched), the favorites, and the archive –
 /// every image seen, so downloaded images keep their title after they've left the feed.
-struct Library {
+final class Library {
     let directory: URL
 
     static var defaultDirectory: URL {
@@ -11,6 +11,11 @@ struct Library {
     }
 
     nonisolated static let archiveLimit = 2000
+    /// Larger files are not read at all (a full archive is about 1.5 MB).
+    nonisolated static let maxFileBytes = 8_000_000
+
+    /// The archive is read once and then kept in memory (it is consulted on every random pick and lookup).
+    private var archiveCache: [Wallpaper]?
 
     init(directory: URL = Library.defaultDirectory) { self.directory = directory }
 
@@ -23,17 +28,25 @@ struct Library {
     /// Every stored history (all sources and regions) – their images are kept when cleaning up.
     func allHistories() -> [Wallpaper] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { Self.isHistoryFile($0.lastPathComponent) }.flatMap(read)
+        return files.filter { Self.isHistoryFile($0.lastPathComponent) }.flatMap { read($0) }
     }
 
     var favorites: [Wallpaper] {
         get { read(directory.appending(path: "favorites.json")) }
-        nonmutating set { write(newValue, to: directory.appending(path: "favorites.json")) }
+        set { write(newValue, to: directory.appending(path: "favorites.json")) }
     }
 
     var archive: [Wallpaper] {
-        get { read(directory.appending(path: "archive.json")) }
-        nonmutating set { write(newValue, to: directory.appending(path: "archive.json")) }
+        get {
+            if let archiveCache { return archiveCache }
+            let archive = Array(read(directory.appending(path: "archive.json")).prefix(Self.archiveLimit))
+            archiveCache = archive
+            return archive
+        }
+        set {
+            archiveCache = newValue
+            write(newValue, to: directory.appending(path: "archive.json"))
+        }
     }
 
     /// Adds images to the archive (newest day first, one entry per image, limited in size). An image
@@ -60,12 +73,21 @@ struct Library {
         directory.appending(path: "\(source.rawValue)-\(market).json")
     }
 
-    /// Stored lists are validated like feed data – the files could have been edited.
+    /// Stored lists are validated like feed data – the files could have been edited. A broken entry is
+    /// skipped, not the whole list; a file that can't be read at all is set aside (`.broken`) instead
+    /// of being overwritten by the next save.
     private func read(_ url: URL) -> [Wallpaper] {
-        guard let data = try? Data(contentsOf: url), let items = try? JSONDecoder().decode([Wallpaper].self, from: data) else {
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return [] }
+        guard size <= Self.maxFileBytes, let data = try? Data(contentsOf: url),
+            let items = try? JSONDecoder().decode([Lossy<Wallpaper>].self, from: data)
+        else {
+            log.error("Unreadable \(url.lastPathComponent, privacy: .public), set aside")
+            let aside = url.appendingPathExtension("broken")
+            try? FileManager.default.removeItem(at: aside)
+            try? FileManager.default.moveItem(at: url, to: aside)
             return []
         }
-        return items.filter(\.isValid)
+        return items.compactMap(\.value).filter(\.isValid)
     }
 
     private func write(_ items: [Wallpaper], to url: URL) {
@@ -74,6 +96,12 @@ struct Library {
             try JSONEncoder().encode(items).write(to: url, options: .atomic)
         } catch { log.error("Saving \(url.lastPathComponent, privacy: .public) failed: \((error as NSError).code, privacy: .public)") }
     }
+}
+
+/// Decodes an element if it can, `nil` otherwise – one bad entry doesn't spoil a list.
+nonisolated private struct Lossy<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 
 /// Decisions without side effects – kept apart so they can be tested.
@@ -92,15 +120,18 @@ nonisolated enum Plan {
         .sorted()
     }
 
-    /// Images for the given number of displays, picked at random from the pool. Avoids the images on
-    /// screen right now and repeats only when the pool is too small.
+    /// Images for the given number of displays, picked at random from the pool: images not on screen
+    /// first, then the ones on screen (on another display), repeating only when the pool is too small.
     static func randomPick(
         from pool: [Wallpaper], count: Int, avoiding current: Set<String>, using generator: inout some RandomNumberGenerator
     ) -> [Wallpaper] {
         guard !pool.isEmpty, count > 0 else { return [] }
-        var fresh = pool.filter { !current.contains($0.id) }.shuffled(using: &generator)
-        if fresh.isEmpty { fresh = pool.shuffled(using: &generator) }
-        return (0..<count).map { fresh[$0 % fresh.count] }
+        var seen = Set<String>()
+        let distinct = pool.filter { seen.insert($0.id).inserted }
+        let order =
+            distinct.filter { !current.contains($0.id) }.shuffled(using: &generator)
+            + distinct.filter { current.contains($0.id) }.shuffled(using: &generator)
+        return (0..<count).map { order[$0 % order.count] }
     }
 
     /// The daily image on the main display, the days before on the others.

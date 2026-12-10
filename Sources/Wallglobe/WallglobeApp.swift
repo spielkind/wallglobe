@@ -12,7 +12,7 @@ struct WallglobeApp: App {
             .commands {
                 // ⌘, and "Settings…" in the app menu (visible with the Dock icon) open the real settings
                 CommandGroup(replacing: .appSettings) {
-                    Button("Settings…") { delegate.showWindow(settings: true) }
+                    Button("Settings…") { delegate.showSettings() }
                         .keyboardShortcut(",")
                 }
             }
@@ -52,6 +52,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var window: NSWindow?
+
+    /// In the popover when it is open, otherwise in the window.
+    func showSettings() {
+        if let statusItem, statusItem.isPopoverShown { statusItem.showPopover(settings: true) } else { showWindow(settings: true) }
+    }
 
     func showWindow(settings: Bool = false) {
         if let window, settings {
