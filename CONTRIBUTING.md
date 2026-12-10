@@ -16,7 +16,8 @@ Requires macOS 26 and Xcode 26. Open `Package.swift` in Xcode, or use the comman
 ```sh
 swift build && swift test                # Xcode 26+ required
 swift run Wallglobe                      # run without bundling (no sandbox)
-swift run Wallglobe --snapshot <dir>     # debug builds: render the menu to PNG files and quit
+swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu as PNG files and quit (shows a few
+                                         # windows briefly; the terminal needs Screen Recording permission)
   [--source spotlight] [--market en-US]  # (fetches the feed into temporary folders, never changes
                                          #  the wallpaper or the app's settings)
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings

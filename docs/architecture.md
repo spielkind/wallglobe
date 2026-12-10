@@ -48,7 +48,7 @@ flowchart LR
 | [`Desktop.swift`](../Sources/Wallglobe/Desktop.swift) | Talking to macOS: setting the wallpaper per screen, which wallpapers may be replaced, file ownership checks, thumbnail decoding |
 | [`Dimming.swift`](../Sources/Wallglobe/Dimming.swift) | Light/dark HEIC for *Dim in Dark Mode* |
 | [`Intents.swift`](../Sources/Wallglobe/Intents.swift) | Shortcuts actions and their suggested phrases |
-| [`Snapshot.swift`](../Sources/Wallglobe/Snapshot.swift) | Debug builds only: renders the UI to PNG files (`--snapshot <dir>`) for the README, on temporary settings and folders |
+| [`Snapshot.swift`](../Sources/Wallglobe/Snapshot.swift) | Debug builds only: captures the UI as PNG files (`--snapshot <dir>`) for the README, on temporary settings and folders |
 | [`Localizable.xcstrings`](../Resources/Localizable.xcstrings) | English and German texts (String Catalog) |
 
 ## Data model
@@ -386,8 +386,9 @@ flowchart LR
   *Show Preview*, not while browsing.
 - **Accessibility:** settings rows use `LabeledContent`, the pager buttons have labels and are hidden
   from VoiceOver when disabled, the preview offers an *Open full size* action.
-- `Snapshot` renders the views offscreen with `dryRun` (the wallpaper is never changed). Liquid Glass
-  effects aren't drawn there, so the README screenshots show the pager and badges without glass.
+- `Snapshot` shows the views in real windows and captures them with ScreenCaptureKit (offscreen rendering
+  leaves out Liquid Glass and accent colors); it runs with `dryRun` (the wallpaper is never changed) on
+  temporary settings and folders, and shows the default folder and the version from `Info.plist`.
 
 ## Build and release
 

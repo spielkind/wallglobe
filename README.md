@@ -18,8 +18,8 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.jpg">
-    <img src="docs/images/menu-light.jpg" width="420" alt="Wallglobe menu showing today's Bing image with title, description, credit and actions">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.png">
+    <img src="docs/images/menu-light.png" width="420" alt="Wallglobe menu showing today's Bing image with title, description, credit and actions">
   </picture>
 </p>
 
@@ -58,14 +58,14 @@ Requires macOS 26 (Tahoe) or later, Apple Silicon or Intel.
   <tr>
     <td>
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/spotlight-dark.jpg">
-        <img src="docs/images/spotlight-light.jpg" width="420" alt="Wallglobe showing a Windows Spotlight image of Budapest">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/spotlight-dark.png">
+        <img src="docs/images/spotlight-light.png" width="420" alt="Wallglobe showing a Windows Spotlight image of Budapest">
       </picture>
     </td>
     <td>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
-        <img src="docs/images/settings-light.png" width="420" alt="Settings: source, region, menu bar icon, 4K, automatic change, launch at login, Dock icon, keep images, folder">
+        <img src="docs/images/settings-light.png" width="420" alt="Settings: source, region, menu bar icon, new image of the day, rotation, an image per display, dim in Dark Mode, 4K, launch at login, Dock icon, keep images, folder">
       </picture>
     </td>
   </tr>
