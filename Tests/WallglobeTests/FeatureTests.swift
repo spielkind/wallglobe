@@ -249,7 +249,8 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         try FileManager.default.createDirectory(at: library.directory, withIntermediateDirectories: true)
         try Data("{not json".utf8).write(to: library.directory.appending(path: "favorites.json"))
         #expect(library.favorites.isEmpty)
-        #expect(FileManager.default.fileExists(atPath: library.directory.appending(path: "favorites.json.broken").path))
+        let names = try FileManager.default.contentsOfDirectory(atPath: library.directory.path)
+        #expect(names.contains { $0.hasPrefix("favorites.json.broken-") } && !names.contains("favorites.json"))
     }
 
     @Test @MainActor func archiveIsLimitedWhenRead() throws {
@@ -266,6 +267,11 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         let text = Wallpaper.cleanText("  Evil\u{202E}gpj.exe\u{0007}\n" + String(repeating: "x", count: 2000))
         #expect(!text.unicodeScalars.contains { $0 == "\u{202E}" || $0 == "\u{0007}" || $0 == "\n" })
         #expect(text.hasPrefix("Evilgpj.exe") && text.count == Wallpaper.maxTextLength)
+    }
+
+    @Test func feedTextKeepsJoinersAndBecomesOneLine() {
+        #expect(Wallpaper.cleanText("👩‍💻 Coder") == "👩‍💻 Coder", "emoji ZWJ sequences stay")
+        #expect(Wallpaper.cleanText("Line\u{2028}two\nthree") == "Line two three")
     }
 
     @Test(arguments: [
@@ -287,7 +293,8 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
     @Test func shortcutFileNamesAreSafe() {
         var wallpaper = sample("x")
         wallpaper = Wallpaper(
-            source: .bing, id: wallpaper.id, name: "x", title: "A/B: " + String(repeating: "é", count: 300), caption: "", credit: nil,
+            source: .bing, id: wallpaper.id, name: "x", title: "A/\u{301}B: " + String(repeating: "é", count: 300), caption: "",
+            credit: nil,
             infoURL: nil, day: "2026-12-10", uhdURL: wallpaper.uhdURL, hdURL: wallpaper.hdURL, thumbnailURL: nil)
         let name = GetCurrentWallpaperIntent.fileName(wallpaper, extension: "jpg")
         #expect(!name.contains("/") && !name.contains(":") && name.hasSuffix(".jpg") && name.utf8.count <= 204)

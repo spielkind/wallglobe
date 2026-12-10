@@ -71,7 +71,8 @@ struct GetCurrentWallpaperIntent: AppIntent {
 
     /// "2026-12-10 Breath of the wild.jpg" – without path separators, at most ~200 bytes.
     static func fileName(_ wallpaper: Wallpaper, extension ext: String) -> String {
-        let title = String(wallpaper.title.map { "/:\\".contains($0) ? "-" : $0 })
+        // By scalar: a slash followed by a combining accent is one Character, but still a path separator
+        let title = String(String.UnicodeScalarView(wallpaper.title.unicodeScalars.map { "/:\\".unicodeScalars.contains($0) ? "-" : $0 }))
         var name = "\(wallpaper.day) \(title)"
         while name.utf8.count > 200 { name.removeLast() }
         return "\(name).\(ext)"

@@ -343,7 +343,7 @@ final class WallpaperStore {
                 // Spotlight repeats images on later days; an image seen before keeps its first day, so its
                 // downloaded file (named after that day) is found again
                 let archived = Dictionary(library.archive.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                fetched = fetched.map { archived[$0.id] ?? $0 }
+                fetched = fetched.map { new in archived[new.id].map { new.withDay($0.day) } ?? new }
             }
             prefs.set(Date.now, .lastCheck)
             let selectedID = current?.id
@@ -462,9 +462,9 @@ final class WallpaperStore {
     /// Re-reads what the screens show (on opening the menu and after changes).
     func updateShownWallpapers() {
         let shown = NSScreen.screens.map { NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL }
-        guard shown != shownWallpapers else { return }  // no redraw when nothing changed
-        shownWallpapers = shown
-        // What the main display shows now – it may have been changed in System Settings or on another Space
+        if shown != shownWallpapers { shownWallpapers = shown }  // no redraw when nothing changed
+        // What the main display shows now – it may have been changed in System Settings or on another Space,
+        // or its metadata may only have arrived with the last refresh
         let main = wallpaper(showing: shown.first ?? nil)
         if main?.id != applied?.id { applied = main }
     }
@@ -472,6 +472,12 @@ final class WallpaperStore {
     /// The Wallglobe image a desktop picture belongs to (also its dimmed variant), if any.
     private func wallpaper(showing url: URL?) -> Wallpaper? {
         guard let url, Desktop.isOwnFileName(url.lastPathComponent, includingLegacy: true) else { return nil }
+        let parent = url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
+        guard
+            ownFolders.contains(where: {
+                $0.standardizedFileURL.path(percentEncoded: false).trimmingSuffix("/") == parent.trimmingSuffix("/")
+            })
+        else { return nil }
         let name = Desktop.undimmedName(url.lastPathComponent)
         let matches: (Wallpaper) -> Bool = { $0.fileNames.contains(name) }
         return history.first(where: matches) ?? favorites.first(where: matches) ?? library.archive.first(where: matches)
@@ -602,7 +608,8 @@ final class WallpaperStore {
         let downloaded = pool.filter { cachedFile(for: $0, uhd: false) != nil }
         // Enough downloaded images that aren't on screen: use those; otherwise the whole pool (downloads)
         let unseenDownloaded = downloaded.filter { !onScreen.contains($0.id) }
-        let picks = randomPicks(from: unseenDownloaded.count >= count ? downloaded : pool)
+        // Downloaded images not on screen first, then others not on screen (they may need a download)
+        let picks = randomPicks(from: unseenDownloaded.count >= count ? downloaded : pool, preferring: Set(downloaded.map(\.id)))
         // Nothing new to show (e.g. a pool of one): leave the wallpaper and the clock alone
         guard !picks.isEmpty, !picks.allSatisfy({ onScreen.contains($0.id) }) else { return }
         if await apply(picks, reason: .rotation, generation: generation, anySize: true) == .applied {
@@ -610,11 +617,12 @@ final class WallpaperStore {
         }
     }
 
-    private func randomPicks(from pool: [Wallpaper]) -> [Wallpaper] {
+    private func randomPicks(from pool: [Wallpaper], preferring preferred: Set<String> = []) -> [Wallpaper] {
         let onScreen = Set(pool.filter(isShown).map(\.id))
         var generator = SystemRandomNumberGenerator()
         return Plan.randomPick(
-            from: pool, count: perDisplay ? NSScreen.screens.count : 1, avoiding: onScreen, using: &generator)
+            from: pool, count: perDisplay ? NSScreen.screens.count : 1, avoiding: onScreen, preferring: preferred,
+            using: &generator)
     }
 
     /// Images to rotate through. "Downloaded" are those in the archive with a file in the folder.
@@ -808,7 +816,9 @@ final class WallpaperStore {
             // With an image per display, a display that is unplugged right now or failed keeps its own
             let kept = perDisplay ? prefs.screenFiles.filter { paths[$0.key] == nil } : [:]
             let all = kept.merging(paths) { $1 }
-            prefs.screenFiles = Set(all.values).count > 1 || all.count < screens.count ? all : [:]
+            // One map entry less only after a complete apply of one image everywhere, with nothing kept for later
+            let uniform = kept.isEmpty && paths.count == screens.count && Set(paths.values).count <= 1
+            prefs.screenFiles = uniform ? [:] : all
         case .screen(let key):
             if prefs.string(.appliedPath) == nil { prefs.set(paths[key]!, .appliedPath) }
             prefs.screenFiles = prefs.screenFiles.merging(paths) { $1 }
@@ -878,6 +888,10 @@ final class WallpaperStore {
                 NSWorkspace.shared.desktopImageURL(for: screen).flatMap { replacements[$0.standardizedFileURL] }
             }
         } catch { report(error, String(localized: "Set wallpaper")) }
+        // Remembered like any other applied image (inactive Spaces may keep showing them)
+        let recent = replacements.values.map(\.path) + prefs.strings(.appliedFiles)
+        var seen = Set<String>()
+        prefs.set(Array(recent.filter { seen.insert($0).inserted }.prefix(16)), .appliedFiles)
         updateShownWallpapers()
         cleanUp()
     }
@@ -962,7 +976,8 @@ final class WallpaperStore {
                 let (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic)
                 // The folder may have changed while downloading; write to the current one
                 let file = folder.appending(path: wallpaper.fileName(uhd: gotUHD))
-                if FileManager.default.fileExists(atPath: file.path) { return file }
+                // Someone else's file, folder or link under that name is neither used nor overwritten
+                if !Desktop.isMissing(file) { return Desktop.isOwnFile(file) ? file : nil }
                 try await Desktop.write(data, to: file)
                 prefs.ownedFiles[file.standardizedFileURL.path(percentEncoded: false)] = Desktop.fileIdentity(file)
                 log.notice("Downloaded \(wallpaper.source.rawValue, privacy: .public) image (\(data.count) bytes)")
@@ -976,7 +991,9 @@ final class WallpaperStore {
             }
         }
         downloads[key] = task
-        return await task.value
+        // 4K wanted but not available (offline): an HD copy on disk is better than nothing
+        if let file = await task.value { return file }
+        return cachedFile(for: wallpaper, uhd: false)
     }
 
     /// Without archive mode, deletes images Wallglobe downloaded itself – recorded with their file identity
@@ -996,9 +1013,14 @@ final class WallpaperStore {
         let keepNames = Set((library.allHistories() + history + favorites).flatMap(\.allFileNames))
         let shown = Desktop.shownWallpapers.compactMap { $0?.path(percentEncoded: false) }
         let inUse = shown + prefs.strings(.appliedFiles) + prefs.screenFiles.values + [prefs.string(.appliedPath)].compactMap { $0 }
-        // A dimmed variant on screen needs its JPEG to switch dimming off again
+        // Both variants of an image in use: dimming may have been switched on another Space meanwhile, and
+        // the JPEG is needed to switch it off again
         let keepPaths = Set(
             inUse
+                + inUse.map {
+                    URL(filePath: $0).deletingLastPathComponent().appending(path: Desktop.dimmedName(URL(filePath: $0).lastPathComponent))
+                        .path(percentEncoded: false)
+                }
                 + inUse.map {
                     URL(filePath: $0).deletingLastPathComponent().appending(path: Desktop.undimmedName(URL(filePath: $0).lastPathComponent))
                         .path(percentEncoded: false)
@@ -1021,26 +1043,50 @@ final class WallpaperStore {
         // What each screen shows now, if it is a Wallglobe image (resolved while the old folder is still in use)
         let screens = NSScreen.screens
         let shown = screens.map { wallpaper(showing: NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL) }
-        resolveFolder()
-        // Move the wallpapers along into the new folder – each screen keeps its image
+        let oldFolder = folder
+        let oldScope = resolveFolder(keepingPrevious: true)
         Task {
+            // Images already downloaded move along without the network: the wallpapers on screen and the
+            // favorites are copied while the old folder is still accessible
+            await copyImages(of: shown.compactMap { $0 } + favorites, from: oldFolder)
+            oldScope?.stopAccessingSecurityScopedResource()
+            // Each screen keeps its image. One move at a time; a choice of the user in between ends it.
             if let first = shown.first ?? nil, shown.allSatisfy({ $0?.id == first.id }) {
-                await apply([first], reason: .user)
+                await apply([first], reason: .user, anySize: true)
                 return
             }
             for (screen, wallpaper) in zip(screens, shown) {
-                if let wallpaper { await apply([wallpaper], target: .screen(Desktop.key(of: screen)), reason: .user) }
+                guard let wallpaper else { continue }
+                let before = applySequence
+                await apply([wallpaper], target: .screen(Desktop.key(of: screen)), reason: .user, anySize: true)
+                guard applySequence == before + 1 else { return }
             }
         }
     }
 
-    private func resolveFolder() {
+    /// Copies Wallglobe's files of these images (both sizes) from a folder into the current one.
+    private func copyImages(of wallpapers: [Wallpaper], from oldFolder: URL) async {
+        guard oldFolder.standardizedFileURL != folder.standardizedFileURL else { return }
+        for name in Set(wallpapers.flatMap(\.fileNames)) {
+            let source = oldFolder.appending(path: name), target = folder.appending(path: name)
+            guard Desktop.isOwnFile(source), Desktop.isMissing(target), let data = try? Data(contentsOf: source) else { continue }
+            do {
+                try await Desktop.write(data, to: target)
+                prefs.ownedFiles[target.standardizedFileURL.path(percentEncoded: false)] = Desktop.fileIdentity(target)
+            } catch { log.error("Copying to the new folder failed: \((error as NSError).code, privacy: .public)") }
+        }
+    }
+
+    /// `keepingPrevious`: the previous folder stays accessible; the caller stops the returned scope.
+    @discardableResult
+    private func resolveFolder(keepingPrevious: Bool = false) -> URL? {
         let previous = scopedFolder
         scopedFolder = nil
         folder = defaultFolder
         folderWarning = nil
-        defer { if previous != scopedFolder { previous?.stopAccessingSecurityScopedResource() } }
-        guard let data = prefs.data(.folderBookmark) else { return }
+        defer { if !keepingPrevious, previous != scopedFolder { previous?.stopAccessingSecurityScopedResource() } }
+        let keptScope = keepingPrevious ? previous : nil
+        guard let data = prefs.data(.folderBookmark) else { return keptScope }
         var stale = false
         if let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, bookmarkDataIsStale: &stale),
             url == previous || url.startAccessingSecurityScopedResource()
@@ -1052,13 +1098,27 @@ final class WallpaperStore {
             folderWarning = String(
                 localized: "The chosen folder is not accessible – using ~/Pictures/Wallglobe. Choose it again or reset it.")
         }
+        return keptScope
     }
 
     /// Keeps the popover or window open while a panel is up (it takes the focus from them).
-    /// Not modal: the app keeps working (downloads, Shortcuts) while the panel is open.
+    /// The open or save panel that is up, if any – only one at a time.
+    @ObservationIgnored private var activePanel: NSSavePanel?
+
+    /// Not modal: the app keeps working (downloads, Shortcuts) while the panel is open. A second request
+    /// brings the open panel forward instead of stacking another one.
     private func present(_ panel: NSSavePanel) async -> NSApplication.ModalResponse {
+        if let activePanel {
+            NSApp.activate()
+            activePanel.makeKeyAndOrderFront(nil)
+            return .cancel
+        }
+        activePanel = panel
         holdingUI += 1
-        defer { holdingUI -= 1 }
+        defer {
+            holdingUI -= 1
+            activePanel = nil
+        }
         NSApp.activate()
         return await withCheckedContinuation { continuation in
             panel.begin { continuation.resume(returning: $0) }
@@ -1105,4 +1165,10 @@ struct MenuBarSymbol: Identifiable {
         MenuBarSymbol(name: "mountain.2", label: "Mountains"),
         MenuBarSymbol(name: "display", label: "Display"),
     ]
+}
+
+extension String {
+    fileprivate func trimmingSuffix(_ suffix: String) -> String {
+        count > 1 && hasSuffix(suffix) ? String(dropLast(suffix.count)) : self
+    }
 }

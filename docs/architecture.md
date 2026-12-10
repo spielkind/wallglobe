@@ -335,6 +335,8 @@ no history of any feed and not a favorite, isn't shown on a screen now and isn't
 applied images (inactive Spaces may still show them).
 Entries whose file is gone are forgotten – unless the folder itself is unavailable (unmounted volume).
 A *Save a copy* target is removed from `ownedFiles`, so a saved copy is never cleaned up.
+**Changing the folder** copies the images on screen and the favorites into the new folder while the old
+one is still accessible (no network needed), then moves each screen's wallpaper along.
 
 ## Security model
 

@@ -81,14 +81,32 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
         return (1...days).contains(dayOfMonth)
     }
 
-    /// Feed text for display: without control and bidirectional formatting characters (which could
-    /// disguise text or a file extension), single-line where it matters, and of sane length.
+    /// Feed text for display: one line, without control characters and bidirectional overrides (which
+    /// could disguise text or a file extension), of sane length. Joiners (emoji, Indic scripts) stay.
     static func cleanText(_ text: String) -> String {
-        let cleaned = text.unicodeScalars.filter { scalar in
-            !(scalar.properties.generalCategory == .control || scalar.properties.generalCategory == .format)
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if scalar.properties.isWhitespace
+                && (scalar.properties.generalCategory == .lineSeparator
+                    || scalar.properties.generalCategory == .paragraphSeparator || scalar == "\n" || scalar == "\r" || scalar == "\t")
+            {
+                scalars.append(" ")
+            } else if scalar.properties.generalCategory == .control || [0x200E, 0x200F, 0x061C].contains(scalar.value)
+                || [0x202A...0x202E, 0x2066...0x2069].contains(where: { $0.contains(scalar.value) })
+            {
+                continue
+            } else {
+                scalars.append(scalar)
+            }
         }
-        return String(String.UnicodeScalarView(cleaned)).trimmingCharacters(in: .whitespacesAndNewlines)
-            .prefix(maxTextLength).description
+        return String(String(scalars).trimmingCharacters(in: .whitespaces).prefix(maxTextLength))
+    }
+
+    /// The same image with another day (Spotlight repeats keep the day they were first seen).
+    func withDay(_ day: String) -> Wallpaper {
+        Wallpaper(
+            source: source, id: id, name: name, title: title, caption: caption, credit: credit, infoURL: infoURL, day: day,
+            published: published, uhdURL: uhdURL, hdURL: hdURL, thumbnailURL: thumbnailURL)
     }
 
     static let dayFormat: DateFormatter = {

@@ -39,9 +39,10 @@ final class Library {
     var archive: [Wallpaper] {
         get {
             if let archiveCache { return archiveCache }
-            let archive = Array(read(directory.appending(path: "archive.json")).prefix(Self.archiveLimit))
-            archiveCache = archive
-            return archive
+            guard let archive = readIfPossible(directory.appending(path: "archive.json")) else { return [] }  // try again later
+            let limited = Array(archive.prefix(Self.archiveLimit))
+            archiveCache = limited
+            return limited
         }
         set {
             archiveCache = newValue
@@ -76,15 +77,17 @@ final class Library {
     /// Stored lists are validated like feed data – the files could have been edited. A broken entry is
     /// skipped, not the whole list; a file that can't be read at all is set aside (`.broken`) instead
     /// of being overwritten by the next save.
-    private func read(_ url: URL) -> [Wallpaper] {
-        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return [] }
-        guard size <= Self.maxFileBytes, let data = try? Data(contentsOf: url),
-            let items = try? JSONDecoder().decode([Lossy<Wallpaper>].self, from: data)
-        else {
-            log.error("Unreadable \(url.lastPathComponent, privacy: .public), set aside")
-            let aside = url.appendingPathExtension("broken")
-            try? FileManager.default.removeItem(at: aside)
-            try? FileManager.default.moveItem(at: url, to: aside)
+    private func read(_ url: URL) -> [Wallpaper] { readIfPossible(url) ?? [] }
+
+    /// `nil` if the file couldn't be read right now (permissions, I/O) – nothing is moved then.
+    private func readIfPossible(_ url: URL) -> [Wallpaper]? {
+        guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return [] }  // no file
+        guard let data = size <= Self.maxFileBytes ? try? Data(contentsOf: url) : Data() else { return nil }
+        guard size <= Self.maxFileBytes, let items = try? JSONDecoder().decode([Lossy<Wallpaper>].self, from: data) else {
+            // Read, but not a list of images (or far too large): kept for inspection under a unique name
+            log.error("Unusable \(url.lastPathComponent, privacy: .public), set aside")
+            let stamp = Int(Date.now.timeIntervalSince1970)
+            try? FileManager.default.moveItem(at: url, to: url.appendingPathExtension("broken-\(stamp)"))
             return []
         }
         return items.compactMap(\.value).filter(\.isValid)
@@ -122,14 +125,18 @@ nonisolated enum Plan {
 
     /// Images for the given number of displays, picked at random from the pool: images not on screen
     /// first, then the ones on screen (on another display), repeating only when the pool is too small.
+    /// `preferring`: among the images not on screen, these come first (e.g. the ones already downloaded).
     static func randomPick(
-        from pool: [Wallpaper], count: Int, avoiding current: Set<String>, using generator: inout some RandomNumberGenerator
+        from pool: [Wallpaper], count: Int, avoiding current: Set<String>, preferring preferred: Set<String> = [],
+        using generator: inout some RandomNumberGenerator
     ) -> [Wallpaper] {
         guard !pool.isEmpty, count > 0 else { return [] }
         var seen = Set<String>()
         let distinct = pool.filter { seen.insert($0.id).inserted }
+        let fresh = distinct.filter { !current.contains($0.id) }
         let order =
-            distinct.filter { !current.contains($0.id) }.shuffled(using: &generator)
+            fresh.filter { preferred.contains($0.id) }.shuffled(using: &generator)
+            + fresh.filter { !preferred.contains($0.id) }.shuffled(using: &generator)
             + distinct.filter { current.contains($0.id) }.shuffled(using: &generator)
         return (0..<count).map { order[$0 % order.count] }
     }
