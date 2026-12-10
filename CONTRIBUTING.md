@@ -17,14 +17,21 @@ Requires macOS 26 and Xcode 26. Open `Package.swift` in Xcode, or use the comman
 swift build && swift test                # Xcode 26+ required
 swift run Wallglobe                      # run without bundling (no sandbox)
 swift run Wallglobe --snapshot <dir>     # debug builds: render the menu to PNG files and quit
-                                         # (fetches the feed, never changes the wallpaper)
+  [--source spotlight] [--market en-US]  # (fetches the feed into temporary folders, never changes
+                                         #  the wallpaper or the app's settings)
+scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
 scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
 uvx pre-commit@4.7.0 install             # gitleaks, typos, swift-format, actionlint, zizmor, shellcheck, …
 ```
 
 Code style is checked with `swift format lint --strict --recursive Sources Tests`
 (`swift format --in-place --recursive Sources Tests` fixes most issues). The tests cover feed
-parsing, hostile input, URL and file rules and the check schedule; they must not use the network.
+parsing, hostile input, URL and file rules, the check schedule, favorites, rotation and dimming; they
+must not use the network, the real desktop or `~/Pictures` (use `TestSandbox` and `StubService`).
+
+Texts are in English in the code and translated in `Resources/Localizable.xcstrings` (English,
+German). After adding or changing UI texts, run `scripts/strings.sh` and add the German translation
+(in Xcode's String Catalog editor or in the JSON). The app follows the system language.
 
 The app icon is an Icon Composer document (`Resources/AppIcon.icon`, editable in Xcode's Icon
 Composer); `scripts/build.sh` compiles it with `actool`, `scripts/make-icon.sh` renders

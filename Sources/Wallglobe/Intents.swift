@@ -1,0 +1,99 @@
+import AppIntents
+import Foundation
+
+// Actions for the Shortcuts app, Spotlight and Siri. They run inside the running app (launching it
+// in the background if needed) and use the same store as the menu.
+
+struct SetImageOfTheDayIntent: AppIntent {
+    static let title: LocalizedStringResource = "Set Image of the Day"
+    static let description = IntentDescription("Sets the newest image as wallpaper.")
+
+    @Dependency private var store: WallpaperStore
+
+    @MainActor func perform() async throws -> some IntentResult {
+        guard await store.applyNewest() else { throw WallglobeError.failed }
+        return .result()
+    }
+}
+
+struct SetRandomWallpaperIntent: AppIntent {
+    static let title: LocalizedStringResource = "Set Random Wallpaper"
+    static let description = IntentDescription("Sets a random downloaded image as wallpaper – works offline.")
+
+    @Dependency private var store: WallpaperStore
+
+    @MainActor func perform() async throws -> some IntentResult {
+        guard await store.applyRandom() else { throw WallglobeError.noImages }
+        return .result()
+    }
+}
+
+struct RefreshIntent: AppIntent {
+    static let title: LocalizedStringResource = "Check for New Images"
+    static let description = IntentDescription("Loads the newest images now.")
+
+    @Dependency private var store: WallpaperStore
+
+    @MainActor func perform() async throws -> some IntentResult {
+        await store.refreshAndWait(force: true)
+        if let error = store.errorMessage { throw WallglobeError.message(error) }
+        return .result()
+    }
+}
+
+struct FavoriteCurrentWallpaperIntent: AppIntent {
+    static let title: LocalizedStringResource = "Add Wallpaper to Favorites"
+    static let description = IntentDescription("Adds the image on the main display to the favorites.")
+
+    @Dependency private var store: WallpaperStore
+
+    @MainActor func perform() async throws -> some IntentResult {
+        guard let applied = store.applied else { throw WallglobeError.noWallpaper }
+        if !store.isFavorite(applied) { store.toggleFavorite(applied) }
+        return .result()
+    }
+}
+
+struct GetCurrentWallpaperIntent: AppIntent {
+    static let title: LocalizedStringResource = "Get Current Wallpaper"
+    static let description = IntentDescription("Returns the image on the main display, with its title as the file name.")
+
+    @Dependency private var store: WallpaperStore
+
+    @MainActor func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> & ProvidesDialog {
+        guard let applied = store.applied, let url = await store.appliedFile() else { throw WallglobeError.noWallpaper }
+        let file = IntentFile(fileURL: url, filename: "\(applied.day) \(applied.title).\(url.pathExtension)", type: nil)
+        return .result(value: file, dialog: "\(applied.title)")
+    }
+}
+
+enum WallglobeError: Error, CustomLocalizedStringResourceConvertible {
+    case failed, noImages, noWallpaper
+    case message(String)
+
+    var localizedStringResource: LocalizedStringResource {
+        switch self {
+        case .failed: "The wallpaper could not be set."
+        case .noImages: "There are no images yet."
+        case .noWallpaper: "Wallglobe hasn't set a wallpaper yet."
+        case .message(let text): "\(text)"
+        }
+    }
+}
+
+struct WallglobeShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: SetImageOfTheDayIntent(),
+            phrases: ["Set the image of the day with \(.applicationName)", "\(.applicationName) image of the day"],
+            shortTitle: "Image of the Day", systemImageName: "sun.max")
+        AppShortcut(
+            intent: SetRandomWallpaperIntent(),
+            phrases: ["Set a random wallpaper with \(.applicationName)", "\(.applicationName) random wallpaper"],
+            shortTitle: "Random Wallpaper", systemImageName: "shuffle")
+        AppShortcut(
+            intent: FavoriteCurrentWallpaperIntent(),
+            phrases: ["Add the wallpaper to favorites in \(.applicationName)"],
+            shortTitle: "Add to Favorites", systemImageName: "star")
+    }
+}

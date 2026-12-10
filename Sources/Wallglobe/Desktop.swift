@@ -23,14 +23,28 @@ enum Desktop {
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
+    /// A stable key per display (its UUID survives reconnecting and rearranging).
+    static func key(of screen: NSScreen) -> String {
+        guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+            let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue()
+        else { return screen.localizedName }
+        return CFUUIDCreateString(nil, uuid) as String
+    }
+
     /// Sets the image on every screen. Keeps going if one screen fails and reports the first error.
     static func apply(_ file: URL, onlyReplacing replaceable: ((URL?) -> Bool)? = nil) throws {
+        try apply({ _ in file }, onlyReplacing: replaceable)
+    }
+
+    /// Sets an image per screen (`nil`: leave the screen alone).
+    static func apply(_ files: (NSScreen) -> URL?, onlyReplacing replaceable: ((URL?) -> Bool)? = nil) throws {
         let options: [NSWorkspace.DesktopImageOptionKey: Any] = [
             .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
             .allowClipping: true,
         ]
         var firstError: Error?
         for screen in NSScreen.screens {
+            guard let file = files(screen) else { continue }
             let current = NSWorkspace.shared.desktopImageURL(for: screen)
             guard current != file, replaceable?(current) ?? true else { continue }
             do {
@@ -42,9 +56,11 @@ enum Desktop {
         if let firstError { throw firstError }
     }
 
-    /// The wallpapers currently shown (one per screen, for its active Space).
-    static var currentWallpapers: Set<URL> {
-        Set(NSScreen.screens.compactMap { NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL })
+    /// What each screen shows right now (display key → picture; `nil` if it can't be read).
+    static var shownWallpapers: [String: URL?] {
+        Dictionary(
+            NSScreen.screens.map { (key(of: $0), NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL) },
+            uniquingKeysWith: { a, _ in a })
     }
 
     /// What macOS shows on a new Space or display that nobody has configured: the default desktop
@@ -72,14 +88,26 @@ enum Desktop {
         return lstat(url.path(percentEncoded: false), &info) != 0 && errno == ENOENT
     }
 
-    /// Our files are named `yyyy-MM-dd_<source>_<name>-<hash>_<uhd|hd>.jpg` (ASCII only). Older versions
-    /// used names without hash or size; those are recognised for re-applying, never for deleting.
+    /// Our files are named `yyyy-MM-dd_<source>_<name>-<hash>_<uhd|hd>.jpg` (ASCII only), dimmed variants
+    /// `…_<uhd|hd>_dim.heic`. Older versions used names without hash or size; those are recognised for
+    /// re-applying, never for deleting.
     nonisolated static func isOwnFileName(_ name: String, includingLegacy: Bool = false) -> Bool {
-        if includingLegacy {
-            return name.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_(bing|spotlight)_[A-Za-z0-9]+(-[0-9a-f]{8})?(_(uhd|hd))?\.jpg/)
-                != nil
+        if includingLegacy,
+            name.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_(bing|spotlight)_[A-Za-z0-9]+(-[0-9a-f]{8})?(_(uhd|hd))?\.jpg/) != nil
+        {
+            return true
         }
-        return name.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_(bing|spotlight)_[A-Za-z0-9]+-[0-9a-f]{8}_(uhd|hd)\.jpg/) != nil
+        return name.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_(bing|spotlight)_[A-Za-z0-9]+-[0-9a-f]{8}_(uhd|hd)(\.jpg|_dim\.heic)/)
+            != nil
+    }
+
+    /// `…_uhd.jpg` ⇄ `…_uhd_dim.heic`
+    nonisolated static func dimmedName(_ name: String) -> String {
+        name.hasSuffix(".jpg") ? String(name.dropLast(4)) + "_dim.heic" : name
+    }
+
+    nonisolated static func undimmedName(_ name: String) -> String {
+        name.hasSuffix("_dim.heic") ? String(name.dropLast(9)) + ".jpg" : name
     }
 
     /// A regular file (not a folder or symlink) with our naming scheme.
@@ -108,6 +136,11 @@ enum Desktop {
         let partial = folder.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).partial")
         defer { try? FileManager.default.removeItem(at: partial) }
         try data.write(to: partial)
+        try moveIntoPlace(partial, url)
+    }
+
+    /// Moves a complete temporary file to its place – only if nothing is there yet.
+    nonisolated static func moveIntoPlace(_ partial: URL, _ url: URL) throws {
         guard renamex_np(partial.path(percentEncoded: false), url.path(percentEncoded: false), UInt32(RENAME_EXCL)) == 0 else {
             throw CocoaError(errno == EEXIST ? .fileWriteFileExists : .fileWriteUnknown)
         }

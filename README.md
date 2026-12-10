@@ -8,7 +8,7 @@
 A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 **Windows Spotlight** image on your desktop – every day, on every display.
 
-- **Small and frugal:** a 0.6 MB binary (2.2 MB with the icon), written in Swift/SwiftUI, no
+- **Small and frugal:** a 0.7 MB binary (2.5 MB with the icon), written in Swift/SwiftUI, no
   third-party code at all. One or two small requests a day, no timers, ~0 % CPU when idle, and it
   never keeps your Mac awake.
 - **Private:** talks only to Microsoft's image endpoints, sends no identifiers or cookies, no
@@ -28,14 +28,23 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 - Bing image of the day and the **last 8 days** to browse, or Windows Spotlight images (4K)
 - **Region** of the Bing images (de-DE, en-US, ja-JP, …), defaults to your Mac's region
 - **4K (UHD)** downloads with fallback to 1920×1080
-- Wallpaper on **all displays**; with automatic change also on other Spaces and newly connected
-  displays as soon as they are shown
+- Wallpaper on **all displays** – or a **different image on each display** – and on other Spaces
+  and newly connected displays as soon as they are shown
 - **Automatic updates** right after Bing publishes the next image (the time is in the feed), checked
   energy-efficiently when macOS schedules background work, on wake and on unlock
-- Title, description and credit of each image, **Learn more** link
+- **Favorites** (☆ or ⌘D): kept offline, never cleaned up, browsable on their own
+- **Rotation** every 1, 3, 6 or 12 hours through the recent images, the favorites or everything
+  downloaded, and a **random wallpaper** from what is downloaded – both work offline
+- **Dim in Dark Mode:** a darker variant that macOS itself switches to with the appearance, like its
+  own light/dark wallpapers (no work for Wallglobe at runtime)
+- **Shortcuts** actions: set the image of the day, set a random wallpaper, check for new images,
+  add the wallpaper to the favorites, get the current wallpaper
+- Title, description and credit of each image, **Learn more** link; the title also as tooltip of the
+  menu bar icon
 - **Save a copy**, **Show in Finder**, choose the **image folder** (default `~/Pictures/Wallglobe`),
   optionally delete old images
-- **Launch at login**, optional **Dock icon**, a choice of **menu bar symbols**, light and dark mode
+- **Launch at login**, optional **Dock icon**, a choice of **menu bar symbols**, light and dark mode,
+  English and German
 
 Requires macOS 26 (Tahoe) or later, Apple Silicon or Intel.
 
@@ -66,9 +75,10 @@ The app icon adapts to macOS 26's light, dark, tinted and clear styles:
 
 <p align="center"><img src="docs/images/icon-variants.png" width="560" alt="The Wallglobe icon in light, dark, tinted and clear style"></p>
 
-With *Change wallpaper automatically* on, each new image is set once when it is published; an
-older image you pick stays until the next one appears. Your own pictures and Apple pictures you
-choose in System Settings are never overwritten on other Spaces or displays.
+With *New image of the day* on, each new image is set once when it is published; an older image you
+pick stays until the next one appears (or the next rotation). Your own pictures and Apple pictures
+you choose in System Settings are never overwritten on other Spaces or displays. The lock screen
+shows the wallpaper of the main display, as macOS does for any wallpaper.
 
 ## Install
 
@@ -84,9 +94,9 @@ Get `Wallglobe-<version>.zip` from the [releases](https://github.com/spielkind/w
 Verify that it was built from this repository by GitHub Actions **before** unzipping it:
 
 ```sh
-gh attestation verify Wallglobe-0.1.0.zip --repo spielkind/wallglobe \
+gh attestation verify Wallglobe-0.2.0.zip --repo spielkind/wallglobe \
   --signer-workflow spielkind/wallglobe/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.0 --deny-self-hosted-runners
+  --source-ref refs/tags/v0.2.0 --deny-self-hosted-runners
 ```
 
 Then unzip it and move `Wallglobe.app` to `/Applications`.
@@ -112,12 +122,19 @@ scripts/build.sh install     # builds, signs ad hoc, moves it to /Applications a
 
 Click the Wallglobe icon in the menu bar (a picture; you can pick another symbol in Settings).
 Use ‹ › or the arrow keys to browse earlier images, double-click the preview (or use ⤢) to open it
-full size and **Set as Wallpaper** to use one. With *Change wallpaper automatically* on, each new
-image replaces the wallpaper as soon as it is published. Everything else is under **Settings…**.
+full size and **Set as Wallpaper** (↩) to use one – with several displays, the display button next
+to it sets it on just one. ☆ (⌘D) adds an image to the favorites, ⤨ sets a random one, ⌘R checks
+for new images and ⌘S saves a copy. Everything else is under **Settings…**.
+
+**Right-click** the icon for a short menu: add the current wallpaper to the favorites, the image of
+the day, a random wallpaper, refresh, settings and quit.
 
 Don't see the icon? On Macs with a notch, icons that don't fit are hidden behind it, and macOS 26
 can hide apps under *System Settings → Menu Bar*. Open Wallglobe again (Spotlight, Launchpad or
 Finder) to get the same menu in a window.
+
+The Shortcuts actions are in the Shortcuts app under *Apps → Wallglobe* and can run on a schedule
+with personal automations.
 
 Logs go to the unified log:
 

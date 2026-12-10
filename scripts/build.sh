@@ -23,8 +23,9 @@ BUILD_NUMBER=${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 if [[ "${UNIVERSAL:-0}" == 1 ]]; then archs=(--arch arm64 --arch x86_64); else archs=(--arch "$(uname -m)"); fi
 
 echo "→ Building Wallglobe $VERSION ($BUILD_NUMBER)"
-swift build -c release "${archs[@]}" --product Wallglobe
-BIN=$(swift build -c release "${archs[@]}" --show-bin-path)/Wallglobe
+# Swift Build (the default since Swift 6.2) also writes the constant values App Intents need
+swift build -c release --build-system swiftbuild "${archs[@]}" --product Wallglobe
+BIN=$(swift build -c release --build-system swiftbuild "${archs[@]}" --show-bin-path)/Wallglobe
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -40,6 +41,26 @@ xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" \
   --errors --warnings
 /usr/libexec/PlistBuddy -c "Merge build/icon-info.plist" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
+
+# Translations: the String Catalog becomes <lang>.lproj/Localizable.strings(dict)
+xcrun xcstringstool compile Resources/Localizable.xcstrings --output-directory "$APP/Contents/Resources"
+
+# Shortcuts actions: Xcode extracts their metadata from the compiler's constant values at build time;
+# without Metadata.appintents the system doesn't know the app has any
+ARCH=${archs[1]}
+OBJECTS=$(find .build/out/Intermediates.noindex/Wallglobe.build/Release -type d -path "*/Wallglobe-p.build/Objects-normal/$ARCH" | head -1)
+find "$OBJECTS" -name '*.swiftconstvalues' > build/constvalues.txt
+[[ -s build/constvalues.txt ]] || { echo "error: no .swiftconstvalues for App Intents in $OBJECTS" >&2; exit 1; }
+find "$PWD/Sources/Wallglobe" -name '*.swift' > build/sources.txt
+xcrun appintentsmetadataprocessor --force --quiet-warnings \
+  --output "$APP/Contents/Resources" --module-name Wallglobe \
+  --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun --find swiftc)")")")" \
+  --sdk-root "$(xcrun --show-sdk-path)" --xcode-version "$(xcodebuild -version | awk '/Build version/ {print $3}')" \
+  --platform-family macOS --deployment-target 26.0 --target-triple "$ARCH-apple-macos26.0" \
+  --binary-file "$APP/Contents/MacOS/Wallglobe" \
+  --source-file-list build/sources.txt --swift-const-vals-list build/constvalues.txt
+grep -q SetImageOfTheDayIntent "$APP/Contents/Resources/Metadata.appintents/extract.actionsdata" \
+  || { echo "error: App Intents metadata is missing the actions" >&2; exit 1; }
 
 # Local symbols aren't needed at runtime: about half the binary size
 strip -x "$APP/Contents/MacOS/Wallglobe"

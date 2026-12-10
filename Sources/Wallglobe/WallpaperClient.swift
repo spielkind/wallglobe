@@ -1,8 +1,15 @@
 import Foundation
 import ImageIO
 
+/// What the store needs from the network (a stub in tests).
+nonisolated protocol WallpaperService: Sendable {
+    func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper]
+    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool)
+    func getImage(_ url: URL, automatic: Bool) async throws -> Data
+}
+
 /// Talks only to official Microsoft endpoints over HTTPS. No cookies, no cache, no identifiers.
-nonisolated struct WallpaperClient: Sendable {
+nonisolated struct WallpaperClient: WallpaperService {
     /// The only hosts Wallglobe ever connects to – enforced for every request and redirect.
     static let allowedHosts: Set<String> = ["www.bing.com", "fd.api.iris.microsoft.com", "res.public.onecdn.static.microsoft"]
 

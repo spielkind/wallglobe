@@ -36,6 +36,9 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
 
     var fileNames: [String] { hasSizes ? [fileName(uhd: true), fileName(uhd: false)] : [fileName(uhd: true)] }
 
+    /// Including the dimmed light/dark variants.
+    var allFileNames: [String] { fileNames + fileNames.map(Desktop.dimmedName) }
+
     /// The day for display, e.g. "9 Dec" (a calendar day, so it is formatted in UTC).
     var displayDay: String {
         guard let date = Self.dayFormat.date(from: day) else { return day }
