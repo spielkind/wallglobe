@@ -6,6 +6,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-10
+
+### Fixed
+- The menu bar item is called "Wallglobe" for VoiceOver and menu bar managers like Bartender, whatever
+  symbol is chosen (SwiftUI named it after the symbol, e.g. "Photo", so Bartender treated each symbol
+  change as a new item and could show the app icon instead)
+
 ## [0.1.0] - 2026-12-10
 
 ### Added
@@ -28,5 +35,6 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/spielkind/wallglobe/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/spielkind/wallglobe/releases/tag/v0.1.0
