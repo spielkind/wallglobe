@@ -22,65 +22,107 @@ disclosed in a security advisory; reporters are credited unless they prefer othe
 | `res.public.onecdn.static.microsoft` | Windows Spotlight images |
 
 This list is enforced in code ([WallpaperClient.swift](Sources/Wallglobe/WallpaperClient.swift)):
-every request and every redirect to another host is checked against it, image URLs from the
-Spotlight feed included. Requests carry no cookies, no cache and no identifiers apart from the
-chosen region.
+every request and every redirect is checked against it (exact host, `https`, standard port, no user
+name or password in the URL), image URLs from the Spotlight feed included. Responses are limited in
+size while they are received (feeds 2 MB, images 30 MB), and images are only kept if they are
+complete JPEGs of at most 10,000 × 10,000 pixels. Requests carry no cookies and no cache; the only
+headers are a generic `User-Agent: Wallglobe` (no version, no OS) and `Accept-Language: en`, the
+only parameter is the chosen region.
 
-The feed is checked automatically at most hourly (Spotlight: once a day), on wake and on unlock
-– after a failed attempt not again for 10 minutes. *Refresh now* and changing source or region
-check right away. Images are only downloaded when they are new or you look at them.
+**When it connects.** Bing publishes one image a day, at midnight in the chosen region. Wallglobe
+reads that time from the feed and checks once shortly after it – and, if the image isn't there yet,
+every 30 minutes until it is. In practice that is one or two feed requests a day plus one image.
+Spotlight is checked once a day. The check runs when macOS schedules background work (about hourly,
+coalesced with other work), on wake and on unlock – but only uses the network when a check is due,
+and not again for 10 minutes after a failed attempt. Background checks give up after a minute
+without network and stay quiet; automatic image downloads wait for a network that is neither in
+Low Data Mode nor expensive (personal hotspot, cellular). *Refresh now*, changing source or region and browsing images that aren't cached
+yet connect right away. Spotlight has no small previews, so its 4K image is only loaded when you
+click *Show Preview* or use the image.
+
+**Sleep.** Wallglobe never keeps the Mac awake or wakes it: it takes no power assertion and uses no
+timers. Background checks are scheduled by macOS and deferred when macOS asks for it; when the Mac
+goes to sleep, the screens sleep or another user takes over, running background downloads are
+cancelled and nothing new starts until the user is back.
+
 "Learn more" only accepts `https` links and opens them in your browser – Wallglobe itself never
 loads web pages. There is no analytics, crash reporting, update check or account.
 
 **Your wallpaper.** Wallglobe only sets the wallpaper when you click *Set as Wallpaper*, or – with
-*Change wallpaper automatically* on – once when a new image is published. While that option is
-on it also puts the image on new Spaces and newly connected displays, but only where macOS's own
-default picture or an earlier Wallglobe image is shown; a picture you chose in System Settings is
+*Change wallpaper automatically* on – once when a new image is published. macOS lets apps change
+only the active Space of each display, so while that option is on Wallglobe also puts the image on
+other Spaces and newly connected displays when they become visible, but only where the macOS default
+desktop, an earlier Wallglobe image (in its folder) or a picture that no longer exists is shown.
+Anything else – your own pictures, pictures from other folders and Apple pictures you picked – is
 left alone.
 
 **Sandbox.** The app runs in the macOS App Sandbox with these entitlements only
 ([Wallglobe.entitlements](Resources/Wallglobe.entitlements)):
 
 - `network.client` – outgoing connections (no server)
-- `assets.pictures.read-write` – the default image folder `~/Pictures/Wallglobe`
+- `assets.pictures.read-write` – the Pictures folder, for the default image folder
+  `~/Pictures/Wallglobe` (the entitlement covers the whole Pictures folder; Wallglobe only reads and
+  writes its own subfolder)
 - `files.user-selected.read-write`, `files.bookmarks.app-scope` – *Save a copy* and a custom
   folder, only where you pick it in a dialog
 
-It only deletes files it downloaded itself – it records each one when saving it – and only when
-*Keep downloaded images* is off, the image is in no history any more and not on the desktop.
-Folders, links and files with other names are never deleted.
+Downloads are written to a temporary file and moved into place only if no file of that name exists
+– Wallglobe never overwrites a file. It only deletes files it downloaded itself: it records each one
+with its file identity when writing it, so a file you put at the same path later is never deleted.
+And only when *Keep downloaded images* is off, the image is in no history any more and is not – or
+recently was not – on the desktop. Folders, links, saved copies and files with other names are never
+deleted. Everything read from the feeds or from the stored history is validated before it is used
+in a file name or a URL.
 
-**Code.** No third-party code: only Apple frameworks. The whole app is a few hundred lines in
+**Code.** No third-party code: only Apple frameworks. The whole app is about 1,500 lines in
 [Sources/Wallglobe](Sources/Wallglobe) – easy to review.
 
 ## Verifying releases
 
-Releases are built by the [release workflow](.github/workflows/release.yml) on GitHub's macOS
-runners. It only runs for tags on `main` whose signature GitHub has verified. The zip has a signed
-build provenance attestation; check that it was built by this repository's release workflow:
+Releases are built by the [release workflow](.github/workflows/release.yml) on GitHub's runners.
+It only runs for a signed, annotated tag on `main` whose signature GitHub has verified, and only if
+CI passed for that commit. Tests and the build run in a job without any write permission. Releases
+are immutable once published.
+
+Verify a download **before** you unzip it – that it was built from this tag by this repository's
+release workflow, on GitHub's own runners:
 
 ```sh
 gh attestation verify Wallglobe-X.Y.Z.zip --repo spielkind/wallglobe \
-  --signer-workflow spielkind/wallglobe/.github/workflows/release.yml
-shasum -a 256 -c Wallglobe-X.Y.Z.zip.sha256
+  --signer-workflow spielkind/wallglobe/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z --deny-self-hosted-runners
 ```
 
-The Sigstore bundle (`Wallglobe-X.Y.Z.sigstore.json`) is attached for offline verification.
+The Sigstore bundle `Wallglobe-X.Y.Z.sigstore.json` is attached as well, so you can verify with
+`--bundle Wallglobe-X.Y.Z.sigstore.json` without fetching the attestation from GitHub (fully offline
+verification also needs Sigstore's trusted root, see `gh attestation trusted-root`). The
+`.sha256` file is only a checksum, not a proof of origin.
 
 The app is signed ad hoc with the hardened runtime, not with an Apple Developer ID, so it is
 not notarized. Its designated requirement is pinned to the bundle identifier, so macOS keeps
-treating updates as the same app (sandbox container, folder access, login item). The Homebrew
-cask removes the quarantine flag so that the app starts without a Gatekeeper prompt – it does not
-check the attestation; run the command above if you want to. Or build it yourself from source
-(see the README).
+treating updates as the same app (sandbox container, folder access, login item). The flip side:
+this is not a publisher signature – another ad-hoc-signed program with the same identifier would be
+treated as Wallglobe by macOS too (an attacker needs local access to install it).
+
+The Homebrew cask removes the quarantine flag so that the app starts without a Gatekeeper prompt.
+It checks the zip against the SHA-256 checksum in the cask, which the release workflow writes to
+[spielkind/homebrew-tap](https://github.com/spielkind/homebrew-tap) (protected against deletion and
+force pushes); it does not check the attestation – run the command above if you want to, or build
+Wallglobe yourself from source (see the README).
 
 ## Supply chain
 
-- All GitHub Actions are pinned to commit SHAs (enforced by the repository settings); updates come
-  from Dependabot after a 7-day cooldown.
-- Every push and pull request is scanned for secrets with [gitleaks](https://github.com/gitleaks/gitleaks);
-  workflows are checked with [zizmor](https://github.com/zizmorcore/zizmor) and actionlint.
+- All GitHub Actions are pinned to commit SHAs (enforced by the repository settings) and pre-commit
+  hooks to commit SHAs. Dependabot proposes updates after a 7-day cooldown; only patch and minor
+  updates of GitHub Actions are merged automatically after all checks passed, everything else is
+  reviewed by hand.
+- Every push and pull request is scanned for secrets with [gitleaks](https://github.com/gitleaks/gitleaks)
+  (a pinned, checksum-verified release, whole history); workflows are checked with
+  [zizmor](https://github.com/zizmorcore/zizmor) and actionlint.
 - GitHub secret scanning with push protection, Dependabot alerts and security updates and CodeQL
   code scanning (Swift and GitHub Actions) are enabled.
-- `main` only changes through pull requests with passing checks and signed commits; release tags
-  must be signed and can't be moved or deleted.
+- `main` changes through pull requests with passing checks and signed commits; release tags must be
+  signed, can only be created by the maintainer and can't be moved or deleted. As repository admin,
+  the maintainer can bypass these rules.
+- The Homebrew tap token is a fine-grained token for the tap only, stored in a deployment
+  environment that only release tags (`v*`) can use.

@@ -8,6 +8,7 @@
             guard let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) else { return false }
             let dir = URL(filePath: args[i + 1], directoryHint: .isDirectory)
             Task {
+                store.dryRun = true
                 await store.refreshAndWait(force: true)
                 if let current = store.current { await store.preview(for: current) }
                 for (name, settings) in [("menu", false), ("settings", true)] {

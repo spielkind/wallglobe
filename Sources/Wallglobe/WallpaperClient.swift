@@ -7,9 +7,16 @@ nonisolated struct WallpaperClient: Sendable {
     static let allowedHosts: Set<String> = ["www.bing.com", "fd.api.iris.microsoft.com", "res.public.onecdn.static.microsoft"]
 
     static func isAllowed(_ url: URL?) -> Bool {
-        guard let url, url.scheme == "https", let host = url.host() else { return false }
+        guard let url, url.scheme?.lowercased() == "https", let host = url.host(),
+            url.user() == nil, url.password() == nil, url.port == nil || url.port == 443
+        else { return false }
         return allowedHosts.contains(host.lowercased())
     }
+
+    /// Upper bounds for what is accepted from the network.
+    static let maxFeedBytes = 2_000_000
+    static let maxImageBytes = 30_000_000
+    static let maxImagePixels = 10_000
 
     /// Links handed to the browser ("Learn more") must be plain web links.
     static func webLink(_ string: String?) -> URL? {
@@ -34,50 +41,114 @@ nonisolated struct WallpaperClient: Sendable {
             ?? "en-US"
     }
 
-    let session: URLSession = {
+    /// User actions: wait for the network (e.g. right after wake) for up to 5 minutes.
+    let session = makeSession(waitForNetwork: true, timeout: 300)
+    /// Background checks: give up quickly and try again at the next due check.
+    let backgroundSession = makeSession(waitForNetwork: false, timeout: 60)
+
+    private static func makeSession(waitForNetwork: Bool, timeout: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieAcceptPolicy = .never
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 300
-        // After wake the network needs a moment; wait for it instead of failing right away
-        config.waitsForConnectivity = true
+        config.timeoutIntervalForResource = timeout
+        config.waitsForConnectivity = waitForNetwork
+        // Don't reveal app version or OS version; the feeds don't need either
+        config.httpAdditionalHeaders = ["User-Agent": "Wallglobe", "Accept-Language": "en"]
+        config.urlCredentialStorage = nil
         return URLSession(configuration: config, delegate: RedirectGuard(), delegateQueue: nil)
-    }()
+    }
 
-    func fetch(_ source: Source, market: String) async throws -> [Wallpaper] {
-        switch source {
-        case .bing: try Bing.parse(await get(Bing.feedURL(market: market)))
-        case .spotlight: try Spotlight.parse(await get(Spotlight.feedURL(market: market)), day: Self.today())
-        }
+    /// Network problems a background check just skips (it tries again later) – no error message.
+    static func isTransient(_ error: Error) -> Bool {
+        guard let error = error as? URLError else { return false }
+        let codes: Set<URLError.Code> = [
+            .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost,
+            .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed, .cancelled,
+        ]
+        return error.networkUnavailableReason != nil || codes.contains(error.code)
+    }
+
+    /// A feed without any usable image counts as a failure, so the stored history is kept.
+    /// `automatic`: a background check – it waits for the network and respects Low Data Mode.
+    @concurrent
+    func fetch(_ source: Source, market: String, automatic: Bool = false) async throws -> [Wallpaper] {
+        let images =
+            switch source {
+            case .bing: Bing.parse(try await get(Bing.feedURL(market: market), limit: Self.maxFeedBytes, automatic: automatic))
+            case .spotlight:
+                Spotlight.parse(
+                    try await get(Spotlight.feedURL(market: market), limit: Self.maxFeedBytes, automatic: automatic),
+                    day: Self.today())
+            }
+        guard !images.isEmpty else { throw URLError(.cannotParseResponse) }
+        return images
     }
 
     /// Downloads the image, falling back to HD when UHD is unavailable. Returns the size actually received.
-    func download(_ wallpaper: Wallpaper, uhd: Bool) async throws -> (data: Data, uhd: Bool) {
-        if uhd || !wallpaper.hasSizes, let data = try? await getImage(wallpaper.uhdURL) { return (data, true) }
-        guard wallpaper.hasSizes else { throw URLError(.cannotDecodeContentData) }
-        return (try await getImage(wallpaper.hdURL), false)
+    @concurrent
+    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool = false) async throws -> (data: Data, uhd: Bool) {
+        if uhd || !wallpaper.hasSizes {
+            do {
+                return (try await getImage(wallpaper.uhdURL, automatic: automatic), true)
+            } catch {
+                // Only a missing or unusable UHD version falls back to HD – not network problems
+                let fallback: Set<URLError.Code> = [.badServerResponse, .cannotDecodeContentData, .dataLengthExceedsMaximum]
+                guard wallpaper.hasSizes, !Task.isCancelled, let code = (error as? URLError)?.code, fallback.contains(code) else {
+                    throw error
+                }
+            }
+        }
+        return (try await getImage(wallpaper.hdURL, automatic: automatic), false)
     }
 
-    func getImage(_ url: URL) async throws -> Data {
-        let data = try await get(url)
+    @concurrent
+    func getImage(_ url: URL, automatic: Bool = false) async throws -> Data {
+        let data = try await get(url, limit: Self.maxImageBytes, automatic: automatic, image: true)
         guard Self.isImage(data) else { throw URLError(.cannotDecodeContentData) }
         return data
     }
 
-    func get(_ url: URL) async throws -> Data {
+    /// GET with the allowlist checked before the request and after redirects, and a size limit that is
+    /// enforced while receiving – an oversized response is cancelled, not buffered.
+    @concurrent
+    func get(_ url: URL, limit: Int, automatic: Bool = false, image: Bool = false) async throws -> Data {
         guard Self.isAllowed(url) else { throw URLError(.appTransportSecurityRequiresSecureConnection) }
-        let (data, response) = try await session.data(from: url)
-        guard Self.isAllowed(response.url), (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw URLError(.badServerResponse, userInfo: [NSURLErrorFailingURLErrorKey: url])
+        var request = URLRequest(url: url)
+        // Background image downloads (a few MB) need a network that is neither in Low Data Mode nor
+        // expensive (personal hotspot, cellular); the small feeds and everything the user asks for don't
+        if automatic && image {
+            request.allowsConstrainedNetworkAccess = false
+            request.allowsExpensiveNetworkAccess = false
         }
-        return data
+        let collector = LimitedCollector(limit: limit)
+        let task = (automatic ? backgroundSession : session).dataTask(with: request)
+        task.delegate = collector
+        return try await withTaskCancellationHandler {
+            try await collector.run(task)
+        } onCancel: {
+            task.cancel()
+        }
     }
 
+    /// A complete JPEG of sane size – truncated files, other formats and decompression bombs are rejected.
     static func isImage(_ data: Data) -> Bool {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
-        return CGImageSourceGetCount(source) > 0 && CGImageSourceGetType(source) != nil
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            CGImageSourceGetType(source) as String? == "public.jpeg",
+            CGImageSourceGetStatus(source) == .statusComplete,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int,
+            let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return false }
+        return (1...maxImagePixels).contains(width) && (1...maxImagePixels).contains(height) && isCompleteJPEG(data)
+    }
+
+    /// JPEG files end with the EOI marker FF D9; a cut-off download doesn't.
+    static func isCompleteJPEG(_ data: Data) -> Bool {
+        guard data.count > 4, data[data.startIndex] == 0xFF, data[data.startIndex + 1] == 0xD8 else { return false }
+        let tail = Array(data.suffix(16))
+        return zip(tail, tail.dropFirst()).contains { $0 == 0xFF && $1 == 0xD9 }
     }
 
     static func today() -> String {
@@ -85,6 +156,67 @@ nonisolated struct WallpaperClient: Sendable {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         return f.string(from: .now)
+    }
+}
+
+/// Collects a response in chunks, enforcing the allowlist (also after redirects), status 200 and a size
+/// limit while receiving.
+private final class LimitedCollector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let limit: Int
+    // Delegate callbacks for one task arrive serially; the lock guards against the cancellation path
+    private let lock = NSLock()
+    private var data = Data()
+    private var continuation: CheckedContinuation<Data, Error>?
+    private var failure: URLError?
+
+    init(limit: Int) { self.limit = limit }
+
+    func run(_ task: URLSessionDataTask) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.withLock { self.continuation = continuation }
+            task.resume()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        WallpaperClient.isAllowed(request.url) ? request : nil
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse
+    ) async -> URLSession.ResponseDisposition {
+        guard WallpaperClient.isAllowed(response.url), (response as? HTTPURLResponse)?.statusCode == 200 else {
+            lock.withLock { failure = URLError(.badServerResponse) }
+            return .cancel
+        }
+        guard response.expectedContentLength <= limit else {
+            lock.withLock { failure = URLError(.dataLengthExceedsMaximum) }
+            return .cancel
+        }
+        lock.withLock { data.reserveCapacity(max(0, Int(response.expectedContentLength))) }
+        return .allow
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+        let tooLarge = lock.withLock {
+            data.append(chunk)
+            if data.count > limit { failure = URLError(.dataLengthExceedsMaximum) }
+            return data.count > limit
+        }
+        if tooLarge { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let (continuation, result): (CheckedContinuation<Data, Error>?, Result<Data, Error>) = lock.withLock {
+            defer { self.continuation = nil }
+            if let failure { return (self.continuation, .failure(failure)) }
+            if let error { return (self.continuation, .failure(error)) }
+            return (self.continuation, .success(data))
+        }
+        continuation?.resume(with: result)
     }
 }
 
@@ -117,18 +249,30 @@ nonisolated enum Bing {
             let startdate: String
             let fullstartdate: String?
             let urlbase: String
-            let copyright: String
+            let copyright: String?
             let copyrightlink: String?
-            let title: String
+            let title: String?
         }
-        let images: [Image]
+        /// Decodes each entry on its own, so one malformed image doesn't drop the whole feed.
+        struct Lossy: Decodable {
+            let value: Image?
+            init(from decoder: Decoder) throws { value = try? Image(from: decoder) }
+        }
+        let images: [Lossy]
     }
 
     /// Bing publishes each image at local midnight of its market (e.g. 23:00 UTC the day before for de-DE,
     /// 08:00 UTC for en-US). Rounding the UTC start to the nearest day gives the market's calendar day.
     static func day(fullStartDate: String?, startDate: String) -> String? {
-        guard let start = dateParser.date(from: fullStartDate ?? startDate + "0000") else { return nil }
-        return Wallpaper.dayFormat.string(from: start.addingTimeInterval(12 * 60 * 60))
+        guard let start = start(fullStartDate: fullStartDate, startDate: startDate) else { return nil }
+        let day = Wallpaper.dayFormat.string(from: start.addingTimeInterval(12 * 60 * 60))
+        return Wallpaper.isValidDay(day) ? day : nil
+    }
+
+    static func start(fullStartDate: String?, startDate: String) -> Date? {
+        let full = fullStartDate.flatMap { $0.wholeMatch(of: /[0-9]{12}/) != nil ? $0 : nil }
+        let fallback = startDate.wholeMatch(of: /[0-9]{8}/) != nil ? startDate + "0000" : nil
+        return (full ?? fallback).flatMap(dateParser.date(from:))
     }
 
     private static let dateParser: DateFormatter = {
@@ -139,8 +283,11 @@ nonisolated enum Bing {
         return f
     }()
 
-    static func parse(_ data: Data) throws -> [Wallpaper] {
-        try JSONDecoder().decode(Feed.self, from: data).images.compactMap { img in
+    /// Returns the usable images (possibly none); malformed or duplicate entries are skipped.
+    static func parse(_ data: Data) -> [Wallpaper] {
+        guard let feed = try? JSONDecoder().decode(Feed.self, from: data) else { return [] }
+        var seen = Set<String>()
+        return feed.images.compactMap(\.value).compactMap { img -> Wallpaper? in
             // urlbase: "/th?id=OHR.TempleApollo_DE-DE5931597426"
             guard let day = day(fullStartDate: img.fullstartdate, startDate: img.startdate),
                 let imageID = URLComponents(string: img.urlbase)?.queryItems?.first(where: { $0.name == "id" })?.value
@@ -149,13 +296,15 @@ nonisolated enum Bing {
                 host.appending(path: "th").appending(queryItems: [.init(name: "id", value: imageID + suffix)])
             }
             let name = imageID.replacingOccurrences(of: "OHR.", with: "").prefix { $0 != "_" }
-            let (caption, credit) = Wallpaper.splitCopyright(img.copyright)
-            return Wallpaper(
+            let (caption, credit) = Wallpaper.splitCopyright(img.copyright ?? "")
+            let wallpaper = Wallpaper(
                 source: .bing, id: "bing-\(imageID)", name: Wallpaper.slug(String(name)),
-                title: img.title, caption: caption, credit: credit,
+                title: img.title ?? caption, caption: caption, credit: credit,
                 infoURL: WallpaperClient.webLink(img.copyrightlink), day: day,
+                published: start(fullStartDate: img.fullstartdate, startDate: img.startdate),
                 uhdURL: image("_UHD.jpg"), hdURL: image("_1920x1080.jpg"), thumbnailURL: image("_1280x768.jpg")
             )
+            return wallpaper.isValid && seen.insert(wallpaper.id).inserted ? wallpaper : nil
         }
     }
 }
@@ -193,9 +342,10 @@ nonisolated enum Spotlight {
         let ad: Body
     }
 
-    static func parse(_ data: Data, day: String) throws -> [Wallpaper] {
-        let feed = try JSONDecoder().decode(Feed.self, from: data)
-        return feed.batchrsp.items.compactMap { item in
+    static func parse(_ data: Data, day: String) -> [Wallpaper] {
+        guard let feed = try? JSONDecoder().decode(Feed.self, from: data) else { return [] }
+        var seen = Set<String>()
+        return feed.batchrsp.items.compactMap { item -> Wallpaper? in
             // Each item is itself a JSON document encoded as a string.
             guard let ad = try? JSONDecoder().decode(Ad.self, from: Data(item.item.utf8)).ad,
                 let uhd = URL(string: ad.landscapeImage.asset), WallpaperClient.isAllowed(uhd)
@@ -203,12 +353,13 @@ nonisolated enum Spotlight {
             let location = ad.iconHoverText?.components(separatedBy: .newlines).first ?? ""
             let spotlightID = ad.ctaUri.flatMap { URLComponents(string: $0)?.queryItems?.first { $0.name == "spotlightid" }?.value }
             let name = (spotlightID ?? ad.title ?? "image").replacingOccurrences(of: "DS_", with: "")
-            return Wallpaper(
-                source: .spotlight, id: "spotlight-\(ad.entityId ?? uhd.lastPathComponent)",
+            let wallpaper = Wallpaper(
+                source: .spotlight, id: "spotlight-\(ad.entityId ?? uhd.absoluteString)",
                 name: Wallpaper.slug(name), title: ad.title ?? location, caption: location,
                 credit: ad.copyright, infoURL: WallpaperClient.webLink(ad.ctaUri), day: day,
                 uhdURL: uhd, hdURL: uhd, thumbnailURL: nil  // Spotlight only serves 4K
             )
+            return wallpaper.isValid && seen.insert(wallpaper.id).inserted ? wallpaper : nil
         }
     }
 }

@@ -14,20 +14,21 @@ network hosts or entitlements without a very good reason (and an update of SECUR
 Requires macOS 26 and Xcode 26. Open `Package.swift` in Xcode, or use the command line:
 
 ```sh
-swift build && swift test             # Xcode 26+ required
+swift build && swift test                # Xcode 26+ required
 swift run Wallglobe                      # run without bundling (no sandbox)
-swift run Wallglobe --snapshot docs      # debug builds: render the menu to docs/*.png and quit
-scripts/build.sh install                # build the .app, sign ad hoc, install and start it
-uvx pre-commit install                  # gitleaks, typos, swift-format, actionlint, zizmor, shellcheck, …
+swift run Wallglobe --snapshot <dir>     # debug builds: render the menu to PNG files and quit
+                                         # (fetches the feed, never changes the wallpaper)
+scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
+uvx pre-commit@4.7.0 install             # gitleaks, typos, swift-format, actionlint, zizmor, shellcheck, …
 ```
 
 Code style is checked with `swift format lint --strict --recursive Sources Tests`
-(`swift format --in-place --recursive Sources Tests` fixes most issues). The tests cover the
-feed parsing and must not use the network.
+(`swift format --in-place --recursive Sources Tests` fixes most issues). The tests cover feed
+parsing, hostile input, URL and file rules and the check schedule; they must not use the network.
 
 The app icon is an Icon Composer document (`Resources/AppIcon.icon`, editable in Xcode's Icon
-Composer); `scripts/make-icon.sh` renders the fallback `Resources/AppIcon.icns`
-and `docs/images/icon.png`.
+Composer); `scripts/build.sh` compiles it with `actool`, `scripts/make-icon.sh` renders
+`docs/images/icon.png` for the README.
 
 ## Pull requests
 
@@ -35,7 +36,8 @@ and `docs/images/icon.png`.
 - Add tests for new behaviour.
 - Add a line to `CHANGELOG.md` under *Unreleased* for user-visible changes.
 - Sign off your commits (`git commit -s`) to certify the
-  [Developer Certificate of Origin](https://developercertificate.org).
+  [Developer Certificate of Origin](https://developercertificate.org), and sign them
+  (`git commit -S`, or `commit.gpgsign = true`) – `main` only accepts signed commits.
 - Use a [Conventional Commits](https://www.conventionalcommits.org/) title
   (`feat: …`, `fix: …`, `docs: …`, `ci: …`, `chore: …`) – pull requests are squash-merged and
   the title becomes the commit message.
@@ -46,24 +48,39 @@ tests on macOS.
 ## Dependency updates
 
 There are no app dependencies. Dependabot proposes updates of the GitHub Actions (weekly) and
-pre-commit hooks (monthly) after a 7-day cooldown; patch and minor updates are merged
-automatically once all checks pass.
+pre-commit hooks (monthly, pinned to commit SHAs with `pre-commit autoupdate --freeze`) after a
+7-day cooldown. Patch and minor updates of GitHub Actions are merged automatically once all checks
+pass; major updates and pre-commit hooks – which run on contributors' machines – are reviewed by hand.
 
 ## Releasing
 
+`main` only changes through pull requests, so a release is a pull request plus a tag on the
+merged commit:
+
 ```sh
+git switch -c release/X.Y.Z
 # Resources/Info.plist: set CFBundleShortVersionString to X.Y.Z
 # CHANGELOG.md: rename "Unreleased" to "[X.Y.Z] - YYYY-MM-DD", add a new empty "Unreleased"
-git commit -sam "chore(release): X.Y.Z"
-git tag -s vX.Y.Z -m "vX.Y.Z"
-git push --follow-tags
+git commit -sS -am "chore(release): X.Y.Z"
+git push -u origin release/X.Y.Z && gh pr create --fill
+# after the squash merge and green CI on main:
+git switch main && git pull
+git tag -s vX.Y.Z -m "vX.Y.Z" origin/main
+git push origin vX.Y.Z
 ```
 
-The tag must be signed (`git tag -s`) – GitHub has to show it as *Verified*. Protect `v*` tags with a
-tag ruleset (no updates or deletions, only maintainers may create them). The tag triggers the
-[release workflow](.github/workflows/release.yml): it checks that the tag is signed, is on `main`
-and matches the app version, runs the tests, builds a universal app, attests its
-provenance and publishes a GitHub release with the changelog section. Finally it updates the
-cask in [spielkind/homebrew-tap](https://github.com/spielkind/homebrew-tap) (needs the
-`HOMEBREW_TAP_TOKEN` secret in the `homebrew` environment: a fine-grained token with
-*Contents: read and write* on that repository only).
+The tag must be signed (`git tag -s`) and point to the merged commit on `main`; GitHub has to show
+it as *Verified*. Release tags are protected by a ruleset: only the maintainer can create them, and
+they can't be moved or deleted. The tag triggers the [release workflow](.github/workflows/release.yml):
+
+1. **verify** – the tag is signed and on `main`, CI passed for that commit, the tag matches the app
+   version and the changelog has a section for it;
+2. **build** (no write permissions) – tests and a universal build;
+3. **release** – attests the build provenance and publishes an immutable GitHub release with the
+   changelog section (a draft left by an interrupted run is replaced);
+4. **homebrew** – updates the cask in [spielkind/homebrew-tap](https://github.com/spielkind/homebrew-tap)
+   using the `HOMEBREW_TAP_TOKEN` secret of the `homebrew` environment (a fine-grained token with
+   *Contents: read and write* on that repository only; only `v*` tags can use the environment).
+   If it fails, *Re-run failed jobs* repeats just this step.
+
+If CI was still running when the tag was pushed, wait for it and re-run the workflow.

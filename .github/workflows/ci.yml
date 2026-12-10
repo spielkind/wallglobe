@@ -23,7 +23,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       # File checks, typos, actionlint, zizmor, shellcheck; the Swift and plist checks run on macOS below
       - name: pre-commit
-        run: uvx pre-commit run --all-files --show-diff-on-failure
+        run: uvx pre-commit@4.7.0 run --all-files --show-diff-on-failure
         env:
           SKIP: gitleaks,swift-format,plutil
 
@@ -34,12 +34,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # scan all commits of a push / pull request
+          fetch-depth: 0 # the whole history is scanned (small repository)
           persist-credentials: false
-      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+      # The gitleaks CLI at a pinned version and checksum – the same version as the pre-commit hook.
+      # Scanning the full history also works for pushes that contain the first commit.
+      - name: gitleaks
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GITLEAKS_ENABLE_COMMENTS: "false"
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 .
 
   build:
     runs-on: macos-26

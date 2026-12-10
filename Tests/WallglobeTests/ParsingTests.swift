@@ -13,7 +13,7 @@ import Testing
         """.utf8)
 
     @Test func parsesFeed() throws {
-        let images = try Bing.parse(json)
+        let images = Bing.parse(json)
         let first = try #require(images.first)
         #expect(images.count == 2)
         #expect(first.name == "TempleApollo")
@@ -22,8 +22,10 @@ import Testing
         #expect(first.uhdURL.absoluteString == "https://www.bing.com/th?id=OHR.TempleApollo_DE-DE5931597426_UHD.jpg")
         #expect(first.hdURL.absoluteString.hasSuffix("_1920x1080.jpg"))
         #expect(first.day == "2026-12-09")
-        #expect(first.fileName(uhd: true) == "2026-12-09_bing_TempleApollo_uhd.jpg")
-        #expect(first.fileName(uhd: false) == "2026-12-09_bing_TempleApollo_hd.jpg")
+        let hash = Wallpaper.shortHash("bing-OHR.TempleApollo_DE-DE5931597426")
+        #expect(first.fileName(uhd: true) == "2026-12-09_bing_TempleApollo-\(hash)_uhd.jpg")
+        #expect(first.fileName(uhd: false) == "2026-12-09_bing_TempleApollo-\(hash)_hd.jpg")
+        #expect(first.published == ISO8601DateFormatter().date(from: "2026-12-08T23:00:00Z"))
         #expect(first.id == "bing-OHR.TempleApollo_DE-DE5931597426")
         #expect(first.infoURL?.absoluteString == "https://www.bing.com/search?q=Apollon")
         #expect(images[1].credit == nil)
@@ -55,14 +57,14 @@ import Testing
         let foreignHost = #"{"ad":{"landscapeImage":{"asset":"https://tracker.example/x.jpg"}}}"#
         let items = [ad, insecure, foreignHost, "garbage"].map { ["item": $0] }
         let feed = try JSONSerialization.data(withJSONObject: ["batchrsp": ["items": items]])
-        let images = try Spotlight.parse(feed, day: "2026-12-09")
+        let images = Spotlight.parse(feed, day: "2026-12-09")
         let image = try #require(images.first)
         #expect(images.count == 1)
         #expect(image.id == "spotlight-128")
         #expect(image.name == "LakeInariKayak")
         #expect(image.caption == "Inarisee, Finnland")
         #expect(image.hdURL == image.uhdURL && !image.hasSizes)
-        #expect(image.fileName(uhd: false) == "2026-12-09_spotlight_LakeInariKayak_uhd.jpg")
+        #expect(image.fileName(uhd: false) == "2026-12-09_spotlight_LakeInariKayak-\(Wallpaper.shortHash("spotlight-128"))_uhd.jpg")
         #expect(image.uhdURL.absoluteString.hasSuffix("_3840x2160.jpg"))
     }
 
@@ -96,8 +98,9 @@ import Testing
 
 @Suite @MainActor struct DesktopTests {
     @Test(arguments: [
-        ("2026-12-08_bing_TempleApollo_uhd.jpg", true),
-        ("2026-12-08_spotlight_Lake1_hd.jpg", true),
+        ("2026-12-08_bing_TempleApollo-0a1b2c3d_uhd.jpg", true),
+        ("2026-12-08_spotlight_Lake1-0a1b2c3d_hd.jpg", true),
+        ("2026-12-08_bing_TempleApollo_uhd.jpg", false),
         ("2026-12-08_bing_TempleApollo.jpg", false),
         ("holiday.jpg", false),
         ("2026-12-08_bing_../x_uhd.jpg", false),
@@ -109,9 +112,9 @@ import Testing
     @Test func foldersAndSymlinksAreNeverOwnFiles() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appending(path: "2026-12-08_bing_A_uhd.jpg")
-        let folder = dir.appending(path: "2026-12-08_bing_B_uhd.jpg")
-        let link = dir.appending(path: "2026-12-08_bing_C_uhd.jpg")
+        let file = dir.appending(path: "2026-12-08_bing_A-0a1b2c3d_uhd.jpg")
+        let folder = dir.appending(path: "2026-12-08_bing_B-0a1b2c3d_uhd.jpg")
+        let link = dir.appending(path: "2026-12-08_bing_C-0a1b2c3d_uhd.jpg")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("x".utf8).write(to: file)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
@@ -121,20 +124,26 @@ import Testing
     }
 
     @Test func onlyDefaultMissingOrOwnWallpapersAreReplacedOnOtherSpaces() throws {
-        let mine = FileManager.default.temporaryDirectory.appending(path: "holiday-\(UUID().uuidString).jpg")
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mine = dir.appending(path: "holiday.jpg")
+        let exported = FileManager.default.temporaryDirectory.appending(path: "2026-12-09_bing_A-0a1b2c3d_uhd.jpg")
         try Data("x".utf8).write(to: mine)
-        defer { try? FileManager.default.removeItem(at: mine) }
-        #expect(!Desktop.isReplaceable(mine))
-        #expect(Desktop.isReplaceable(nil))
-        #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/Desktop Pictures/Tahoe.heic")))
-        #expect(Desktop.isReplaceable(URL(filePath: "/Users/me/Pictures/Gone/missing.jpg")))
-        #expect(Desktop.isReplaceable(URL(filePath: "/tmp/2026-12-09_bing_TempleApollo.jpg")))
-        #expect(Desktop.isReplaceable(URL(filePath: "/tmp/2026-12-09_bing_TempleApollo_uhd.jpg")))
-    }
-
-    @Test func systemWallpapersMayBeReplaced() {
-        #expect(Desktop.isSystemWallpaper(URL(filePath: "/System/Library/Desktop Pictures/Tahoe.heic")))
-        #expect(!Desktop.isSystemWallpaper(URL(filePath: "/Users/me/Pictures/holiday.jpg")))
+        let own = [dir]
+        #expect(Desktop.isReplaceable(nil, ownFolders: own))
+        #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic"), ownFolders: own))
+        #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/Wallpapers/.default/DefaultAerial.heic"), ownFolders: own))
+        #expect(Desktop.isReplaceable(dir.appending(path: "gone.jpg"), ownFolders: own), "really missing")
+        #expect(Desktop.isReplaceable(dir.appending(path: "2026-12-09_bing_TempleApollo.jpg"), ownFolders: own), "own, legacy name")
+        #expect(!Desktop.isReplaceable(mine, ownFolders: own), "the user's picture")
+        #expect(
+            !Desktop.isReplaceable(URL(filePath: "/System/Library/Desktop Pictures/Mac Blue.heic"), ownFolders: own), "chosen Apple picture"
+        )
+        // Our naming outside our folders (e.g. a saved copy the user picked) stays
+        try Data("x".utf8).write(to: exported)
+        defer { try? FileManager.default.removeItem(at: exported) }
+        #expect(!Desktop.isReplaceable(exported, ownFolders: own))
     }
 
     @Test func slugIsFilesystemSafe() {

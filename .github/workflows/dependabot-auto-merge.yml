@@ -1,7 +1,8 @@
 name: Dependabot auto-merge
 
-# Patch and minor updates from Dependabot are merged automatically once all required
-# checks have passed (enforced by the branch ruleset). Major updates stay manual.
+# Patch and minor updates of GitHub Actions (pinned to commit SHAs) are merged automatically once
+# all required checks have passed (enforced by the branch ruleset). Major updates and pre-commit hooks
+# (which run on contributors' machines) are reviewed by hand.
 
 on: pull_request
 
@@ -21,7 +22,10 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Enable auto-merge for patch and minor updates
-        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
+        if: >-
+          steps.metadata.outputs.package-ecosystem == 'github_actions' &&
+          (steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+           steps.metadata.outputs.update-type == 'version-update:semver-minor')
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
