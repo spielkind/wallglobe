@@ -98,9 +98,15 @@ final class WallpaperStore {
     private(set) var favorites: [Wallpaper] = []
     /// What the gallery shows.
     var collection: Collection = .recent {
-        didSet { if collection != oldValue { index = 0 } }
+        didSet {
+            if collection != oldValue { index = 0 }
+            outside = nil
+        }
     }
     private(set) var index = 0
+    /// An image shown in the gallery that is in neither list (a random pick from the archive); browsing
+    /// goes back into the list.
+    private(set) var outside: Wallpaper?
     /// The image Wallglobe last put on the main display (it may have been changed in System Settings since).
     private(set) var applied: Wallpaper?
     private(set) var errorMessage: String?
@@ -125,7 +131,9 @@ final class WallpaperStore {
     var busy: Bool { refreshing || applying > 0 }
 
     var gallery: [Wallpaper] { collection == .favorites ? favorites : history }
-    var current: Wallpaper? { gallery.indices.contains(index) ? gallery[index] : nil }
+    var current: Wallpaper? { outside ?? (gallery.indices.contains(index) ? gallery[index] : nil) }
+    var canShowOlder: Bool { outside != nil ? !gallery.isEmpty : index < gallery.count - 1 }
+    var canShowNewer: Bool { outside == nil && index > 0 }
     var hasMultipleDisplays: Bool { NSScreen.screens.count > 1 }
 
     #if DEBUG
@@ -436,7 +444,27 @@ final class WallpaperStore {
     // MARK: Gallery
 
     func select(offset: Int) {
+        if outside != nil {
+            outside = nil  // back into the list, at the image shown before
+            return
+        }
         index = min(max(index + offset, 0), max(gallery.count - 1, 0))
+    }
+
+    /// Shows an image in the gallery: in the list it belongs to, or on its own if it is in none.
+    func focus(_ wallpaper: Wallpaper) {
+        if let i = gallery.firstIndex(where: { $0.id == wallpaper.id }) {
+            outside = nil
+            index = i
+        } else if let i = history.firstIndex(where: { $0.id == wallpaper.id }) {
+            collection = .recent
+            index = i
+        } else if let i = favorites.firstIndex(where: { $0.id == wallpaper.id }) {
+            collection = .favorites
+            index = i
+        } else {
+            outside = wallpaper
+        }
     }
 
     func show(_ collection: Collection) {
@@ -527,8 +555,12 @@ final class WallpaperStore {
             return
         }
         let gallery = gallery
-        guard let position = gallery.firstIndex(where: { $0.id == wallpaper.id }) else { return }
         previews[wallpaper.id] = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        guard let position = gallery.firstIndex(where: { $0.id == wallpaper.id }) else {
+            // Shown outside the lists: keep it and whatever the list shows
+            previews = previews.filter { $0.key == wallpaper.id || $0.key == (gallery.indices.contains(index) ? gallery[index].id : nil) }
+            return
+        }
         // Keep only the current image and its neighbours
         let nearby = Set(gallery[max(0, position - 1)...min(gallery.count - 1, position + 1)].map(\.id))
         previews = previews.filter { nearby.contains($0.key) }
@@ -592,7 +624,9 @@ final class WallpaperStore {
         let pool = downloaded.contains { !isShown($0) } ? downloaded : history
         let picks = randomPicks(from: pool)
         guard !picks.isEmpty else { return false }
-        return await apply(picks, reason: .user, anySize: true) == .applied
+        guard await apply(picks, reason: .user, anySize: true) == .applied else { return false }
+        focus(picks[0])  // the preview follows
+        return true
     }
 
     private func rotateIfDue() async {
@@ -614,6 +648,7 @@ final class WallpaperStore {
         guard !picks.isEmpty, !picks.allSatisfy({ onScreen.contains($0.id) }) else { return }
         if await apply(picks, reason: .rotation, generation: generation, anySize: true) == .applied {
             prefs.set(Date.now, .lastRotation)
+            focus(picks[0])
         }
     }
 

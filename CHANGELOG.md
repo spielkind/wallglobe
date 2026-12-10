@@ -6,6 +6,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+- After *Random wallpaper* or a rotation the preview shows the new wallpaper, also when it is an older
+  downloaded image that is in neither list
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

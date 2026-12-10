@@ -199,6 +199,27 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
     }
 }
 
+@Suite @MainActor struct GalleryTests {
+    @Test func thePreviewFollowsAnImageSetFromElsewhere() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store(feed: [sample("a"), sample("b")])
+        await store.refreshAndWait(force: true)
+        store.toggleFavorite(sample("fav"))
+
+        store.focus(sample("b"))
+        #expect(store.collection == .recent && store.current?.name == "b")
+        store.focus(sample("fav"))
+        #expect(store.collection == .favorites && store.current?.name == "fav")
+
+        // From the archive only: shown on its own; browsing goes back into the list
+        store.focus(sample("archived", day: "2026-11-01"))
+        #expect(store.current?.name == "archived" && store.canShowOlder && !store.canShowNewer)
+        store.select(offset: 1)
+        #expect(store.current?.name == "fav")
+    }
+}
+
 @Suite struct DimmingTests {
     @Test func appearanceImageHasALightAndADarkerVariantTaggedLikeApples() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

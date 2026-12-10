@@ -146,9 +146,9 @@ private struct Gallery: View {
             }
             .overlay {
                 HStack {
-                    pager("chevron.left", label: "Older image", offset: 1, enabled: store.index < store.gallery.count - 1)
+                    pager("chevron.left", label: "Older image", offset: 1, enabled: store.canShowOlder)
                     Spacer()
-                    pager("chevron.right", label: "Newer image", offset: -1, enabled: store.index > 0)
+                    pager("chevron.right", label: "Newer image", offset: -1, enabled: store.canShowNewer)
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: store.previews[wallpaper.id] != nil)
