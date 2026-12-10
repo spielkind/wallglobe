@@ -23,7 +23,7 @@ BUILD_NUMBER=${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 if [[ "${UNIVERSAL:-0}" == 1 ]]; then archs=(--arch arm64 --arch x86_64); else archs=(--arch "$(uname -m)"); fi
 
 echo "→ Building Wallglobe $VERSION ($BUILD_NUMBER)"
-# Swift Build (the default since Swift 6.2) also writes the constant values App Intents need
+# Swift Build (opt-in before Swift 6.4) also writes the constant values App Intents need
 swift build -c release --build-system swiftbuild --scratch-path .build "${archs[@]}" --product Wallglobe
 BIN=$(swift build -c release --build-system swiftbuild --scratch-path .build "${archs[@]}" --show-bin-path)/Wallglobe
 

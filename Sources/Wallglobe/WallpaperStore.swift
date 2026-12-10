@@ -312,7 +312,11 @@ final class WallpaperStore {
             if let next = pendingRefresh {
                 pendingRefresh = nil
                 refresh(force: next.force, applyNewest: next.applyNewest, automatic: next.automatic)
+                return
             }
+            // Work that waited for the refresh: a due rotation (skipped while refreshing), missing favorites
+            await rotateIfDue()
+            await downloadMissingFavorites()
         }
     }
 
@@ -370,11 +374,6 @@ final class WallpaperStore {
                 }
             }
             if merged != history || !keepArchive { cleanUp() }
-            // Favorites whose download failed earlier (offline, quit) are fetched again
-            for favorite in favorites where cachedFile(for: favorite, uhd: false) == nil {
-                guard generation == self.generation, !Task.isCancelled else { break }
-                _ = await ensureDownloaded(favorite, automatic: automatic)
-            }
         } catch {
             guard !Task.isCancelled, generation == self.generation, (error as? URLError)?.code != .cancelled else { return }
             // Offline, slow or Low Data Mode during a background check: try again later, no error message
@@ -582,8 +581,9 @@ final class WallpaperStore {
     /// A random image that is already downloaded – works offline. Falls back to the recent images.
     @discardableResult
     func applyRandom() async -> Bool {
-        var pool = pool(.downloaded)
-        if pool.isEmpty { pool = history }
+        // Downloaded images (offline) as long as there is one that isn't on screen, else the recent ones
+        let downloaded = pool(.downloaded)
+        let pool = downloaded.contains { !isShown($0) } ? downloaded : history
         let picks = randomPicks(from: pool)
         guard !picks.isEmpty else { return false }
         return await apply(picks, reason: .user, anySize: true) == .applied
@@ -791,13 +791,11 @@ final class WallpaperStore {
             updateShownWallpapers()
             cleanUp()
         }
-        if let error {
-            report(error, String(localized: "Set wallpaper"))
-            return .failed
-        }
-        errorMessage = nil
+        if let error { report(error, String(localized: "Set wallpaper")) } else { errorMessage = nil }
         log.notice("Applied \(wallpapers.count) image(s) for \(String(describing: reason), privacy: .public)")
-        return succeeded.isEmpty ? .failed : .applied
+        // The main display decides: done once it shows the image, even if another display failed (no
+        // endless retries of the daily image for one display that keeps failing)
+        return screens.first.map { succeeded.contains(Desktop.key(of: $0)) } == true ? .applied : .failed
     }
 
     /// Remembers what is where, for new Spaces and displays and to keep the files from being cleaned up.
@@ -932,7 +930,19 @@ final class WallpaperStore {
         return names.map { folder.appending(path: $0) }.first(where: Desktop.isOwnFile)
     }
 
-    private func ensureDownloaded(_ wallpaper: Wallpaper, automatic: Bool = false, anySize: Bool = false) async -> URL? {
+    /// Favorites whose download failed earlier (offline, quit, a gone image) are fetched again –
+    /// quietly, as background work.
+    private func downloadMissingFavorites() async {
+        let generation = generation
+        for favorite in favorites where cachedFile(for: favorite, uhd: false) == nil {
+            guard generation == self.generation, sessionActive, !Task.isCancelled else { return }
+            _ = await ensureDownloaded(favorite, automatic: true, quiet: true)
+        }
+    }
+
+    private func ensureDownloaded(
+        _ wallpaper: Wallpaper, automatic: Bool = false, anySize: Bool = false, quiet: Bool = false
+    ) async -> URL? {
         let uhd = uhd
         if anySize, let file = cachedFile(for: wallpaper, uhd: false) { return file }
         if let file = cachedFile(for: wallpaper, uhd: uhd) { return file }
@@ -959,7 +969,7 @@ final class WallpaperStore {
                 return file
             } catch {
                 // Background work stays quiet when the network is away (wake, Low Data Mode); it tries again later
-                if !Task.isCancelled, generation == self.generation, !(automatic && WallpaperClient.isTransient(error)) {
+                if !quiet, !Task.isCancelled, generation == self.generation, !(automatic && WallpaperClient.isTransient(error)) {
                     report(error, String(localized: "Download"))
                 }
                 return nil

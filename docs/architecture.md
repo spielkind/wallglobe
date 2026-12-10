@@ -255,8 +255,8 @@ Inside the sandbox, `FileManager.fileExists` also returns `false` for files the 
 ### Rotation and random images
 
 With rotation on, a second `NSBackgroundActivityScheduler` runs at the chosen interval (1–12 hours,
-a quarter of it as tolerance, so macOS can batch it with other work). It applies only when
-`Plan.isRotationDue` (at least 90 % of the interval since `lastRotation`), while the session is active,
+a tenth of it as tolerance, so macOS can batch it with other work). It applies only when
+`Plan.isRotationDue` (at least 85 % of the interval since `lastRotation`), while the session is active,
 and picks at random from the chosen pool – avoiding what is on screen. Pools: the recent images (may
 download, like automatic downloads not on constrained or expensive networks), the favorites, or
 everything downloaded (the archive entries whose file exists). A new image of the day resets the
