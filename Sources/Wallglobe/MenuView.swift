@@ -146,7 +146,7 @@ private struct Gallery: View {
             }
             .overlay {
                 HStack {
-                    pager("chevron.left", label: "Older image", offset: 1, enabled: store.index < store.history.count - 1)
+                    pager("chevron.left", label: "Older image", offset: 1, enabled: store.index < store.gallery.count - 1)
                     Spacer()
                     pager("chevron.right", label: "Newer image", offset: -1, enabled: store.index > 0)
                 }
@@ -187,8 +187,8 @@ private struct Gallery: View {
             }
             if store.hasMultipleDisplays {
                 Menu {
-                    ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { _, screen in
-                        Button(screen.localizedName) { store.applyCurrent(on: screen) }
+                    ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { index, screen in
+                        Button(Self.displayName(screen, index: index)) { store.applyCurrent(on: screen) }
                     }
                 } label: {
                     Image(systemName: "display.2")
@@ -214,6 +214,14 @@ private struct Gallery: View {
                 .disabled(store.refreshing)
         }
         .font(.callout)
+    }
+
+    /// Two monitors of the same model have the same name; the main one is marked, others numbered.
+    static func displayName(_ screen: NSScreen, index: Int) -> String {
+        let screens = NSScreen.screens
+        let name = screen.localizedName
+        if index == 0 { return String(localized: "\(name) (main display)") }
+        return screens.filter({ $0.localizedName == name }).count > 1 ? "\(name) \(index + 1)" : name
     }
 
     private func iconButton(_ symbol: String, _ help: LocalizedStringKey, action: @escaping () -> Void) -> some View {

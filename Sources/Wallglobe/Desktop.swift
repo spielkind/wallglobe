@@ -38,22 +38,37 @@ enum Desktop {
 
     /// Sets an image per screen (`nil`: leave the screen alone).
     static func apply(_ files: (NSScreen) -> URL?, onlyReplacing replaceable: ((URL?) -> Bool)? = nil) throws {
+        if let error = applyEach(files, onlyReplacing: replaceable).error { throw error }
+    }
+
+    /// Like `apply`, but reports which screens (display keys) show their image afterwards, so that a
+    /// failure on one screen doesn't hide the success on the others.
+    @discardableResult
+    static func applyEach(_ files: (NSScreen) -> URL?, onlyReplacing replaceable: ((URL?) -> Bool)? = nil)
+        -> (succeeded: Set<String>, error: Error?)
+    {
         let options: [NSWorkspace.DesktopImageOptionKey: Any] = [
             .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
             .allowClipping: true,
         ]
         var firstError: Error?
+        var succeeded: Set<String> = []
         for screen in NSScreen.screens {
             guard let file = files(screen) else { continue }
             let current = NSWorkspace.shared.desktopImageURL(for: screen)
-            guard current != file, replaceable?(current) ?? true else { continue }
+            if current == file {
+                succeeded.insert(key(of: screen))
+                continue
+            }
+            guard replaceable?(current) ?? true else { continue }
             do {
                 try NSWorkspace.shared.setDesktopImageURL(file, for: screen, options: options)
+                succeeded.insert(key(of: screen))
             } catch {
                 firstError = firstError ?? error
             }
         }
-        if let firstError { throw firstError }
+        return (succeeded, firstError)
     }
 
     /// What each screen shows right now (display key → picture; `nil` if it can't be read).

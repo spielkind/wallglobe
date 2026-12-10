@@ -27,7 +27,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Changed
 - The menu bar item is a native status item with a popover instead of SwiftUI's `MenuBarExtra`
 - "Change wallpaper automatically" is now called "New image of the day"
-- The window shown when the app is opened again closes when you click elsewhere
+- The window shown when the app is opened again closes when you click elsewhere or press Esc, and
+  opens on the current Space (also next to a full-screen app)
+- ⌘, opens Wallglobe's settings
 
 ### Fixed
 - The menu bar icon had a black background in menu bar managers such as Bartender and in the menu

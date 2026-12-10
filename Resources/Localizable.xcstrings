@@ -11,6 +11,16 @@
         }
       }
     },
+    "%@ (main display)": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (Hauptbildschirm)"
+          }
+        }
+      }
+    },
     "Add Wallpaper to Favorites": {
       "localizations": {
         "de": {
@@ -51,12 +61,12 @@
         }
       }
     },
-    "Adds the image on the main display to the favorites.": {
+    "Adds the Wallglobe image on the main display to the favorites.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fügt das Bild auf dem Hauptbildschirm zu den Favoriten hinzu."
+            "value": "Fügt das Wallglobe-Bild auf dem Hauptbildschirm zu den Favoriten hinzu."
           }
         }
       }
@@ -631,12 +641,12 @@
         }
       }
     },
-    "Returns the image on the main display, with its title as the file name.": {
+    "Returns the Wallglobe image on the main display, with its title as the file name.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gibt das Bild auf dem Hauptbildschirm zurück, mit seinem Titel als Dateiname."
+            "value": "Gibt das Wallglobe-Bild auf dem Hauptbildschirm zurück, mit seinem Titel als Dateiname."
           }
         }
       }
@@ -871,6 +881,16 @@
         }
       }
     },
+    "That didn't work. Check the network and try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das hat nicht geklappt. Prüfe die Netzwerkverbindung und versuche es erneut."
+          }
+        }
+      }
+    },
     "The chosen folder is not accessible – using ~/Pictures/Wallglobe. Choose it again or reset it.": {
       "localizations": {
         "de": {
@@ -901,22 +921,22 @@
         }
       }
     },
+    "The main display doesn't show a Wallglobe image.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Hauptbildschirm zeigt kein Wallglobe-Bild."
+          }
+        }
+      }
+    },
     "The symbol Wallglobe shows in the menu bar.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
             "value": "Das Symbol, das Wallglobe in der Menüleiste zeigt."
-          }
-        }
-      }
-    },
-    "The wallpaper could not be set.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Das Hintergrundbild konnte nicht gesetzt werden."
           }
         }
       }
@@ -937,16 +957,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "~/Bilder/Wallglobe verwenden"
-          }
-        }
-      }
-    },
-    "Wallglobe hasn't set a wallpaper yet.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wallglobe hat noch kein Hintergrundbild gesetzt."
           }
         }
       }

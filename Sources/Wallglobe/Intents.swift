@@ -43,24 +43,27 @@ struct RefreshIntent: AppIntent {
 
 struct FavoriteCurrentWallpaperIntent: AppIntent {
     static let title: LocalizedStringResource = "Add Wallpaper to Favorites"
-    static let description = IntentDescription("Adds the image on the main display to the favorites.")
+    static let description = IntentDescription("Adds the Wallglobe image on the main display to the favorites.")
 
     @Dependency private var store: WallpaperStore
 
     @MainActor func perform() async throws -> some IntentResult {
+        store.updateShownWallpapers()
         guard let applied = store.applied else { throw WallglobeError.noWallpaper }
-        if !store.isFavorite(applied) { store.toggleFavorite(applied) }
+        guard await store.addFavorite(applied) else { throw WallglobeError.failed }
         return .result()
     }
 }
 
 struct GetCurrentWallpaperIntent: AppIntent {
     static let title: LocalizedStringResource = "Get Current Wallpaper"
-    static let description = IntentDescription("Returns the image on the main display, with its title as the file name.")
+    static let description = IntentDescription(
+        "Returns the Wallglobe image on the main display, with its title as the file name.")
 
     @Dependency private var store: WallpaperStore
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> & ProvidesDialog {
+        store.updateShownWallpapers()
         guard let applied = store.applied, let url = await store.appliedFile() else { throw WallglobeError.noWallpaper }
         let file = IntentFile(fileURL: url, filename: "\(applied.day) \(applied.title).\(url.pathExtension)", type: nil)
         return .result(value: file, dialog: "\(applied.title)")
@@ -73,9 +76,9 @@ enum WallglobeError: Error, CustomLocalizedStringResourceConvertible {
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
-        case .failed: "The wallpaper could not be set."
+        case .failed: "That didn't work. Check the network and try again."
         case .noImages: "There are no images yet."
-        case .noWallpaper: "Wallglobe hasn't set a wallpaper yet."
+        case .noWallpaper: "The main display doesn't show a Wallglobe image."
         case .message(let text): "\(text)"
         }
     }

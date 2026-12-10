@@ -36,7 +36,9 @@ struct Library {
         nonmutating set { write(newValue, to: directory.appending(path: "archive.json")) }
     }
 
-    /// Adds images to the archive (newest day first, one entry per image, limited in size).
+    /// Adds images to the archive (newest day first, one entry per image, limited in size). An image
+    /// already archived keeps its entry – Spotlight repeats images on later days, but the downloaded
+    /// file is named after the day it was first seen.
     func addToArchive(_ wallpapers: [Wallpaper]) {
         let old = archive
         let merged = Self.merged(wallpapers, into: old)
@@ -45,7 +47,7 @@ struct Library {
 
     nonisolated static func merged(_ new: [Wallpaper], into old: [Wallpaper], limit: Int = archiveLimit) -> [Wallpaper] {
         var seen = Set<String>()
-        let all = (new + old).filter { seen.insert($0.id).inserted }
+        let all = (old + new).filter { seen.insert($0.id).inserted }
         return Array(all.sorted { $0.day > $1.day }.prefix(limit))
     }
 
@@ -107,10 +109,10 @@ nonisolated enum Plan {
         return (0..<max(count, 1)).map { history[$0 % history.count] }
     }
 
-    /// Rotation runs at most once per interval; the OS scheduler may call a little early.
+    /// Rotation runs at most once per interval; the OS scheduler may call up to its tolerance (10 %) early.
     static func isRotationDue(last: Date?, interval: TimeInterval, now: Date) -> Bool {
         guard interval > 0 else { return false }
         guard let last, last <= now else { return true }
-        return now.timeIntervalSince(last) >= interval * 0.9
+        return now.timeIntervalSince(last) >= interval * 0.85
     }
 }

@@ -9,6 +9,13 @@ struct WallglobeApp: App {
     // AppDelegate); SwiftUI only needs a scene, which this one never shows on its own.
     var body: some Scene {
         Settings { EmptyView() }
+            .commands {
+                // ⌘, and "Settings…" in the app menu (visible with the Dock icon) open the real settings
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { delegate.showWindow(settings: true) }
+                        .keyboardShortcut(",")
+                }
+            }
     }
 }
 
@@ -46,10 +53,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var window: NSWindow?
 
-    private func showWindow() {
+    func showWindow(settings: Bool = false) {
+        if let window, settings {
+            window.contentViewController = NSHostingController(rootView: MenuView(showSettings: true).environment(store))
+        }
         if window == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: MenuView().environment(store)))
+            let content = NSHostingController(rootView: MenuView(showSettings: settings).environment(store))
+            let window = MenuWindow(contentViewController: content)
             window.title = "Wallglobe"
+            // Shown on the current Space, also next to a full-screen app, instead of switching Spaces
+            window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.delegate = self
@@ -63,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Like the popover, the window goes away when you click elsewhere – it's a menu, not a document.
     func windowDidResignKey(_ notification: Notification) {
         // Not while a sheet or panel of its own (save, choose folder) is in front
-        guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil, store.holdingUI == 0 else { return }
         window.close()
     }
 
@@ -71,4 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         window = nil
     }
+}
+
+/// The reopen window closes with Esc, like the popover.
+private final class MenuWindow: NSWindow {
+    override func cancelOperation(_ sender: Any?) { close() }
 }

@@ -29,6 +29,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         withObservationTracking {
             item.button?.image = Self.image(store.menuBarSymbol)
             item.button?.toolTip = store.applied.map { "Wallglobe – \($0.title)" } ?? "Wallglobe"
+            // A save or open panel takes the focus; the popover waits for it instead of closing
+            popover.behavior = store.holdingUI > 0 ? .applicationDefined : .transient
         } onChange: { [weak self] in
             Task { @MainActor in self?.update() }
         }
@@ -57,7 +59,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     func showPopover(settings: Bool = false) {
         guard let button = item.button else { return }
-        if popover.isShown { popover.performClose(nil) }
+        if popover.isShown { popover.close() }
         // Created for each opening and released on closing: nothing of the UI stays in memory
         let controller = NSHostingController(rootView: MenuView(showSettings: settings).environment(store))
         controller.sizingOptions = .preferredContentSize
@@ -65,17 +67,25 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         controller.view.window?.makeKey()
-        button.highlight(true)
+    }
+
+    /// Highlighted only now: the button un-highlights itself when the click (or menu) that opened it ends.
+    func popoverDidShow(_ notification: Notification) {
+        item.button?.highlight(true)
     }
 
     func popoverDidClose(_ notification: Notification) {
+        // A click right after closing may have shown it again already
+        guard !popover.isShown else { return }
         item.button?.highlight(false)
         popover.contentViewController = nil
     }
 
     private func showMenu() {
-        if popover.isShown { popover.performClose(nil) }
+        if popover.isShown { popover.close() }
+        store.updateShownWallpapers()
         let menu = NSMenu()
+        menu.autoenablesItems = false  // the items' enabled state is set here, not by AppKit
         if let applied = store.applied {
             let title = NSMenuItem(title: applied.title, action: nil, keyEquivalent: "")
             title.isEnabled = false

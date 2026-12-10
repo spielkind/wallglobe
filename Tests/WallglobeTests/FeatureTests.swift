@@ -25,9 +25,9 @@ nonisolated struct StubService: WallpaperService {
 
     init(defaults values: [String: Any] = [:]) {
         defaults = UserDefaults(suiteName: suite)!
-        // Never touch the real desktop: no automatic changes unless a test asks for them
-        defaults.register(defaults: ["autoChange": false])
-        defaults.register(defaults: values)
+        // Set in the suite, not registered: registered defaults are shared by the whole test process.
+        // Never touch the real desktop: no automatic changes unless a test asks for them.
+        for (key, value) in ["autoChange": false].merging(values, uniquingKeysWith: { $1 }) { defaults.set(value, forKey: key) }
     }
 
     var library: Library { Library(directory: directory.appending(path: "support")) }
@@ -143,8 +143,8 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
     @Test func archiveKeepsOneEntryPerImageNewestFirst() {
         let merged = Library.merged(
             [sample("a", day: "2026-12-01")], into: [sample("a"), sample("b", day: "2026-12-05"), sample("c", day: "2026-11-01")], limit: 2)
-        #expect(merged.map(\.name) == ["b", "a"])
-        #expect(merged[1].day == "2026-12-01", "the newer data wins")
+        #expect(merged.map(\.name) == ["a", "b"])
+        #expect(merged[0].day == "2026-12-09", "an archived image keeps its entry – its file is named after that day")
     }
 }
 
@@ -177,7 +177,8 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         let old = sample("old", day: "2026-11-01")
         store.toggleFavorite(old)
         let file = sandbox.folder.appending(path: old.fileName(uhd: true))
-        #expect(await eventually { FileManager.default.fileExists(atPath: file.path) })
+        // Wait until the download is recorded as Wallglobe's, not just until the file exists
+        try #require(await eventually { store.prefs.ownedFiles[file.standardizedFileURL.path(percentEncoded: false)] != nil })
 
         store.cleanUp()
         #expect(FileManager.default.fileExists(atPath: file.path), "a favorite is never cleaned up")
@@ -208,9 +209,9 @@ nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
         }
         #expect(try brightness(1) < brightness(0) - 0.15)
 
-        // An existing file is left alone
+        // An existing file is left alone and reported as not created (so it is never adopted as Wallglobe's)
         let identity = Desktop.fileIdentity(heic)
-        try await Dimming.makeAppearanceImage(from: jpeg, to: heic)
+        #expect(try await !Dimming.makeAppearanceImage(from: jpeg, to: heic))
         #expect(Desktop.fileIdentity(heic) == identity)
     }
 }

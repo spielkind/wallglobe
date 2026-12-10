@@ -42,15 +42,18 @@ xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" \
 /usr/libexec/PlistBuddy -c "Merge build/icon-info.plist" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 
-# Translations: the String Catalog becomes <lang>.lproj/Localizable.strings(dict)
-xcrun xcstringstool compile Resources/Localizable.xcstrings --output-directory "$APP/Contents/Resources"
+# Translations: the String Catalogs become <lang>.lproj/*.strings (UI texts and Siri/Spotlight phrases)
+for catalog in Resources/Localizable.xcstrings Resources/AppShortcuts.xcstrings; do
+  xcrun xcstringstool compile "$catalog" --output-directory "$APP/Contents/Resources"
+done
 
 # Shortcuts actions: Xcode extracts their metadata from the compiler's constant values at build time;
 # without Metadata.appintents the system doesn't know the app has any
 ARCH=${archs[1]}
-OBJECTS=$(find .build/out/Intermediates.noindex/Wallglobe.build/Release -type d -path "*/Wallglobe-p.build/Objects-normal/$ARCH" | head -1)
-find "$OBJECTS" -name '*.swiftconstvalues' > build/constvalues.txt
-[[ -s build/constvalues.txt ]] || { echo "error: no .swiftconstvalues for App Intents in $OBJECTS" >&2; exit 1; }
+# (the intermediates' location differs between Swift Build versions, so it is searched for)
+find .build -type f -name '*.swiftconstvalues' -path "*/Release/*" -path "*/Objects-normal/$ARCH/*" \
+  -path '*Wallglobe*' ! -path '*Tests*' ! -path '*testable*' > build/constvalues.txt
+[[ -s build/constvalues.txt ]] || { echo "error: no .swiftconstvalues for App Intents under .build" >&2; exit 1; }
 find "$PWD/Sources/Wallglobe" -name '*.swift' > build/sources.txt
 xcrun appintentsmetadataprocessor --force --quiet-warnings \
   --output "$APP/Contents/Resources" --module-name Wallglobe \
@@ -59,8 +62,11 @@ xcrun appintentsmetadataprocessor --force --quiet-warnings \
   --platform-family macOS --deployment-target 26.0 --target-triple "$ARCH-apple-macos26.0" \
   --binary-file "$APP/Contents/MacOS/Wallglobe" \
   --source-file-list build/sources.txt --swift-const-vals-list build/constvalues.txt
-grep -q SetImageOfTheDayIntent "$APP/Contents/Resources/Metadata.appintents/extract.actionsdata" \
-  || { echo "error: App Intents metadata is missing the actions" >&2; exit 1; }
+for intent in SetImageOfTheDayIntent SetRandomWallpaperIntent RefreshIntent FavoriteCurrentWallpaperIntent \
+  GetCurrentWallpaperIntent; do
+  grep -q "$intent" "$APP/Contents/Resources/Metadata.appintents/extract.actionsdata" \
+    || { echo "error: App Intents metadata is missing $intent" >&2; exit 1; }
+done
 
 # Local symbols aren't needed at runtime: about half the binary size
 strip -x "$APP/Contents/MacOS/Wallglobe"

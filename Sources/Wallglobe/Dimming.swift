@@ -8,10 +8,12 @@ import UniformTypeIdentifiers
 nonisolated enum Dimming {
     static let amount: CGFloat = 0.35
 
-    /// Writes the light/dark HEIC next to the JPEG (`…_dim.heic`) unless it exists already.
+    /// Writes the light/dark HEIC next to the JPEG (`…_dim.heic`) unless something is there already.
+    /// Returns whether it created the file (only then is it Wallglobe's).
+    @discardableResult
     @concurrent
-    static func makeAppearanceImage(from source: URL, to target: URL) async throws {
-        if FileManager.default.fileExists(atPath: target.path(percentEncoded: false)) { return }
+    static func makeAppearanceImage(from source: URL, to target: URL) async throws -> Bool {
+        if !Desktop.isMissing(target) { return false }
         guard let input = CGImageSourceCreateWithURL(source as CFURL, nil),
             let light = CGImageSourceCreateImageAtIndex(input, 0, nil),
             let dark = darkened(light)
@@ -27,6 +29,7 @@ nonisolated enum Dimming {
         CGImageDestinationAddImage(output, dark, options)
         guard CGImageDestinationFinalize(output) else { throw CocoaError(.fileWriteUnknown) }
         try Desktop.moveIntoPlace(partial, target)
+        return true
     }
 
     /// XMP `apple_desktop:apr`: a property list naming the light (`l`) and dark (`d`) image index.
