@@ -193,20 +193,64 @@ enum Desktop {
         _ = unlink(url.path(percentEncoded: false))
     }
 
+    /// Deletes files Wallglobe wrote (path → identity) off the main thread; returns the paths removed.
+    @concurrent
+    nonisolated static func removeOwnFiles(_ files: [String: String]) async -> Set<String> {
+        Set(files.filter { removeOwnFile(URL(filePath: $0.key), identity: $0.value) }.keys)
+    }
+
+    /// A private folder (0700) next to the files, where a file is moved before it is checked and deleted.
+    nonisolated static let trashName = ".wallglobe-trash"
+
     /// Deletes a file Wallglobe wrote – only if the path still is that very file (`identity`, see
-    /// `fileIdentity`) and a regular file. Checked right before deleting, relative to the open folder,
-    /// and never recursive: a folder or link someone put there meanwhile is never removed.
+    /// `fileIdentity`) and a regular file. Never recursive: a folder or link is never removed.
+    /// Checking and then deleting by name would leave a gap in which another file could take the name.
+    /// So the entry is first moved (atomically, relative to the open folder) into `trashName` and checked
+    /// there: only the recorded file is deleted, anything else is put back. `beforeMoving` is for tests.
     @discardableResult
-    nonisolated static func removeOwnFile(_ url: URL, identity: String) -> Bool {
+    nonisolated static func removeOwnFile(_ url: URL, identity: String, beforeMoving: () -> Void = {}) -> Bool {
         let folder = open(url.deletingLastPathComponent().path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard folder >= 0 else { return false }
         defer { close(folder) }
         let name = url.lastPathComponent
+        // Nothing is moved unless it looks like the recorded file
+        guard isFile(name, in: folder, identity: identity), let trash = openTrash(in: folder) else { return false }
+        defer {
+            close(trash)
+            _ = unlinkat(folder, trashName, AT_REMOVEDIR)  // only removed when empty
+        }
+        beforeMoving()
+        let staged = UUID().uuidString
+        guard renameatx_np(folder, name, trash, staged, UInt32(RENAME_EXCL)) == 0 else { return false }
+        if isFile(staged, in: trash, identity: identity) { return unlinkat(trash, staged, 0) == 0 }
+        // Another file took the name meanwhile: it goes back, untouched
+        if renameatx_np(trash, staged, folder, name, UInt32(RENAME_EXCL)) != 0 {
+            let code = errno
+            log.error("Could not put a file back from \(trashName, privacy: .public): \(code, privacy: .public)")
+        }
+        return false
+    }
+
+    /// Whether `name` in the open folder is a regular file with this identity (links are not followed).
+    nonisolated private static func isFile(_ name: String, in folder: Int32, identity: String) -> Bool {
         var info = stat()
-        guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0, (info.st_mode & S_IFMT) == S_IFREG,
-            "\(info.st_dev):\(info.st_ino)" == identity
-        else { return false }
-        return unlinkat(folder, name, 0) == 0
+        return fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 && (info.st_mode & S_IFMT) == S_IFREG
+            && "\(info.st_dev):\(info.st_ino)" == identity
+    }
+
+    /// Opens (or creates) `trashName` in the open folder – only a real folder of this user that nobody else
+    /// can access, never a link.
+    nonisolated private static func openTrash(in folder: Int32) -> Int32? {
+        if mkdirat(folder, trashName, 0o700) != 0, errno != EEXIST { return nil }
+        let trash = openat(folder, trashName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard trash >= 0 else { return nil }
+        var info = stat()
+        guard fstat(trash, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == geteuid(), info.st_mode & 0o077 == 0
+        else {
+            close(trash)
+            return nil
+        }
+        return trash
     }
 
     /// Removes temporary files (`.<own name>.<UUID>.partial`) a crash or a forced quit left behind while

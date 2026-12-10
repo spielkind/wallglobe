@@ -13,17 +13,24 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   when the menu bar icon is hidden.
 
 ### Fixed
-- After wake, background checks wait up to a minute for the network instead of failing at once and then
-  pausing for 10 minutes; a check that failed only for lack of network no longer counts as an attempt.
+- A background check that finds no network (e.g. right after wake) no longer counts as an attempt and pauses
+  checks for 10 minutes; it runs again as soon as the network is back. Background checks and downloads no
+  longer wait for a network, so a download held up by Low Data Mode can't block *Set as Wallpaper*, and
+  asking for an image that is being downloaded in the background starts your own download.
 - Choosing the current custom folder again no longer drops access to it; a folder on an external or network
   volume is picked up again once it is mounted, and resolving it never shows a prompt.
-- Cleanup only deletes files Wallglobe recorded itself, rechecks them right before deleting, never deletes a
-  folder, and deletes nothing when a history can't be read.
-- An unreadable archive or favorites file is no longer overwritten.
-- A download is recorded as Wallglobe's own before it gets its final name, so a crash can't orphan it;
-  leftover partial downloads are only removed once they are older than 10 minutes.
+- Cleanup only deletes files Wallglobe recorded itself, moves each one aside and checks it there before
+  deleting (a file that took its place meanwhile is put back), never deletes a folder, deletes nothing when
+  a history can't be read, and no longer forgets a file written while it ran.
+- An unreadable archive or favorites file is no longer overwritten; changing the favorites reads the file
+  again first and shows an error if it still can't be read, instead of silently not saving.
+- A download is recorded as Wallglobe's own before it gets its final name – also in a small journal that is
+  on disk at once – so a crash can't orphan it; leftover partial downloads are only removed once they are
+  older than 10 minutes.
 - A wallpaper that macOS can't report is no longer replaced automatically.
-- Moving the folder or a random pick no longer overrides a wallpaper you set in the meantime.
+- Moving the folder, a random pick or rotation no longer overrides a wallpaper you set in the meantime.
+- Switching folders back and forth no longer keeps an extra access to the first folder.
+- Closing the menu stops loading a 4K Spotlight preview that nothing else needs.
 - Two writes of the same image no longer show an error or skip dimming.
 - A cancelled download can no longer hang.
 - Sleep, display sleep and fast user switching are tracked separately, so a background instance stays quiet
@@ -31,21 +38,24 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Folder listing, copying, cleanup and library writes no longer block the menu.
 - The display menu follows displays being connected or rearranged.
 - Save and folder dialogs are no longer covered by the popover.
-- Arrow keys go to the focused control first; the gallery handles them only otherwise.
+- ← / → browse right after the menu opens; buttons keep their focus rings.
+- The actions row no longer cuts off longer translations of *Set as Wallpaper*.
 - Hiding the Dock icon no longer closes the popover on a slow machine.
 - A preview that finishes late no longer changes the cache of a closed gallery.
-- `swift run` uses a temporary folder and never changes the desktop.
-- German: “Als Hintergrundbild”, “Setze ein zufälliges Hintergrundbild”.
+- `swift run` uses temporary settings and a folder of its own per run and never changes the desktop.
+- German: fixed two translations.
 
 ### Security
-- Releases verify the exact ZIP they ship: both architectures, strict signature, designated requirement,
-  entitlements, hardened runtime, resources, Siri phrases and a launch test.
+- Releases verify the exact ZIP they ship: both architectures, and for each of them the signature,
+  designated requirement, entitlements and hardened runtime; resources, Siri phrases and a launch test that
+  quits only its own process and fails if the app doesn't quit.
+- A full re-run of the release workflow uses its own build, not the first attempt's.
 - The release gate requires a successful CI run for the tagged commit; a re-run takes the cask checksum from
   the published asset.
 - Xcode is pinned in all workflows; zizmor also runs online in CI.
 
 ### Changed
-- CI runs on `main` are never cancelled by a newer push.
+- CI runs on `main` are never cancelled or replaced by a newer push.
 - The installer in `scripts/build.sh` keeps the old app until the new one has started.
 - `brew uninstall --zap` no longer lists a group container Wallglobe never used.
 

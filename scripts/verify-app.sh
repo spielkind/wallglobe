@@ -6,7 +6,7 @@
 # identifier, entitlements exactly as in Resources/Wallglobe.entitlements), Info.plist, resources,
 # App Intents metadata and the translations of the Siri/Spotlight phrases.
 # --launch also starts the app (a menu bar item appears), checks that it keeps running for 30 s and
-# quits it – meant for CI.
+# that it quits on SIGTERM – meant for CI.
 # Env: ARCHS (default: "arm64 x86_64"), VERSION (if set, CFBundleShortVersionString must match)
 set -euo pipefail
 
@@ -16,8 +16,9 @@ if [[ $# -ne 1 || ! -e "$1" ]]; then
   echo "usage: $0 [--launch] <Wallglobe.app | Wallglobe-<version>.zip>" >&2
   exit 2
 fi
-input=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-cd "$(dirname "$0")/.."
+# Physical paths (no symlinks such as /tmp → /private/tmp), so the process is found by its path below
+input=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+cd "$(cd "$(dirname "$0")/.." && pwd -P)"
 
 fail() { echo "error: $*" >&2; exit 1; }
 
@@ -62,18 +63,19 @@ actual_archs=$(xcrun lipo -archs "$contents/MacOS/Wallglobe")
 [[ $(wc -w <<<"$actual_archs") -eq ${#expected_archs[@]} ]] \
   || fail "binary has architectures '$actual_archs', expected '${expected_archs[*]}'"
 
-# Signature
+# Signature – each architecture's slice has its own; `codesign -d` shows only one unless asked
 codesign --verify --strict --deep --verbose=2 "$app"
-info=$(codesign -d --verbose=2 "$app" 2>&1)
-grep -Fxq "Identifier=$bundle_id" <<<"$info" || fail "signing identifier is not $bundle_id"
-grep -Fxq "Signature=adhoc" <<<"$info" || fail "not signed ad hoc"
-flags=$(sed -n 's/^CodeDirectory .* flags=0x[0-9a-f]*(\([^)]*\)).*/\1/p' <<<"$info")
-[[ ",$flags," == *,runtime,* ]] || fail "hardened runtime is off (flags: $flags)"
-requirement=$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')
-[[ "$requirement" == "identifier \"$bundle_id\"" ]] \
-  || fail "designated requirement is '$requirement', expected 'identifier \"$bundle_id\"'"
-SIGNED_ENTITLEMENTS=$(codesign -d --entitlements - --xml "$app" 2>/dev/null) python3 - Resources/Wallglobe.entitlements \
-  <<'EOF' || fail "entitlements differ from Resources/Wallglobe.entitlements"
+for arch in "${expected_archs[@]}"; do
+  info=$(codesign -d --verbose=2 --architecture "$arch" "$app" 2>&1)
+  grep -Fxq "Identifier=$bundle_id" <<<"$info" || fail "$arch: signing identifier is not $bundle_id"
+  grep -Fxq "Signature=adhoc" <<<"$info" || fail "$arch: not signed ad hoc"
+  flags=$(sed -n 's/^CodeDirectory .* flags=0x[0-9a-f]*(\([^)]*\)).*/\1/p' <<<"$info")
+  [[ ",$flags," == *,runtime,* ]] || fail "$arch: hardened runtime is off (flags: $flags)"
+  requirement=$(codesign -d -r- --architecture "$arch" "$app" 2>&1 | sed -n 's/^designated => //p')
+  [[ "$requirement" == "identifier \"$bundle_id\"" ]] \
+    || fail "$arch: designated requirement is '$requirement', expected 'identifier \"$bundle_id\"'"
+  SIGNED_ENTITLEMENTS=$(codesign -d --entitlements - --xml --architecture "$arch" "$app" 2>/dev/null) \
+    python3 - Resources/Wallglobe.entitlements <<'EOF' || fail "$arch: entitlements differ from Resources/Wallglobe.entitlements"
 import os, plistlib, sys
 signed = os.environ["SIGNED_ENTITLEMENTS"]
 signed = plistlib.loads(signed.encode()) if signed else {}
@@ -82,6 +84,7 @@ if signed != expected:
     print(f"signed:   {signed}\nexpected: {expected}", file=sys.stderr)
     sys.exit(1)
 EOF
+done
 
 # App Intents metadata: every intent is there, and every Siri/Spotlight phrase names the app and is
 # translated (with the app name) in every language the bundle ships
@@ -121,18 +124,24 @@ echo "✓ $(basename "$input") (${expected_archs[*]}, ad hoc, runtime, $bundle_i
 
 if [[ "$launch" == 1 ]]; then
   # The packaged app starts, sets itself up and keeps running (catches crashes and an app that quits by
-  # itself); it is then quit like at logout
+  # itself). Only this copy's process is quit – found by its path, never an installed Wallglobe by its
+  # bundle identifier – with SIGTERM, and it must be gone within 5 s.
   binary=$contents/MacOS/Wallglobe
   open "$app"
   sleep 30
-  pid=$(pgrep -f "^$binary" || true)
+  pid=$(pgrep -f "^$binary( |$)" || true)
   if [[ -z "$pid" ]]; then
     echo "error: Wallglobe is not running 30 s after launch" >&2
     log show --last 2m --predicate 'process == "Wallglobe"' --style compact | tail -40 || true
     find ~/Library/Logs/DiagnosticReports -iname "*wallglobe*" -print 2>/dev/null || true
     exit 1
   fi
-  xargs kill <<<"$pid"
-  for _ in {1..20}; do pgrep -qf "^$binary" || break; sleep 0.25; done
+  [[ $(wc -l <<<"$pid") -eq 1 ]] || fail "more than one process runs $binary: $(tr '\n' ' ' <<<"$pid")"
+  kill -TERM "$pid"
+  for _ in {1..20}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+    fail "Wallglobe did not quit within 5 s of SIGTERM"
+  fi
   echo "✓ launched and quit $(basename "$input")"
 fi

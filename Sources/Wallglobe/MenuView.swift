@@ -58,8 +58,9 @@ private struct Gallery: View {
     @Environment(WallpaperStore.self) private var store
     /// Loading a preview on request; cancelled when the menu closes.
     @State private var previewTask: Task<Void, Never>?
-    /// The gallery takes the arrow keys only while it has the focus, not from a focused control.
+    /// The preview takes the keyboard focus when the gallery appears, so ← / → browse right away.
     @FocusState private var focused: Bool
+    @Environment(\.controlActiveState) private var controlActiveState
 
     var body: some View {
         @Bindable var store = store
@@ -86,11 +87,11 @@ private struct Gallery: View {
                 actions(wallpaper)
             }
             .task(id: [wallpaper.id, String(store.menuOpenCount), store.collection.rawValue]) { await store.preview(for: wallpaper) }
-            .focusable()
-            .focusEffectDisabled()
-            .focused($focused)
             .defaultFocus($focused, true)
-            .onAppear { focused = true }
+            // Once the popover or window is key – focus set before that is lost
+            .onAppear { DispatchQueue.main.async { focused = true } }
+            .onChange(of: controlActiveState) { _, state in if state == .key { focused = true } }
+            // Arrive here from the focused preview, or from a focused button or text that doesn't use them
             .onKeyPress(.leftArrow) { page(1, enabled: store.canShowOlder) }
             .onKeyPress(.rightArrow) { page(-1, enabled: store.canShowNewer) }
             .onDisappear { previewTask?.cancel() }
@@ -109,6 +110,10 @@ private struct Gallery: View {
         Rectangle()
             .fill(.quaternary)
             .frame(width: Layout.previewWidth, height: Layout.previewWidth * 9 / 16)
+            // The paging target: focusable without a ring (it isn't a control); the buttons keep theirs
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focused)
             .overlay {
                 if let image = store.previews[wallpaper.id] {
                     Image(nsImage: image).resizable().scaledToFill().transition(.opacity)
@@ -197,10 +202,13 @@ private struct Gallery: View {
     private func actions(_ wallpaper: Wallpaper) -> some View {
         HStack(spacing: 6) {
             // Uses the desktop state the store read on opening the menu and after changes – no live query per redraw
+            // The title may shrink a little rather than be cut off (longer in German)
             if store.isOnDesktop(wallpaper) {
                 Label("Current wallpaper", systemImage: "checkmark").foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
             } else {
                 Button("Set as Wallpaper") { store.applyCurrent() }
+                    .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                     .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(store.isApplying)
@@ -221,19 +229,23 @@ private struct Gallery: View {
                 .help("Set on one display")
                 .accessibilityLabel("Set on one display")
             }
-            Spacer()
+            Spacer(minLength: 0)
             if store.busy { ProgressView().controlSize(.small) }
-            iconButton("sun.max", "Set Image of the Day") { Task { await store.applyNewest() } }
-            iconButton("shuffle", "Random Wallpaper") { Task { await store.applyRandom() } }
-            iconButton("arrow.up.left.and.arrow.down.right", "Open full size") { Task { await store.openFullSize() } }
-            iconButton("info.circle", "Learn more") { store.openInfo() }
-                .disabled(wallpaper.infoURL == nil)
-            iconButton("square.and.arrow.down", "Save a copy… (⌘S)") { Task { await store.saveCopy() } }
-                .keyboardShortcut("s")
-            iconButton("folder", "Show in Finder") { Task { await store.revealInFinder() } }
-            iconButton("arrow.clockwise", "Refresh now (⌘R)") { store.refresh(force: true) }
-                .keyboardShortcut("r")
-                .disabled(store.refreshing)
+            // Close together: seven icons, the title and the display menu share the width
+            HStack(spacing: 2) {
+                iconButton("sun.max", "Set Image of the Day") { Task { await store.applyNewest() } }
+                iconButton("shuffle", "Random Wallpaper") { Task { await store.applyRandom() } }
+                iconButton("arrow.up.left.and.arrow.down.right", "Open full size") { Task { await store.openFullSize() } }
+                iconButton("info.circle", "Learn more") { store.openInfo() }
+                    .disabled(wallpaper.infoURL == nil)
+                iconButton("square.and.arrow.down", "Save a copy… (⌘S)") { Task { await store.saveCopy() } }
+                    .keyboardShortcut("s")
+                iconButton("folder", "Show in Finder") { Task { await store.revealInFinder() } }
+                iconButton("arrow.clockwise", "Refresh now (⌘R)") { store.refresh(force: true) }
+                    .keyboardShortcut("r")
+                    .disabled(store.refreshing)
+            }
+            .fixedSize()
         }
         .font(.callout)
     }

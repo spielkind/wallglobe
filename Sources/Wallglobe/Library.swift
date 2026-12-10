@@ -59,9 +59,26 @@ final class Library {
     }
 
     var favorites: [Wallpaper] {
-        get { read(directory.appending(path: "favorites.json")) ?? [] }
-        set { write(newValue, to: directory.appending(path: "favorites.json")) }
+        get { read(directory.appending(path: Self.favoritesName)) ?? [] }
+        set { write(newValue, to: directory.appending(path: Self.favoritesName)) }
     }
+
+    /// The favorites file exists but its last read failed: changes can't be saved until it is read again.
+    var favoritesUnreadable: Bool { unreadable.contains(Self.favoritesName) }
+
+    /// Reads the favorites again, off the main thread (after a failed read). `nil`: still unreadable.
+    func reloadFavorites() async -> [Wallpaper]? {
+        let items = await Self.loadInBackground(directory.appending(path: Self.favoritesName))
+        if items == nil {
+            unreadable.insert(Self.favoritesName)
+        } else {
+            unreadable.remove(Self.favoritesName)
+        }
+        return items
+    }
+
+    @concurrent
+    nonisolated private static func loadInBackground(_ url: URL) async -> [Wallpaper]? { io.sync { load(url) } }
 
     var archive: [Wallpaper] {
         get {
@@ -97,6 +114,7 @@ final class Library {
     }
 
     nonisolated private static let archiveName = "archive.json"
+    nonisolated private static let favoritesName = "favorites.json"
 
     private func historyFile(_ source: Source, _ market: String) -> URL {
         directory.appending(path: "\(source.rawValue)-\(market).json")
@@ -156,6 +174,77 @@ final class Library {
             }
         }
         return true
+    }
+}
+
+extension Library {
+    nonisolated static let journalName = "pending-owned.json"
+
+    /// Files Wallglobe is about to give their final name (path → identity), synced to disk before that
+    /// happens. `ownedFiles` lives in UserDefaults, which the system writes later: a crash right after a
+    /// download could lose the record, and the file would never be cleaned up. At the next launch the
+    /// entries whose file is still there are taken over (see `WallpaperStore.reconcileOwnershipJournal`).
+    /// `removing` drops entries only if they still have that identity.
+    @concurrent
+    nonisolated static func updateJournal(in directory: URL, adding: [String: String] = [:], removing: [String: String] = [:]) async {
+        io.sync {
+            let url = directory.appending(path: journalName)
+            var entries = loadJournal(url)
+            let before = entries
+            entries.merge(adding) { $1 }
+            for (path, identity) in removing where entries[path] == identity { entries[path] = nil }
+            guard entries != before else { return }
+            do {
+                if entries.isEmpty {
+                    guard unlink(url.path(percentEncoded: false)) == 0 || errno == ENOENT else { throw CocoaError(.fileWriteUnknown) }
+                } else {
+                    try writeDurably(JSONEncoder().encode(entries), to: url)
+                }
+            } catch {
+                log.error("Saving \(journalName, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
+            }
+        }
+    }
+
+    @concurrent
+    nonisolated static func readJournal(in directory: URL) async -> [String: String] {
+        io.sync { loadJournal(directory.appending(path: journalName)) }
+    }
+
+    /// Missing, unreadable or broken: empty (the entries only add durability to `ownedFiles`).
+    nonisolated private static func loadJournal(_ url: URL) -> [String: String] {
+        var info = stat()
+        guard stat(url.path(percentEncoded: false), &info) == 0, info.st_size <= maxFileBytes, let data = try? Data(contentsOf: url)
+        else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    /// Writes a temporary file, syncs it to disk and renames it over `url`; then syncs the folder, so the
+    /// rename is on disk, too.
+    nonisolated private static func writeDurably(_ data: Data, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        guard FileManager.default.createFile(atPath: temporary.path(percentEncoded: false), contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            let handle = try FileHandle(forWritingTo: temporary)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            guard rename(temporary.path(percentEncoded: false), url.path(percentEncoded: false)) == 0 else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        } catch {
+            _ = unlink(temporary.path(percentEncoded: false))
+            throw error
+        }
+        let folder = open(directory.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        if folder >= 0 {
+            _ = fsync(folder)
+            close(folder)
+        }
     }
 }
 

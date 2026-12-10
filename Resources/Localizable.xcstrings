@@ -281,6 +281,16 @@
         }
       }
     },
+    "Favorites can't be changed: the favorites file can't be read.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Favoriten können nicht geändert werden: Die Favoritendatei ist nicht lesbar."
+          }
+        }
+      }
+    },
     "Folder": {
       "localizations": {
         "de": {

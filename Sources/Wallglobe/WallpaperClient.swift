@@ -52,9 +52,10 @@ nonisolated struct WallpaperClient: WallpaperService {
 
     /// User actions: wait for the network (e.g. right after wake) for up to 5 minutes.
     let session = makeSession(waitForNetwork: true, timeout: 300)
-    /// Background checks: wait for the network (e.g. right after wake) for at most a minute, then try
-    /// again at the next due check.
-    let backgroundSession = makeSession(waitForNetwork: true, timeout: 60)
+    /// Background checks and downloads don't wait: without a usable network (none yet after wake, or only
+    /// Low Data Mode or an expensive one for images) they fail at once with an offline error, which doesn't
+    /// count as an attempt; the store checks again when the network comes back. At most a minute each.
+    let backgroundSession = makeSession(waitForNetwork: false, timeout: 60)
 
     private static func makeSession(waitForNetwork: Bool, timeout: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
@@ -80,7 +81,8 @@ nonisolated struct WallpaperClient: WallpaperService {
         return error.networkUnavailableReason != nil || codes.contains(error.code)
     }
 
-    /// No network at all: nothing reached the server, so it doesn't count as an attempt.
+    /// No (usable) network: nothing reached the server, so it doesn't count as an attempt. Includes a
+    /// background request that isn't allowed on the current network (Low Data Mode, expensive).
     static func isOffline(_ error: Error) -> Bool {
         guard let error = error as? URLError else { return false }
         return error.code == .notConnectedToInternet || error.networkUnavailableReason != nil

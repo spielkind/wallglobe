@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import Observation
 import ServiceManagement
 
@@ -115,6 +116,9 @@ final class WallpaperStore {
     private(set) var folderWarning: String?
     private(set) var previews: [String: NSImage] = [:]
     private(set) var failedPreviews: Set<String> = []
+    /// Images without a small preview (Spotlight) whose full image isn't downloaded yet – found when the
+    /// preview was asked for, so the view needs no file check per redraw.
+    private(set) var awaitingPreviewDownload: Set<String> = []
     /// What the screens show right now (refreshed on events, not on every redraw); `nil`: unreadable.
     private(set) var shownWallpapers: [URL?] = []
     /// While > 0 (an open or save panel is up, the Dock icon is being switched), the popover and the
@@ -170,9 +174,18 @@ final class WallpaperStore {
     /// (Low Data Mode, cancelled on sleep) only if all merged requests were.
     @ObservationIgnored private var pendingRefresh: (force: Bool, applyNewest: Bool, automatic: Bool)?
     @ObservationIgnored private var automaticRefreshRunning = false
-    @ObservationIgnored private var downloads: [String: Task<URL?, Never>] = [:]
-    /// Downloads started by background work (cancelled when the Mac goes to sleep).
-    @ObservationIgnored private var automaticDownloads: Set<String> = []
+    /// A running download, shared by everyone who asks for the same image and size.
+    private struct Download {
+        let token: UUID
+        let task: Task<URL?, Never>
+        /// Started by background work: cancelled when the Mac goes to sleep, replaced when the user asks for it.
+        let automatic: Bool
+        /// Also wanted for something other than a preview (applying, a favorite, …).
+        var pinned: Bool
+        /// Previews waiting for it; when the last one is cancelled (the menu closed) and it isn't pinned, it stops.
+        var previewWaiters = 0
+    }
+    @ObservationIgnored private var downloads: [String: Download] = [:]
     @ObservationIgnored private var scopedFolder: URL?
     @ObservationIgnored private var scheduler: NSBackgroundActivityScheduler?
     @ObservationIgnored private var rotationScheduler: NSBackgroundActivityScheduler?
@@ -182,6 +195,12 @@ final class WallpaperStore {
     /// Files between being recorded as Wallglobe's and appearing under their name (path → writers).
     @ObservationIgnored private var writing: [String: Int] = [:]
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
+    /// Files being deleted by the cleanup (off the main actor); downloads and writes wait for it.
+    @ObservationIgnored private var deletion: Task<Set<String>, Never>?
+    /// Files that got their name since the cleanup's last scan started (see `runCleanUp`).
+    @ObservationIgnored private var publishedSinceScan: Set<String> = []
+    /// Watches for the network coming back: a background check that found none is retried then.
+    @ObservationIgnored private var networkTask: Task<Void, Never>?
     @ObservationIgnored private var cleanupAgain = false
     /// Releases the hold of a Dock icon switch (see `applyDockPolicy`).
     @ObservationIgnored private var dockSwitchHold: (observer: NSObjectProtocol, fallback: Task<Void, Never>)?
@@ -220,6 +239,7 @@ final class WallpaperStore {
         resolveFolder()
         let folder = folder
         Task { await Desktop.removeStalePartials(in: folder) }
+        Task { await reconcileOwnershipJournal() }
         // Images seen before the archive existed keep their titles
         library.addToArchive((library.allHistories() ?? []) + favorites)
         applied = prefs.string(.appliedID).flatMap(wallpaper(withID:))
@@ -305,6 +325,15 @@ final class WallpaperStore {
             store.updateDisplays()
             store.scheduleReapply()
         }
+        // Background checks don't wait for a network; when it comes back, a due check runs
+        networkTask = Task { [weak self] in
+            var wasAvailable = true
+            for await path in NWPathMonitor() {
+                let available = path.status == .satisfied
+                if available, !wasAvailable { self?.refresh(automatic: true) }
+                wasAvailable = available
+            }
+        }
     }
 
     private func resumeAutomaticWork() {
@@ -316,7 +345,7 @@ final class WallpaperStore {
 
     private func pauseAutomaticWork() {
         reapplyTask?.cancel()
-        for key in automaticDownloads { downloads[key]?.cancel() }
+        for download in downloads.values where download.automatic { download.task.cancel() }
         if automaticRefreshRunning {
             refreshTask?.cancel()
             refreshTask = nil
@@ -567,9 +596,7 @@ final class WallpaperStore {
     }
 
     /// Spotlight has no small previews; its 4K image (~4 MB) is only loaded when asked for.
-    func needsPreviewDownload(_ wallpaper: Wallpaper) -> Bool {
-        wallpaper.thumbnailURL == nil && cachedFile(for: wallpaper, uhd: false) == nil
-    }
+    func needsPreviewDownload(_ wallpaper: Wallpaper) -> Bool { awaitingPreviewDownload.contains(wallpaper.id) }
 
     func preview(for wallpaper: Wallpaper, download: Bool = false) async {
         guard previews[wallpaper.id] == nil else { return }
@@ -579,9 +606,12 @@ final class WallpaperStore {
             if let thumbnail = wallpaper.thumbnailURL {
                 data = try? await client.getImage(thumbnail, automatic: false)
             } else if download {
-                // The full image is cached, so applying it later needs no second download
-                file = await ensureDownloaded(wallpaper)
+                awaitingPreviewDownload.remove(wallpaper.id)
+                // The full image is cached, so applying it later needs no second download. Stops when the
+                // menu closes, unless something else needs the image, too.
+                file = await ensureDownloaded(wallpaper, forPreview: true)
             } else {
+                awaitingPreviewDownload.insert(wallpaper.id)
                 return
             }
         }
@@ -614,6 +644,7 @@ final class WallpaperStore {
         let ids = Set(history.map(\.id) + favorites.map(\.id))
         previews = previews.filter { ids.contains($0.key) }
         failedPreviews.formIntersection(ids)
+        awaitingPreviewDownload.formIntersection(ids)
     }
 
     // MARK: Favorites
@@ -622,7 +653,35 @@ final class WallpaperStore {
 
     /// Favorites are downloaded right away and never cleaned up, so they stay available offline.
     func toggleFavorite(_ wallpaper: Wallpaper) {
-        if isFavorite(wallpaper) {
+        let add = !isFavorite(wallpaper)
+        if library.favoritesUnreadable {
+            Task { await setFavorite(wallpaper, add) }
+        } else {
+            changeFavorite(wallpaper, add: add)
+        }
+    }
+
+    /// Adds or removes a favorite. If the favorites file couldn't be read before, it is read again first and
+    /// the change made to what it holds; while it stays unreadable nothing changes and an error is shown.
+    @discardableResult
+    func setFavorite(_ wallpaper: Wallpaper, _ add: Bool) async -> Bool {
+        if library.favoritesUnreadable {
+            guard let stored = await library.reloadFavorites() else {
+                errorMessage = String(localized: "Favorites can't be changed: the favorites file can't be read.")
+                return false
+            }
+            favorites = stored
+            if collection == .favorites {
+                if favorites.isEmpty { collection = .recent } else { index = min(index, favorites.count - 1) }
+            }
+            prunePreviews()
+        }
+        if isFavorite(wallpaper) != add { changeFavorite(wallpaper, add: add) }
+        return true
+    }
+
+    private func changeFavorite(_ wallpaper: Wallpaper, add: Bool) {
+        if !add {
             let selected = current?.id
             favorites.removeAll { $0.id == wallpaper.id }
             library.favorites = favorites
@@ -696,7 +755,10 @@ final class WallpaperStore {
     /// A random image that is already downloaded – works offline. Falls back to the recent images.
     @discardableResult
     func applyRandom() async -> Bool {
+        let started = applySequence
         let downloaded = await pool(.downloaded)
+        // Another image was set while the folder was being listed: that choice wins
+        guard applySequence == started else { return false }
         let picks = randomPicks(from: randomPool(downloaded: downloaded))
         guard !picks.isEmpty else { return false }
         let sequence = applySequence + 1
@@ -728,12 +790,17 @@ final class WallpaperStore {
         else { return }
         // Not while the new image of the day is being fetched or set – it has priority
         guard !refreshing, !isApplying else { return }
+        let revision = rotationRevision, last = prefs.date(.lastRotation), sequence = applySequence, generation = generation
         // Downloaded images first: rotation then works offline and right after wake, before the network is back
-        let pool = await pool(rotationPool)
-        guard rotation > 0, sessionActive, !refreshing, !isApplying else { return }
+        let (pool, downloadedIDs) = await listedPool(rotationPool)
+        // Settings changed, an image was set or rotation ran while the folder was being listed: that wins
+        guard rotation > 0, sessionActive, !refreshing, !isApplying, revision == rotationRevision, sequence == applySequence,
+            generation == self.generation, prefs.date(.lastRotation) == last,
+            Plan.isRotationDue(last: last, interval: TimeInterval(rotation * 60), now: .now)
+        else { return }
         let count = perDisplay ? NSScreen.screens.count : 1
         let onScreen = Set(pool.filter(isShown).map(\.id))
-        let downloaded = pool.filter { cachedFile(for: $0, uhd: false) != nil }
+        let downloaded = pool.filter { downloadedIDs.contains($0.id) }
         // Enough downloaded images that aren't on screen: use those; otherwise the whole pool (downloads)
         let unseenDownloaded = downloaded.filter { !onScreen.contains($0.id) }
         // Downloaded images not on screen first, then others not on screen (they may need a download)
@@ -755,16 +822,20 @@ final class WallpaperStore {
     }
 
     /// Images to rotate through. "Downloaded" are those in the archive with a file in the folder.
-    func pool(_ pool: RotationPool) async -> [Wallpaper] {
-        switch pool {
-        case .recent: return history
-        case .favorites: return favorites
-        case .downloaded:
-            // One folder listing instead of a file check per archived image, off the main thread (the
-            // folder may be on a network drive)
-            let names = await Desktop.fileNames(in: folder)
-            return library.archive.filter { $0.fileNames.contains(where: names.contains) }
-        }
+    func pool(_ pool: RotationPool) async -> [Wallpaper] { await listedPool(pool).images }
+
+    /// The pool and which of its images have a file in the folder – from one folder listing off the main
+    /// thread instead of a file check per image (the folder may be on a network drive).
+    private func listedPool(_ pool: RotationPool) async -> (images: [Wallpaper], downloaded: Set<String>) {
+        let names = await Desktop.fileNames(in: folder)
+        let isDownloaded = { (wallpaper: Wallpaper) in wallpaper.fileNames.contains(where: names.contains) }
+        let images =
+            switch pool {
+            case .recent: history
+            case .favorites: favorites
+            case .downloaded: library.archive.filter(isDownloaded)
+            }
+        return (images, Set(images.filter(isDownloaded).map(\.id)))
     }
 
     func saveCopy() async {
@@ -815,7 +886,7 @@ final class WallpaperStore {
 
     /// Adds a favorite and waits until it is downloaded (for Shortcuts).
     func addFavorite(_ wallpaper: Wallpaper) async -> Bool {
-        if !isFavorite(wallpaper) { toggleFavorite(wallpaper) }
+        guard await setFavorite(wallpaper, true) else { return false }
         return await ensureDownloaded(wallpaper, anySize: true) != nil
     }
 
@@ -1074,24 +1145,55 @@ final class WallpaperStore {
         }
     }
 
+    /// `forPreview`: stops when the waiting preview is cancelled (the menu closed) and nothing else needs it.
     private func ensureDownloaded(
-        _ wallpaper: Wallpaper, automatic: Bool = false, anySize: Bool = false, quiet: Bool = false
+        _ wallpaper: Wallpaper, automatic: Bool = false, anySize: Bool = false, quiet: Bool = false, forPreview: Bool = false
     ) async -> URL? {
+        await waitForDeletion()
         let uhd = uhd
         if anySize, let file = cachedFile(for: wallpaper, uhd: false) { return file }
         if let file = cachedFile(for: wallpaper, uhd: uhd) { return file }
         let key = "\(wallpaper.id)-\(uhd)"
-        if let running = downloads[key] {
-            if !automatic { automaticDownloads.remove(key) }  // now also wanted by the user
-            return await running.value
+        var download: Download
+        if let running = downloads[key], automatic || !running.automatic {
+            download = running
+        } else {
+            // A background download may not use Low Data Mode or an expensive network and doesn't wait for
+            // one: the user's request replaces it
+            downloads[key]?.task.cancel()
+            download = startDownload(wallpaper, key: key, uhd: uhd, automatic: automatic, quiet: quiet)
         }
-        if automatic { automaticDownloads.insert(key) }
-        let generation = generation
-        let task = Task<URL?, Never> {
-            defer {
-                downloads[key] = nil
-                automaticDownloads.remove(key)
+        if forPreview { download.previewWaiters += 1 } else { download.pinned = true }
+        downloads[key] = download
+        let token = download.token, task = download.task
+        let file: URL?
+        if forPreview {
+            file = await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                Task { @MainActor in self.previewLeft(key, token) }
             }
+        } else {
+            file = await task.value
+        }
+        if let file { return file }
+        // 4K wanted but not available (offline): an HD copy on disk is better than nothing
+        return cachedFile(for: wallpaper, uhd: false)
+    }
+
+    /// A preview stopped waiting for a download: the last one cancels it, unless something else needs it.
+    private func previewLeft(_ key: String, _ token: UUID) {
+        guard var download = downloads[key], download.token == token else { return }
+        download.previewWaiters -= 1
+        downloads[key] = download
+        if download.previewWaiters <= 0, !download.pinned { download.task.cancel() }
+    }
+
+    private func startDownload(_ wallpaper: Wallpaper, key: String, uhd: Bool, automatic: Bool, quiet: Bool) -> Download {
+        let generation = generation
+        let token = UUID()
+        let task = Task<URL?, Never> {
+            defer { if downloads[key]?.token == token { downloads[key] = nil } }
             do {
                 let (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic)
                 // The folder may have changed while downloading; write to the current one
@@ -1109,10 +1211,7 @@ final class WallpaperStore {
                 return nil
             }
         }
-        downloads[key] = task
-        // 4K wanted but not available (offline): an HD copy on disk is better than nothing
-        if let file = await task.value { return file }
-        return cachedFile(for: wallpaper, uhd: false)
+        return Download(token: token, task: task, automatic: automatic, pinned: false)
     }
 
     /// The key of a file in `ownedFiles`.
@@ -1122,20 +1221,60 @@ final class WallpaperStore {
     /// between leaves no file of ours unrecorded. `make` writes the temporary file (`nil`: something is
     /// at `file` already). Returns whether the file at `file` is Wallglobe's now: written here, or by
     /// another of its writers that finished first (same image, both sizes or dimming at once).
+    /// The record is also written to a journal that is on disk before the file gets its name (UserDefaults
+    /// are saved later by the system, see `Library.updateJournal`).
     private func writeOwned(_ file: URL, _ make: () async throws -> (partial: URL, identity: String)?) async throws -> Bool {
+        await waitForDeletion()
         let path = Self.ownedKey(file)
         guard let (partial, identity) = try await make() else { return isRecordedOwnFile(file) }
         let previous = prefs.ownedFiles[path]
         prefs.ownedFiles[path] = identity
         writing[path, default: 0] += 1
         defer { writing[path] = writing[path].flatMap { $0 > 1 ? $0 - 1 : nil } }
+        let journal = library.directory
+        await Library.updateJournal(in: journal, adding: [path: identity])
         do {
             try await Desktop.publish(partial, to: file)
+            publishedSinceScan.insert(path)
+            await Library.updateJournal(in: journal, removing: [path: identity])
             return true
         } catch {
+            await Library.updateJournal(in: journal, removing: [path: identity])
             if prefs.ownedFiles[path] == identity { prefs.ownedFiles[path] = previous }
             if (error as? CocoaError)?.code == .fileWriteFileExists, isRecordedOwnFile(file) { return true }
             throw error
+        }
+    }
+
+    /// Takes over the journal's entries (see `writeOwned`) whose file is still there and has the recorded
+    /// identity – the record of a crash right after publishing – then clears them.
+    func reconcileOwnershipJournal() async {
+        let journal = library.directory
+        let pending = await Library.readJournal(in: journal)
+        guard !pending.isEmpty else { return }
+        let confirmed = await Self.confirmedFiles(pending)
+        // Entries of files being written right now are the writers' business
+        let settled = pending.filter { writing[$0.key] == nil }
+        var owned = prefs.ownedFiles
+        for (path, identity) in confirmed where settled[path] != nil { owned[path] = identity }
+        if owned != prefs.ownedFiles { prefs.ownedFiles = owned }
+        await Library.updateJournal(in: journal, removing: settled)
+    }
+
+    /// The entries whose path is one of Wallglobe's file names and still that very file.
+    @concurrent
+    nonisolated private static func confirmedFiles(_ entries: [String: String]) async -> [String: String] {
+        entries.filter { path, identity in
+            let url = URL(filePath: path)
+            return Desktop.isOwnFileName(url.lastPathComponent) && Desktop.fileIdentity(url) == identity
+        }
+    }
+
+    /// Waits while the cleanup deletes files – a file it is about to delete must not be used or replaced.
+    private func waitForDeletion() async {
+        while let task = deletion {
+            _ = await task.value
+            if deletion == task { break }
         }
     }
 
@@ -1170,16 +1309,12 @@ final class WallpaperStore {
     }
 
     private func runCleanUp() async {
-        let scanned = prefs.ownedFiles
+        publishedSinceScan.removeAll()
         // Off the main thread: a file check per recorded file and the stored histories (the folder may
         // be on a network drive)
-        let scan = await Self.scan(owned: scanned, historiesIn: keepArchive ? nil : library.directory)
+        let scan = await Self.scan(owned: prefs.ownedFiles, historiesIn: keepArchive ? nil : library.directory)
         // Rechecked here: files may have been written, applied or recorded meanwhile
-        let latest = prefs.ownedFiles
-        var owned = latest
-        // Forget entries whose file is gone or was replaced by another file (unless being written
-        // right now); keep them while the folder itself is unavailable (unmounted, access lost)
-        for (path, identity) in scan.gone where owned[path] == identity && writing[path] == nil { owned[path] = nil }
+        var removable: [String: String] = [:]
         // Nothing is deleted on an incomplete picture: a history or the favorites that can't be read
         // might name the file, and an image being set might be one of them
         if !keepArchive, let histories = scan.histories, !library.hasUnreadableLists, !isApplying {
@@ -1194,15 +1329,32 @@ final class WallpaperStore {
                 return url.deletingLastPathComponent().appending(path: name(url.lastPathComponent)).path(percentEncoded: false)
             }
             let keepPaths = Set(inUse + inUse.map { variant($0, Desktop.dimmedName) } + inUse.map { variant($0, Desktop.undimmedName) })
-            let candidates = owned.filter { writing[$0.key] == nil }
+            let candidates = prefs.ownedFiles.filter { writing[$0.key] == nil && !publishedSinceScan.contains($0.key) }
             for path in Plan.removableFiles(
                 owned: candidates, keepNames: keepNames, keepPaths: keepPaths,
                 identity: { scan.identities[$0.path(percentEncoded: false)] }, isOwnFile: { Desktop.isOwnFileName($0.lastPathComponent) })
-            // The identity is checked once more right before deleting, and never recursively
-            where Desktop.removeOwnFile(URL(filePath: path), identity: candidates[path]!) {
-                owned[path] = nil
+            {
+                removable[path] = candidates[path]
             }
         }
+        // Off the main actor; the identity is checked once more while deleting, and never recursively.
+        // Downloads and writes wait until it is done.
+        var removed: Set<String> = []
+        if !removable.isEmpty {
+            let task = Task { await Desktop.removeOwnFiles(removable) }
+            deletion = task
+            removed = await task.value
+            if deletion == task { deletion = nil }
+        }
+        let latest = prefs.ownedFiles
+        var owned = latest
+        // Forget entries whose file is gone or was replaced by another file – unless it is being written
+        // or got its name while the scan ran; keep them while the folder itself is unavailable (unmounted,
+        // access lost)
+        for (path, identity) in scan.gone where owned[path] == identity && writing[path] == nil && !publishedSinceScan.contains(path) {
+            owned[path] = nil
+        }
+        for path in removed where owned[path] == removable[path] { owned[path] = nil }
         if owned != latest { prefs.ownedFiles = owned }
     }
 
@@ -1245,11 +1397,14 @@ final class WallpaperStore {
         folderRevision += 1
         let revision = folderRevision, sequence = applySequence
         Task {
-            // Images already downloaded move along without the network: the wallpapers on screen and the
-            // favorites are copied while the old folder is still accessible
-            await copyImages(of: shown.compactMap { $0 } + favorites, from: oldFolder)
-            // Never ends the access to the folder in use (it may have been chosen again meanwhile)
-            if let oldScope, !Self.isSameFolder(oldScope, scopedFolder) { oldScope.stopAccessingSecurityScopedResource() }
+            do {
+                // The access handed over by `resolveFolder` is never the one of the folder in use (chosen
+                // again meanwhile, it has an access of its own), so it always ends here
+                defer { oldScope?.stopAccessingSecurityScopedResource() }
+                // Images already downloaded move along without the network: the wallpapers on screen and the
+                // favorites are copied while the old folder is still accessible
+                await copyImages(of: shown.compactMap { $0 } + favorites, from: oldFolder)
+            }
             // Another folder or image chosen meanwhile (or set automatically): that choice wins
             guard revision == folderRevision, sequence == applySequence else { return }
             // Each screen keeps its image. One move at a time; a choice of the user in between ends it.
@@ -1304,7 +1459,8 @@ final class WallpaperStore {
         resolveFolder()
     }
 
-    /// `keepingPrevious`: the previous folder stays accessible; the caller stops the returned scope.
+    /// `keepingPrevious`: the previous folder stays accessible; the caller stops the returned scope, which is
+    /// never the access of the folder in use afterwards (that one is kept, not returned, or newly started).
     /// Each successful `startAccessingSecurityScopedResource` is balanced by exactly one stop: the
     /// folder in use resolved again keeps its access instead of starting (and later losing) another.
     @discardableResult
@@ -1409,18 +1565,40 @@ final class WallpaperStore {
 extension WallpaperStore {
     /// A store on its own settings and temporary folders that never changes the desktop or the login
     /// item – for snapshots and runs without an app bundle. Nothing of the real app is read or changed.
+    /// Each run has its own settings suite and folder, so runs at the same time don't share them; what
+    /// earlier runs left behind (quit with Ctrl-C) is removed after a day.
     static func temporary(name: String, defaults values: [String: Any] = [:]) -> WallpaperStore {
-        let suite = "wallglobe-\(name)"
+        let prefix = "wallglobe-\(name)-"
+        let dayAgo = Date.now.addingTimeInterval(-24 * 60 * 60)
+        removeStaleTemporaryData(prefix: prefix, suffix: "", in: FileManager.default.temporaryDirectory, olderThan: dayAgo)
+        removeStaleTemporaryData(
+            prefix: prefix, suffix: ".plist", in: URL.libraryDirectory.appending(path: "Preferences"), olderThan: dayAgo)
+        let run = UUID().uuidString
+        let suite = prefix + run
         let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
         for (key, value) in values { defaults.set(value, forKey: key) }
-        let directory = FileManager.default.temporaryDirectory.appending(path: "wallglobe-\(name)-\(UUID().uuidString)")
+        let directory = FileManager.default.temporaryDirectory.appending(path: prefix + run)
         let store = WallpaperStore(
             preferences: Preferences(defaults), library: Library(directory: directory.appending(path: "support")),
             folder: directory.appending(path: "Pictures", directoryHint: .isDirectory))
         store.dryRun = true
         store.temporaryData = (suite, directory)
         return store
+    }
+
+    /// Removes `<prefix><UUID><suffix>` entries (not links) last changed before `date`.
+    nonisolated static func removeStaleTemporaryData(prefix: String, suffix: String, in folder: URL, olderThan date: Date) {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isSymbolicLinkKey]
+        let entries = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys))) ?? []
+        for entry in entries {
+            let name = entry.lastPathComponent
+            guard name.hasPrefix(prefix), name.hasSuffix(suffix),
+                UUID(uuidString: String(name.dropFirst(prefix.count).dropLast(suffix.count))) != nil,
+                let values = try? entry.resourceValues(forKeys: keys), values.isSymbolicLink == false,
+                let modified = values.contentModificationDate, modified < date
+            else { continue }
+            try? FileManager.default.removeItem(at: entry)
+        }
     }
 
     /// Deletes the settings and folders of a `temporary` store (nothing for the real one).

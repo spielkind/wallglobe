@@ -77,6 +77,10 @@ jobs:
     runs-on: macos-26
     permissions:
       contents: read
+    # Per attempt: a full re-run of the workflow uploads its own build instead of colliding with the
+    # artifact of the first attempt; "Re-run failed jobs" of a later job uses the build it ran with
+    outputs:
+      artifact: release-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,7 +105,7 @@ jobs:
         run: scripts/verify-app.sh --launch "build/Wallglobe-$VERSION.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release
+          name: release-${{ github.run_attempt }}
           path: |
             build/Wallglobe-*.zip
             build/Wallglobe-*.zip.sha256
@@ -127,7 +131,7 @@ jobs:
           sparse-checkout: CHANGELOG.md
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
+          name: ${{ needs.build.outputs.artifact }}
           path: dist
 
       - name: Check the build output
