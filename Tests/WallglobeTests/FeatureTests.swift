@@ -105,7 +105,7 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
     let directory = FileManager.default.temporaryDirectory.appending(path: "wallglobe-tests-\(UUID().uuidString)")
 
     init(defaults values: [String: Any] = [:]) {
-        Self.removeStalePreferenceFiles()
+        Self.removeLeftoversOfEarlierRuns()
         defaults = UserDefaults(suiteName: suite)!
         // Set in the suite, not registered: registered defaults are shared by the whole test process.
         // Never touch the real desktop: no automatic changes unless a test asks for them.
@@ -129,14 +129,18 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
             preferences: Preferences(defaults), library: library, client: client, folder: folder, desktop: desktop, system: system.hooks)
     }
 
-    /// macOS sometimes writes an empty plist for a suite after it was removed; earlier runs' are deleted here.
-    private static func removeStalePreferenceFiles() {
-        let folder = URL.libraryDirectory.appending(path: "Preferences")
-        let files =
-            (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for file in files where file.lastPathComponent.hasPrefix("wallglobe-tests-") {
-            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-            if modified < Date.now.addingTimeInterval(-60) { try? FileManager.default.removeItem(at: file) }
+    /// macOS sometimes writes an empty plist for a suite after it was removed, and background work of a
+    /// store (a download, a cleanup) may write into a sandbox after it was removed; earlier runs' leftovers
+    /// are deleted here.
+    private static func removeLeftoversOfEarlierRuns() {
+        let folders = [URL.libraryDirectory.appending(path: "Preferences"), FileManager.default.temporaryDirectory]
+        for folder in folders {
+            let entries =
+                (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            for entry in entries where entry.lastPathComponent.hasPrefix("wallglobe-tests-") {
+                let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                if modified < Date.now.addingTimeInterval(-10 * 60) { try? FileManager.default.removeItem(at: entry) }
+            }
         }
     }
 
