@@ -77,7 +77,19 @@ jobs:
       - name: plutil
         run: plutil -lint Resources/Info.plist Resources/Wallglobe.entitlements
       - name: Tests
-        run: xcrun swift test
+        run: xcrun swift test --enable-code-coverage
+      # Line coverage per file in the job summary (no third-party service)
+      - name: Coverage
+        run: |
+          bin=$(find .build -path '*/debug/WallglobePackageTests.xctest/Contents/MacOS/WallglobePackageTests' | head -1)
+          prof=$(xcrun swift test --show-codecov-path | sed 's/\.json$/.profdata/' )
+          [[ -f "$prof" ]] || prof=$(find .build -name default.profdata | head -1)
+          {
+            echo '### Line coverage'
+            echo '```'
+            xcrun llvm-cov report "$bin" -instr-profile "$prof" -ignore-filename-regex='(\.build|Tests)/'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Build app (universal)
         run: scripts/build.sh dist
         env:
