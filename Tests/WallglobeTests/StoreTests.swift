@@ -48,13 +48,13 @@ nonisolated final class ScriptedService: WallpaperService, @unchecked Sendable {
 
     func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper] {
         // Decided when the request starts, like a network that is away at that moment
-        let (failure, feed) = lock.withLock {
+        let outcome: Result<[Wallpaper], Error> = lock.withLock {
             counts.fetches += 1
-            return (failure, feeds[market] ?? feeds["*"] ?? [])
+            if let failure { return .failure(failure) }
+            return .success(feeds[market] ?? feeds["*"] ?? [])
         }
         await fetchGate?.wait()
-        if let failure { throw failure }
-        return feed
+        return try outcome.get()
     }
 
     func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool) {
