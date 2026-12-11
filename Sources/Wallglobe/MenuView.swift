@@ -289,7 +289,10 @@ private struct Gallery: View {
 /// selected item over its button and so can reach up over the menu bar, where menu bar managers like
 /// Bartender take any Wallglobe window for another menu bar item.
 struct SettingsView: View {
+    static let width: CGFloat = 480
     @Environment(WallpaperStore.self) private var store
+    /// Reports the height of the rows, which the window takes as its own (see `SettingsWindow`).
+    var contentHeight: (CGFloat) -> Void = { _ in }
 
     var body: some View {
         @Bindable var store = store
@@ -384,9 +387,13 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
-        .frame(width: 480)
-        // As tall as its rows; on a small screen it scrolls instead of growing past it
-        .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 800) - 100)
+        // Depends on the width only, never on the window's height – so resizing the window can't feed back
+        .onScrollGeometryChange(for: CGFloat.self) {
+            $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom
+        } action: {
+            contentHeight($1)
+        }
+        .frame(width: Self.width)
     }
 
     private var folderLabel: String {

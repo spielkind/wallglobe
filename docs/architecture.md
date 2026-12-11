@@ -446,8 +446,10 @@ flowchart LR
   and bring the window to the front. It is not SwiftUI's `Settings` scene, which opens behind other apps
   for an app without a Dock icon. Unlike the menu it stays open when another window becomes key; Esc and
   ⌘W close it. `SettingsView` is a grouped `Form` (Images, Wallpaper, Storage, General, version and link
-  in the footer) at a fixed width; the window follows its height (`sizingOptions = .preferredContentSize`)
-  up to the screen's height, then it scrolls. The open and save panels stay non-modal (`present`).
+  in the footer) at a fixed width. The window sizes itself: the form reports the height of its rows
+  (`onScrollGeometryChange`) and the window takes it, up to the screen's height, then the form scrolls.
+  The hosting controller doesn't size the window (`sizingOptions = []`) – a scroll view takes the height
+  it is given, and letting it size the window ended in an endless layout loop. The open and save panels stay non-modal (`present`).
 - **No pop-up menus.** A pop-up button puts the selected item over the control, so its menu can reach up
   over the menu bar – menu bar managers like Bartender took that window for another Wallglobe item and
   remembered it for good. Choices are radio groups (source, rotation pool), segmented controls (menu bar

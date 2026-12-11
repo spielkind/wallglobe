@@ -71,7 +71,8 @@
                 exit(64)  // EX_USAGE
             }
             return Request(
-                directory: URL(filePath: directory, directoryHint: .isDirectory), source: source, market: market, samples: samples)
+                directory: URL(filePath: directory, directoryHint: .isDirectory, relativeTo: .currentDirectory()).absoluteURL,
+                source: source, market: market, samples: samples)
         }
 
         /// Defaults as a new user sees them, on temporary settings and folders, never changing the desktop.
@@ -148,7 +149,7 @@
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
                 guard let captured = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {
-                    return print("Window not found for capture")
+                    return report("Window not found for capture: \(url.lastPathComponent)")
                 }
                 let configuration = SCStreamConfiguration()
                 let scale = window.backingScaleFactor
@@ -158,11 +159,19 @@
                 configuration.ignoreShadowsSingleWindow = true
                 let image = try await SCScreenshotManager.captureImage(
                     contentFilter: SCContentFilter(desktopIndependentWindow: captured), configuration: configuration)
-                try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
-                print("Wrote \(url.path)")
+                guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+                    return report("Could not encode \(url.lastPathComponent)")
+                }
+                try png.write(to: url, options: .atomic)
+                report("Wrote \(url.path(percentEncoded: false))")
             } catch {
-                print("Capture failed: \(error.localizedDescription)")
+                report("Capture failed for \(url.path(percentEncoded: false)): \(error.localizedDescription)")
             }
+        }
+
+        /// Unbuffered, so nothing is lost if the run ends abruptly.
+        private static func report(_ message: String) {
+            FileHandle.standardError.write(Data("\(message)\n".utf8))
         }
 
         /// The README shows the default folder and the version being released, not the temporary folder

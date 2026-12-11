@@ -140,16 +140,33 @@ private final class MenuWindow: NSWindow {
 /// becomes key; Esc and ⌘W close it.
 final class SettingsWindow: NSWindow {
     convenience init(store: WallpaperStore) {
-        let content = NSHostingController(rootView: SettingsView().environment(store))
-        // Grows and shrinks with its rows (e.g. "Rotate through" only while rotating)
-        content.sizingOptions = .preferredContentSize
-        self.init(contentViewController: content)
+        self.init(
+            contentRect: NSRect(x: 0, y: 0, width: SettingsView.width, height: 640), styleMask: [.titled, .closable], backing: .buffered,
+            defer: false)
+        let content = NSHostingController(rootView: SettingsView { [weak self] in self?.fit(height: $0) }.environment(store))
+        // The window sets its own size. A grouped Form is a scroll view that takes the height it is given:
+        // letting it size the window (`.preferredContentSize`) ended in an endless layout loop.
+        content.sizingOptions = []
+        contentViewController = content
+        setContentSize(NSSize(width: SettingsView.width, height: 640))
         title = String(localized: "Wallglobe Settings")
-        styleMask = [.titled, .closable]
         // Shown on the current Space, also next to a full-screen app, instead of switching Spaces
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         isReleasedWhenClosed = false
-        setContentSize(content.view.fittingSize)
+    }
+
+    /// As tall as the rows (e.g. "Rotate through" only while rotating), up to the screen's height – then
+    /// it scrolls. The top edge stays in place. Outside of the layout pass that reported the height.
+    private func fit(height: CGFloat) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
+            let maxHeight = visible.height - (frame.height - contentLayoutRect.height) - 40
+            let target = min(height.rounded(.up), maxHeight)
+            guard target > 0, abs(contentLayoutRect.height - target) >= 1 else { return }
+            var rect = frameRect(forContentRect: NSRect(x: 0, y: 0, width: SettingsView.width, height: target))
+            rect.origin = NSPoint(x: frame.minX, y: max(frame.maxY - rect.height, visible.minY))
+            setFrame(rect, display: true)
+        }
     }
 
     override func cancelOperation(_ sender: Any?) { performClose(sender) }
