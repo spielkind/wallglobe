@@ -314,17 +314,23 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .explained("Where the images come from: Bing's image of the day (with the last 8 days) or Windows Spotlight (4K).")
-                pullDown("Region", selection: $store.market, options: WallpaperClient.markets) { Text(verbatim: Self.marketName($0)) }
-                    .explained("Bing shows different images, titles and descriptions per country.")
+                pullDown("Region", check: "Region", selection: $store.market, options: WallpaperClient.markets) {
+                    Text(verbatim: Self.marketName($0))
+                }
+                .explained("Bing shows different images, titles and descriptions per country.")
                 Toggle("Download in 4K (UHD)", isOn: $store.uhd)
+                    .toggleStyle(.switch)
                     .explained("Sharper on large and Retina displays; about 3–5 MB per image instead of 0.5 MB.")
             }
             Section("Wallpaper") {
                 Toggle("New image of the day", isOn: $store.autoChange)
+                    .toggleStyle(.switch)
                     .explained(
                         "Sets each new image as wallpaper as soon as it is published. An image you pick stays until the next one appears.")
-                pullDown("Rotate", selection: $store.rotation, options: WallpaperStore.rotationIntervals) { Text(Self.rotationLabel($0)) }
-                    .explained("Changes the wallpaper regularly to another image. Works offline with favorites or downloaded images.")
+                pullDown("Rotate", check: "Rotate", selection: $store.rotation, options: WallpaperStore.rotationIntervals) {
+                    Text(Self.rotationLabel($0))
+                }
+                .explained("Changes the wallpaper regularly to another image. Works offline with favorites or downloaded images.")
                 if store.rotation > 0 {
                     Picker("Rotate through", selection: $store.rotationPool) {
                         Text("Recent images").tag(WallpaperStore.RotationPool.recent)
@@ -335,10 +341,12 @@ struct SettingsView: View {
                     .explained("The images rotation picks from: the recent images, your favorites or all downloaded images.")
                 }
                 Toggle("Different image on each display", isOn: $store.perDisplay)
+                    .toggleStyle(.switch)
                     .explained(
                         "With several displays, automatic changes put a different image on each: the image of the day on the main display, the days before on the others."
                     )
                 Toggle("Dim in Dark Mode", isOn: $store.dimInDarkMode)
+                    .toggleStyle(.switch)
                     .explained(
                         "Adds a darker version of each image that macOS shows in Dark Mode – it switches by itself, like Apple's light and dark wallpapers."
                     )
@@ -360,6 +368,7 @@ struct SettingsView: View {
                 }
                 .explained("Where the images are saved.")
                 Toggle("Keep downloaded images", isOn: $store.keepArchive)
+                    .toggleStyle(.switch)
                     .explained(
                         "Keeps every image in the folder. When off, old images are deleted – never favorites, the recent images or what is on screen."
                     )
@@ -383,8 +392,10 @@ struct SettingsView: View {
                 }
                 .explained("The symbol Wallglobe shows in the menu bar.")
                 Toggle("Show Dock icon", isOn: $store.showDockIcon)
+                    .toggleStyle(.switch)
                     .explained("Also shows Wallglobe in the Dock and the app switcher.")
                 Toggle("Launch at login", isOn: $store.launchAtLogin)
+                    .toggleStyle(.switch)
                     .explained("Starts Wallglobe when you log in, so new images arrive without opening it.")
                 if store.launchAtLoginNeedsApproval {
                     Button("Allow in System Settings → Login Items & Extensions…", systemImage: "exclamationmark.circle") {
@@ -400,7 +411,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .toggleStyle(.switch)
+        // The switch style goes on each toggle, never on the form: it would reach the pickers in the pull-down
+        // menus, whose items then turn into switches – and the menus close as soon as they open (--ui-check)
         // Depends on the width only, never on the window's height – so resizing the window can't feed back
         .onScrollGeometryChange(for: CGFloat.self) {
             $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom
@@ -408,6 +420,7 @@ struct SettingsView: View {
             contentHeight($1)
         }
         .frame(width: Self.width)
+        .uiCheckSpace()
     }
 
     private var folderLabel: String {
@@ -449,7 +462,7 @@ struct SettingsView: View {
     /// A pull-down menu with the choices as checkmarked items: unlike a pop-up menu it opens below its
     /// button. Choosing the current value again changes nothing (a new region would reload the feed).
     private func pullDown<Value: Hashable>(
-        _ title: LocalizedStringKey, selection: Binding<Value>, options: [Value], text: @escaping (Value) -> Text
+        _ title: LocalizedStringKey, check: String, selection: Binding<Value>, options: [Value], text: @escaping (Value) -> Text
     ) -> some View {
         let choice = Binding(
             get: { selection.wrappedValue },
@@ -470,6 +483,7 @@ struct SettingsView: View {
             .accessibilityValue(text(selection.wrappedValue))
             // Voice Control: the row's title as well as the choice shown on the button
             .accessibilityInputLabels([Text(title), text(selection.wrappedValue)])
+            .uiCheckTarget(check)
         }
     }
 }

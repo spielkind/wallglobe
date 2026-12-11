@@ -6,6 +6,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-11
+
+### Fixed
+- The Region and Rotate menus in the settings closed again as soon as they opened.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added
@@ -221,7 +226,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/spielkind/wallglobe/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/spielkind/wallglobe/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/spielkind/wallglobe/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/spielkind/wallglobe/compare/v0.3.1...v0.3.2
