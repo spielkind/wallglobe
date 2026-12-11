@@ -158,5 +158,12 @@ Wallglobe is [MIT licensed](LICENSE). It was inspired by
 [DailyWalls](https://github.com/Xiaohan-Tian/DailyWalls) and
 [BingPaper](https://github.com/pengsrc/BingPaper) but shares no code or artwork with them.
 
-The images are © their respective owners and provided by Microsoft Bing; they are for personal
-use as wallpaper. Wallglobe is not affiliated with Microsoft.
+Wallglobe is an independent project. It is not affiliated with, endorsed or sponsored by Microsoft;
+Bing and Windows Spotlight are trademarks of Microsoft and are named here only to identify where the
+images come from.
+
+The images are © their respective owners (Microsoft and its photo partners, as credited in each
+image's caption) and are not covered by Wallglobe's license. They are provided for personal use as
+wallpaper only: keep the images you download or save for yourself and don't redistribute or publish
+them without the rights holder's permission. The image feeds are unofficial and may change or stop
+working at any time. The screenshots above show such images only to illustrate the app.
