@@ -1275,7 +1275,8 @@ final class WallpaperStore {
 
     /// What is at an image's name: nothing, a usable image (`Desktop.isCachedImage`), or something that
     /// blocks it (see `reportBlocked`).
-    nonisolated enum FileState: Sendable { case missing, usable, blocked }
+    /// `stale`: the folder changed while it was looked at – the result is about the old one.
+    nonisolated enum FileState: Sendable { case missing, usable, blocked, stale }
 
     /// The file checks off the main actor: on a network drive that stopped responding they can hang.
     @concurrent
@@ -1290,19 +1291,28 @@ final class WallpaperStore {
         return states
     }
 
-    /// `fileStates` with the files reserved meanwhile, so the cleanup leaves them alone (see `checking`).
-    /// A folder changed meanwhile: they don't count – as if missing.
+    /// `fileStates` with the files reserved meanwhile (see `reserve`). A folder changed meanwhile: `stale`.
     private func reservedFileStates(_ urls: [URL]) async -> [FileState] {
-        let keys = urls.map(Self.ownedKey), revision = folderRevision
-        for key in keys { checking[key, default: 0] += 1 }
-        defer {
-            for key in keys {
-                checking[key, default: 1] -= 1
-                if checking[key] == 0 { checking[key] = nil }
-            }
-        }
+        let keys = await reserve(urls), revision = folderRevision
+        defer { release(keys) }
         let states = await Self.fileStates(urls, owned: ownedFiles.files)
-        return revision == folderRevision ? states : urls.map { _ in .missing }
+        return revision == folderRevision ? states : urls.map { _ in .stale }
+    }
+
+    /// Reserves files, so the cleanup leaves them alone until `release` (see `checking`): once a deletion
+    /// that is running has ended, and with no suspension in between – a deletion can't start before.
+    private func reserve(_ urls: [URL]) async -> [String] {
+        await waitForDeletion()
+        let keys = urls.map(Self.ownedKey)
+        for key in keys { checking[key, default: 0] += 1 }
+        return keys
+    }
+
+    private func release(_ keys: [String]) {
+        for key in keys {
+            checking[key, default: 1] -= 1
+            if checking[key] == 0 { checking[key] = nil }
+        }
     }
 
     /// `cachedFileInBackground` with the candidates reserved meanwhile, so the cleanup leaves them alone (see `checking`).
@@ -1333,8 +1343,7 @@ final class WallpaperStore {
     func ensureDownloaded(
         _ wallpaper: Wallpaper, automatic: Bool = false, anySize: Bool = false, quiet: Bool = false, forPreview: Bool = false
     ) async -> URL? {
-        // Reserved before any deletion can start (right after waiting for one), then checked off the main actor
-        await waitForDeletion()
+        // Checked off the main actor, reserved meanwhile (see `reservedFileStates`)
         let uhd = uhd
         if anySize, let file = await reservedCachedFile(for: wallpaper, uhd: false) { return file }
         if let file = await reservedCachedFile(for: wallpaper, uhd: uhd) { return file }
@@ -1375,7 +1384,6 @@ final class WallpaperStore {
         }
         // 4K wanted but not available (offline): an HD copy on disk is better than nothing
         guard !Task.isCancelled else { return nil }
-        await waitForDeletion()
         return await reservedCachedFile(for: wallpaper, uhd: false)
     }
 
@@ -1415,23 +1423,32 @@ final class WallpaperStore {
                 // Already there (another request published it meanwhile): no network. Not downloaded again
                 // and again only to find the name taken.
                 let planned = folder.appending(path: wallpaper.fileName(uhd: uhd))
-                switch await reservedFileStates([planned])[0] {
+                let before = await reservedFileStates([planned])[0]
+                // Given up meanwhile (sleep, a preview whose menu closed): nothing is reported or written
+                if Task.isCancelled { return nil }
+                switch before {
                 case .usable: return planned
                 case .blocked:
                     reportBlocked(planned, user: !automatic)
                     return nil
-                case .missing: break
+                case .missing, .stale: break  // stale: looked at again once downloaded
                 }
                 let (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic)
-                // The folder may have changed while downloading; write to the current one
-                let file = folder.appending(path: wallpaper.fileName(uhd: gotUHD))
-                // Someone else's file, folder or link under that name is neither used nor overwritten
-                switch await reservedFileStates([file])[0] {
+                // Written to the current folder – it may change while downloading, or while it is looked at.
+                // Someone else's file, folder or link under that name is neither used nor overwritten.
+                var file: URL
+                var state: FileState
+                repeat {
+                    file = folder.appending(path: wallpaper.fileName(uhd: gotUHD))
+                    state = await reservedFileStates([file])[0]
+                    if Task.isCancelled { return nil }
+                } while state == .stale
+                switch state {
                 case .usable: return file
                 case .blocked:
                     reportBlocked(file, user: !automatic)
                     return nil
-                case .missing: break
+                case .missing, .stale: break
                 }
                 guard try await writeOwned(file, { try await Desktop.writePartial(data, for: file) }) else { return nil }
                 log.notice("Downloaded \(wallpaper.source.rawValue, privacy: .public) image (\(data.count) bytes)")
@@ -1693,10 +1710,13 @@ final class WallpaperStore {
         guard oldFolder.standardizedFileURL != folder.standardizedFileURL else { return }
         for name in Set(wallpapers.flatMap(\.fileNames)) {
             let source = oldFolder.appending(path: name), target = folder.appending(path: name)
-            // Checked off the main actor (either folder may be on a network drive)
-            guard await Self.fileStates([source, target], owned: ownedFiles.files) == [.usable, .missing],
-                let data = try? await Desktop.read(source)
-            else { continue }
+            // Checked and read off the main actor (either folder may be on a network drive), reserved meanwhile
+            let keys = await reserve([source, target])
+            let data =
+                await Self.fileStates([source, target], owned: ownedFiles.files) == [.usable, .missing]
+                ? try? await Desktop.read(source) : nil
+            release(keys)
+            guard let data else { continue }
             do {
                 _ = try await writeOwned(target) { try await Desktop.writePartial(data, for: target) }
             } catch { log.error("Copying to the new folder failed: \((error as NSError).code, privacy: .public)") }
@@ -1734,7 +1754,10 @@ final class WallpaperStore {
     /// folder in use resolved again keeps its access instead of starting (and later losing) another.
     @discardableResult
     private func resolveFolder(keepingPrevious: Bool = false) -> URL? {
-        let previous = scopedFolder
+        let previous = scopedFolder, before = folder
+        // Every effective change counts (a chosen folder, reset, recovered or lost again): work that looked
+        // at the old folder meanwhile knows (see `reservedFileStates`)
+        defer { if !Self.isSameFolder(before, folder) { folderRevision += 1 } }
         scopedFolder = nil
         folder = defaultFolder
         folderWarning = nil

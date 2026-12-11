@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import ImageIO
 import Testing
@@ -527,6 +528,78 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         #expect(Desktop.isMissing(sandbox.file(old)), "then cleaned up as usual")
     }
 
+    /// The folder changes while a downloaded image's name is looked at: it is written to the new folder.
+    @Test func aDownloadLandsInTheFolderChosenMeanwhile() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        sandbox.defaults.set(try custom.bookmarkData(options: .withSecurityScope), forKey: "folderBookmark")
+        let a = sample("a")
+        let store = sandbox.store(client: ScriptedService(feed: [a], image: try testJPEG()))
+        store.startWork()
+        try #require(WallpaperStore.isSameFolder(store.folder, custom))
+        // Looked at three times: in the cache, before and after downloading – held at the last one
+        let gate = Gate(), calls = Counter()
+        let download = Task {
+            await FileTestSeams.$beforeCachedImageCheck.withValue({ if calls.next() == 3 { await gate.wait() } }) {
+                await store.ensureDownloaded(a)
+            }
+        }
+        try #require(await eventually { gate.isWaiting })
+        store.resetFolder()
+        gate.open()
+        let file = await download.value
+        #expect(file?.path == sandbox.file(a).path && FileManager.default.fileExists(atPath: sandbox.file(a).path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: custom.path).isEmpty, "nothing in the old folder")
+    }
+
+    /// While the cleanup deletes files, looking for an image waits: it never returns a file being deleted.
+    @Test func lookingForAnImageWaitsForARunningDeletion() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        try await favoriteDownloaded(sandbox, old)
+        let store = sandbox.store(client: ScriptedService(feed: [sample("a")], image: try testJPEG()))
+        let deleting = Gate(), looked = Flag()
+        // No longer a favorite: the cleanup deletes it – held just before
+        let cleanup = Task {
+            await FileTestSeams.$beforeDeleting.withValue({ await deleting.wait() }) {
+                store.toggleFavorite(old)
+                await store.cleanUpAndWait()
+            }
+        }
+        try #require(await eventually { deleting.isWaiting })
+        let request = Task {
+            await FileTestSeams.$duringCachedImageCheck.withValue({ looked.set() }) { await store.ensureDownloaded(old, anySize: true) }
+        }
+        #expect(await !eventually(within: .milliseconds(500)) { looked.isSet }, "not looked at while deleting")
+        deleting.open()
+        await cleanup.value
+        let file = try #require(await request.value)
+        #expect(FileManager.default.fileExists(atPath: file.path), "downloaded again, not the deleted file")
+    }
+
+    /// A download given up while its name is looked at (sleep) writes nothing and reports nothing.
+    @Test func aDownloadCancelledWhileLookedAtWritesNothing() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let a = sample("a")
+        let store = sandbox.store(client: ScriptedService(feed: [a], image: try testJPEG()))
+        store.startWork()
+        let gate = Gate(), calls = Counter()
+        let download = Task {
+            await FileTestSeams.$beforeCachedImageCheck.withValue({ if calls.next() == 3 { await gate.wait() } }) {
+                await store.ensureDownloaded(a, automatic: true)
+            }
+        }
+        try #require(await eventually { gate.isWaiting })
+        sandbox.system.post(NSWorkspace.willSleepNotification)  // cancels background downloads
+        gate.open()
+        #expect(await download.value == nil)
+        #expect(Desktop.isMissing(sandbox.file(a)) && store.errorMessage == nil)
+    }
+
     /// A request that found nothing resumes only after another one has downloaded the image and is done:
     /// it uses that file instead of downloading the image again.
     @Test func anImageDownloadedMeanwhileIsntDownloadedAgain() async throws {
@@ -641,6 +714,19 @@ nonisolated final class Once: @unchecked Sendable {
         lock.withLock {
             defer { done = true }
             return !done
+        }
+    }
+}
+
+/// Counts calls from any thread.
+nonisolated final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    /// 1 for the first call, 2 for the second, …
+    func next() -> Int {
+        lock.withLock {
+            count += 1
+            return count
         }
     }
 }

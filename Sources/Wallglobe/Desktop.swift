@@ -17,6 +17,8 @@ nonisolated enum FileTestSeams {
     @TaskLocal static var beforeCachedImageCheck: (@Sendable () async -> Void)?
     @TaskLocal static var duringCachedImageCheck: (@Sendable () -> Void)?
     @TaskLocal static var afterCachedImageCheck: (@Sendable () async -> Void)?
+    /// Tests hold the cleanup's deletion here (`Desktop.removeOwnFiles`), before anything is deleted.
+    @TaskLocal static var beforeDeleting: (@Sendable () async -> Void)?
 }
 
 /// Where downloaded images live and how they're put on the desktop.
@@ -389,7 +391,8 @@ enum Desktop {
     /// Deletes files Wallglobe wrote (path → identity) off the main thread; returns the paths removed.
     @concurrent
     nonisolated static func removeOwnFiles(_ files: [String: String]) async -> Set<String> {
-        Set(files.filter { removeOwnFile(URL(filePath: $0.key), identity: $0.value) }.keys)
+        await FileTestSeams.beforeDeleting?()
+        return Set(files.filter { removeOwnFile(URL(filePath: $0.key), identity: $0.value) }.keys)
     }
 
     /// A private folder (0700) next to the files, where a file is moved before it is checked and deleted.

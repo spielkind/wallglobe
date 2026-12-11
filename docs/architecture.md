@@ -338,8 +338,13 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   downloaded already (`ensureDownloaded`, also for the HD fallback), what is at an image's name before and
   after downloading it (`startDownload`: missing, usable – then it is used without the network, e.g. when
   another request published it meanwhile – or blocking) and the files copied to a new folder. All of them
-  go through `WallpaperStore.fileStates`; while it runs, the files are reserved (`checking`), so a cleanup
-  starting meanwhile leaves them alone, and a folder changed meanwhile makes the result count as "missing".
+  go through `WallpaperStore.fileStates`. Before it runs, `reserve` waits for a deletion that is running
+  and then reserves the files (`checking`) with no suspension in between, so no deletion runs while they
+  are looked at and the cleanup leaves them alone until they are released (for copying to a new folder:
+  until the source is read). If the folder changed meanwhile (`folderRevision`, advanced on every
+  effective change: chosen, reset, recovered or lost), the result is `stale`: a cache lookup counts it as
+  not downloaded, and a finished download looks at its name in the current folder again before writing.
+  A download given up meanwhile (sleep, a preview whose menu closed) reports and writes nothing.
   Still on the main actor: switching *Dim in Dark Mode* (which images on screen are Wallglobe's) and, when
   publishing finds its name taken, whether that file is the one Wallglobe recorded.
 - **Parsers and the client** are `nonisolated` value types (`Sendable`); pure helpers in `Desktop`
