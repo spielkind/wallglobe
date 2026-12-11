@@ -6,6 +6,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+- The Homebrew cask uses `postflight_steps` instead of the deprecated `postflight` block, so `brew` no longer
+  warns about it.
+
 ## [0.3.3] - 2026-12-10
 
 ### Added
