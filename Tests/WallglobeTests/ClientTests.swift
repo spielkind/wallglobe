@@ -73,7 +73,9 @@ nonisolated final class StubProtocol: URLProtocol, @unchecked Sendable {
 }
 
 @Suite(.serialized) struct ClientTests {
-    let client = WallpaperClient(protocolClasses: [StubProtocol.self])
+    /// A fixed clock: the feed's dates are never too old or too far ahead, and the day doesn't change at midnight.
+    static let now = Date(timeIntervalSince1970: 1_796_904_000)  // 2026-12-10 12:00 UTC
+    let client = WallpaperClient(protocolClasses: [StubProtocol.self], now: { ClientTests.now })
     let wallpaper = sample("Deer")
 
     func bingFeed(_ ids: [String]) throws -> Data {
@@ -107,7 +109,7 @@ nonisolated final class StubProtocol: URLProtocol, @unchecked Sendable {
         let feed = try JSONSerialization.data(withJSONObject: ["batchrsp": ["items": [["item": ad]]]])
         StubProtocol.reset([Spotlight.feedURL(market: "en-US").absoluteString: .ok(feed)])
         let images = try await client.fetch(.spotlight, market: "en-US", automatic: true)
-        #expect(images.map(\.day) == [WallpaperClient.today()], "Spotlight's feed has no dates")
+        #expect(images.map(\.day) == [WallpaperClient.today(Self.now)], "Spotlight's feed has no dates")
     }
 
     @Test func badAnswersAreRejected() async throws {

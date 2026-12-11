@@ -50,7 +50,10 @@
                 switch arg {
                 case "--sample":
                     let file = URL(filePath: text)
-                    valid = valid && FileManager.default.isReadableFile(atPath: file.path(percentEncoded: false))
+                    // An image ImageIO can decode – checked before any window opens
+                    valid =
+                        valid
+                        && CGImageSourceCreateWithURL(file as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) } != nil
                     samples.append(Sample(file: file, title: file.deletingPathExtension().lastPathComponent))
                 case "--title": samples[samples.count - 1].title = text
                 case "--caption": samples[samples.count - 1].caption = text
@@ -107,6 +110,8 @@
                     await capture(SettingsWindow(store: store), scheme: scheme, to: dir.appending(path: "settings-\(scheme.suffix).png"))
                 }
                 store.removeTemporaryData()
+                // A capture that failed fails the run
+                if failures > 0 { exit(1) }
                 NSApp.terminate(nil)
             }
             return true
@@ -153,7 +158,7 @@
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
                 guard let captured = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {
-                    return report("Window not found for capture: \(url.lastPathComponent)")
+                    return fail("Window not found for capture: \(url.lastPathComponent)")
                 }
                 let configuration = SCStreamConfiguration()
                 let scale = window.backingScaleFactor
@@ -164,16 +169,23 @@
                 let image = try await SCScreenshotManager.captureImage(
                     contentFilter: SCContentFilter(desktopIndependentWindow: captured), configuration: configuration)
                 guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-                    return report("Could not encode \(url.lastPathComponent)")
+                    return fail("Could not encode \(url.lastPathComponent)")
                 }
                 try png.write(to: url, options: .atomic)
                 report("Wrote \(url.path(percentEncoded: false))")
             } catch {
-                report("Capture failed for \(url.path(percentEncoded: false)): \(error.localizedDescription)")
+                fail("Capture failed for \(url.path(percentEncoded: false)): \(error.localizedDescription)")
             }
         }
 
         /// Unbuffered, so nothing is lost if the run ends abruptly.
+        private static var failures = 0
+
+        private static func fail(_ message: String) {
+            failures += 1
+            report(message)
+        }
+
         private static func report(_ message: String) {
             FileHandle.standardError.write(Data("\(message)\n".utf8))
         }

@@ -56,7 +56,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ergänzt jedes Bild um eine dunklere Fassung, die macOS im dunklen Modus zeigt – es wechselt von selbst, wie bei Apples hellen und dunklen Hintergrundbildern."
+            "value": "Ergänzt jedes Bild um eine dunklere Fassung, die macOS im dunklen Modus zeigt – macOS wechselt von selbst, wie bei Apples hellen und dunklen Hintergrundbildern."
           }
         }
       }
@@ -71,12 +71,12 @@
         }
       }
     },
-    "Allow in System Settings → Login Items…": {
+    "Allow in System Settings → Login Items & Extensions…": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "In Systemeinstellungen → Anmeldeobjekte erlauben …"
+            "value": "In den Systemeinstellungen unter „Anmeldeobjekte & Erweiterungen“ erlauben …"
           }
         }
       }
@@ -356,7 +356,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Behält jedes Bild im Ordner. Wenn aus, werden alte Bilder gelöscht – nie Favoriten, die neuesten Bilder oder was gerade angezeigt wird."
+            "value": "Behält jedes Bild im Ordner. Wenn deaktiviert, werden alte Bilder gelöscht – nie Favoriten, die neuesten Bilder oder was gerade angezeigt wird."
           }
         }
       }
@@ -686,7 +686,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bilder aus"
+            "value": "Wechseln zwischen"
           }
         }
       }
@@ -737,6 +737,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Als Hintergrundbild"
+          }
+        }
+      }
+    },
+    "Set as Wallpaper (accessibility)": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Als Hintergrundbild festlegen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set as Wallpaper"
           }
         }
       }
@@ -846,7 +862,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vorschau laden (4K, ~4 MB)"
+            "value": "Vorschau laden (4K, ca. 4 MB)"
           }
         }
       }
@@ -856,7 +872,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Im Finder zeigen"
+            "value": "Im Finder anzeigen"
           }
         }
       }
@@ -896,7 +912,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Startet Wallglobe bei der Anmeldung, damit neue Bilder ohne Öffnen ankommen."
+            "value": "Startet Wallglobe bei der Anmeldung, damit neue Bilder ankommen, ohne dass du Wallglobe öffnen musst."
           }
         }
       }

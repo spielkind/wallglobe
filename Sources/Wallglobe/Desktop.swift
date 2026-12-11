@@ -127,6 +127,11 @@ enum Desktop {
             != nil
     }
 
+    /// The hash of the image id in one of our file names (`…-<hash>_uhd.jpg`).
+    nonisolated static func nameHash(_ name: String) -> String? {
+        (try? /-([0-9a-f]{8})_(?:uhd|hd)(?:\.jpg|_dim\.heic)$/.firstMatch(in: name)).flatMap { $0.map { String($0.output.1) } }
+    }
+
     /// `…_uhd.jpg` ⇄ `…_uhd_dim.heic`
     nonisolated static func dimmedName(_ name: String) -> String {
         name.hasSuffix(".jpg") ? String(name.dropLast(4)) + "_dim.heic" : name
@@ -147,43 +152,64 @@ enum Desktop {
     /// Identifies the regular file at a path, so a file the user put at the same path later is not mistaken
     /// for ours: `<volume UUID>/<file number>/<creation time>`. Device numbers are handed out again on every
     /// mount and file numbers are only unique per volume (a fresh drive numbers its files like any other,
-    /// FAT reuses them at once), so the volume's UUID and the file's creation time are part of it.
-    nonisolated static func fileIdentity(_ url: URL) -> String? {
-        let folder = open(url.deletingLastPathComponent().path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard folder >= 0 else { return nil }
-        defer { close(folder) }
-        return identity(of: url.lastPathComponent, in: folder)
+    /// FAT reuses them at once), so the volume's UUID and the file's creation time are part of it. All of it
+    /// comes from one open descriptor, so it describes one file. A volume without a UUID (or one that can't
+    /// be read right now) gives `-`: such an identity is "unknown" (see `allowsDeletion`).
+    nonisolated static func fileIdentity(_ url: URL) -> String? { identities(url)?.current }
+
+    /// The identity and the one versions before 0.4.0 recorded (`<device>:<file number>`), of one file.
+    nonisolated static func identities(_ url: URL) -> (current: String, legacy: String)? {
+        let file = open(url.path(percentEncoded: false), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { return nil }
+        defer { close(file) }
+        return identities(of: file)
     }
 
     /// `fileIdentity` of `name` in an open folder (links are not followed).
     nonisolated static func identity(of name: String, in folder: Int32) -> String? {
-        var info = stat()
-        guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
-        let birth = info.st_birthtimespec
-        return "\(volumeUUID(folder) ?? "-")/\(info.st_ino)/\(birth.tv_sec).\(birth.tv_nsec)"
+        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { return nil }
+        defer { close(file) }
+        return identities(of: file)?.current
     }
 
-    /// Identities recorded by versions before 0.4.0 (`<device>:<file number>`). They never allow deleting a
-    /// file – the device number may belong to another drive by now – see `isLegacyMatch`.
+    /// Both identities of an open regular file.
+    nonisolated static func identities(of file: Int32) -> (current: String, legacy: String)? {
+        var info = stat()
+        guard fstat(file, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        let birth = info.st_birthtimespec
+        return ("\(volumeUUID(file) ?? unknownVolume)/\(info.st_ino)/\(birth.tv_sec).\(birth.tv_nsec)", "\(info.st_dev):\(info.st_ino)")
+    }
+
+    nonisolated static let unknownVolume = "-"
+
+    /// Identities recorded by versions before 0.4.0 (`<device>:<file number>`): the device number may belong
+    /// to another drive by now.
     nonisolated static func isLegacyIdentity(_ identity: String) -> Bool { !identity.contains("/") }
 
-    /// Whether the file at `url` is the one a legacy identity was recorded for, as far as it can tell.
-    nonisolated static func isLegacyMatch(_ url: URL, _ identity: String) -> Bool {
-        var info = stat()
-        return lstat(url.path(percentEncoded: false), &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG
-            && "\(info.st_dev):\(info.st_ino)" == identity
+    /// Only an identity with a known volume can prove that a file is still the one Wallglobe wrote – not a
+    /// legacy one, and not one of a volume without a UUID.
+    nonisolated static func allowsDeletion(_ identity: String) -> Bool {
+        !isLegacyIdentity(identity) && !identity.hasPrefix(unknownVolume + "/")
     }
 
-    /// The UUID of the volume an open file or folder is on (`nil` if it has none, e.g. some network shares).
+    /// The UUID of the volume an open file is on (`nil` if it has none, e.g. some network shares, or it
+    /// can't be read). Asked of the volume's root folder, opened and checked to be that same volume.
     nonisolated static func volumeUUID(_ descriptor: Int32) -> String? {
         var info = statfs()
         guard fstatfs(descriptor, &info) == 0 else { return nil }
         let mount = withUnsafeBytes(of: info.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        let root = open(mount, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard root >= 0 else { return nil }
+        defer { close(root) }
+        var rootInfo = statfs()
+        guard fstatfs(root, &rootInfo) == 0, rootInfo.f_fsid.val.0 == info.f_fsid.val.0, rootInfo.f_fsid.val.1 == info.f_fsid.val.1
+        else { return nil }
         var request = attrlist()
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_UUID)
         var buffer = [UInt8](repeating: 0, count: 64)
-        guard getattrlist(mount, &request, &buffer, buffer.count, 0) == 0 else { return nil }
+        guard fgetattrlist(root, &request, &buffer, buffer.count, 0) == 0 else { return nil }
         // A 4-byte length, then the UUID
         let uuid = buffer.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(fromByteOffset: 4, as: uuid_t.self)) }
         return uuid.uuidString == "00000000-0000-0000-0000-000000000000" ? nil : uuid.uuidString
@@ -191,10 +217,37 @@ enum Desktop {
 
     /// `volumeUUID` of the volume a path is on.
     nonisolated static func volumeUUID(of url: URL) -> String? {
-        let descriptor = open(url.path(percentEncoded: false), O_RDONLY | O_CLOEXEC)
+        let descriptor = open(url.path(percentEncoded: false), O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
         return volumeUUID(descriptor)
+    }
+
+    /// A downloaded image that can be used: a regular, non-empty file with our naming scheme that is
+    /// complete (a JPEG with its end marker, a HEIC with its file type box) or still the file Wallglobe
+    /// recorded writing (`recorded`). What a crash left half-written counts as missing – and isn't deleted
+    /// for that: it isn't known to be ours.
+    nonisolated static func isCachedImage(_ url: URL, recorded: String?) -> Bool {
+        guard isOwnFileName(url.lastPathComponent) else { return false }
+        let file = open(url.path(percentEncoded: false), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { return false }
+        defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size > 0 else { return false }
+        if isComplete(file, size: info.st_size, heic: url.lastPathComponent.hasSuffix(".heic")) { return true }
+        guard let recorded, let ids = identities(of: file) else { return false }
+        return isLegacyIdentity(recorded) ? ids.legacy == recorded : ids.current == recorded
+    }
+
+    /// Like `WallpaperClient.isCompleteJPEG`: the end marker within the last 16 bytes.
+    nonisolated private static func isComplete(_ file: Int32, size: off_t, heic: Bool) -> Bool {
+        var head = [UInt8](repeating: 0, count: 12)
+        guard size >= 12, pread(file, &head, 12, 0) == 12 else { return false }
+        if heic { return head[4..<8].elementsEqual("ftyp".utf8) }
+        let count = Int(min(size, 16))
+        var tail = [UInt8](repeating: 0, count: count)
+        guard head[0] == 0xFF, head[1] == 0xD8, pread(file, &tail, count, size - off_t(count)) == count else { return false }
+        return zip(tail, tail.dropFirst()).contains { $0 == 0xFF && $1 == 0xD9 }
     }
 
     /// File I/O off the main thread. Writes a temporary file, then moves it into place only if nothing
@@ -223,13 +276,62 @@ enum Desktop {
         }
     }
 
-    /// Second half of `write`: moves the temporary file into place, or removes it if that fails.
+    /// Second half of `write`: moves the temporary file into place, or removes it if that fails. Never
+    /// replaces anything at `url` (`CocoaError.fileWriteFileExists`). Returns the identity of the file under
+    /// its name if it isn't the temporary file's: on exFAT and FAT drives, which can't rename without
+    /// replacing (`RENAME_EXCL`), the bytes are copied into a new file instead (see `copyExclusive`).
+    @discardableResult
     @concurrent
-    nonisolated static func publish(_ partial: URL, to url: URL) async throws {
-        do { try moveIntoPlace(partial, url) } catch {
-            unlinkFile(partial)
-            throw error
+    nonisolated static func publish(_ partial: URL, to url: URL) async throws -> String? {
+        defer { unlinkFile(partial) }  // gone already once renamed
+        let from = partial.path(percentEncoded: false), to = url.path(percentEncoded: false)
+        if exclusiveRename(AT_FDCWD, from, AT_FDCWD, to) == 0 { return nil }
+        guard lacksExclusiveRename(errno) else { throw CocoaError(errno == EEXIST ? .fileWriteFileExists : .fileWriteUnknown) }
+        let source = open(from, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let folder = open(url.deletingLastPathComponent().path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        defer {
+            if source >= 0 { close(source) }
+            if folder >= 0 { close(folder) }
         }
+        guard source >= 0, folder >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        return try copyExclusive(from: source, to: folder, name: url.lastPathComponent)
+    }
+
+    /// Tests take the path of drives without `RENAME_EXCL` (exFAT, FAT) with this set.
+    @TaskLocal nonisolated static var withoutExclusiveRename = false
+
+    /// `renameatx_np` with `RENAME_EXCL`: renames only if nothing has the new name.
+    nonisolated private static func exclusiveRename(_ fromFolder: Int32, _ from: String, _ toFolder: Int32, _ to: String) -> Int32 {
+        if withoutExclusiveRename {
+            errno = ENOTSUP
+            return -1
+        }
+        return renameatx_np(fromFolder, from, toFolder, to, UInt32(RENAME_EXCL))
+    }
+
+    /// exFAT and FAT drives don't support `RENAME_EXCL`.
+    nonisolated private static func lacksExclusiveRename(_ code: Int32) -> Bool { code == ENOTSUP || code == EINVAL }
+
+    /// Copies an open file into a new file `name` in the open folder, created with `O_EXCL` – it fails if
+    /// anything has that name, so nothing is ever replaced – and flushed to the disk. Returns the identity
+    /// of the copy, from its own descriptor. A copy that fails halfway is removed only if it can be proven
+    /// to be that copy (`removeOwnFile`); otherwise it stays, and as an incomplete file it is never taken for
+    /// an image (`isCachedImage`) and, not being recorded, never deleted.
+    nonisolated static func copyExclusive(from source: Int32, to folder: Int32, name: String) throws -> String {
+        let target = openat(folder, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard target >= 0 else { throw CocoaError(errno == EEXIST ? .fileWriteFileExists : .fileWriteUnknown) }
+        defer { close(target) }
+        if fcopyfile(source, target, nil, copyfile_flags_t(COPYFILE_DATA)) == 0, fullSync(target), let ids = identities(of: target) {
+            return ids.current
+        }
+        if let ids = identities(of: target) { removeOwnFile(in: folder, name: name, identity: ids.current) }
+        throw CocoaError(.fileWriteUnknown)
+    }
+
+    /// `fsync` only hands the data to the drive, which may keep it in its cache; `F_FULLFSYNC` asks the drive
+    /// to write it, too. Not every file system supports it – then `fsync`.
+    nonisolated static func fullSync(_ descriptor: Int32) -> Bool {
+        fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0
     }
 
     /// `.<name>.<UUID>.partial` next to the file.
@@ -259,12 +361,23 @@ enum Desktop {
     /// `restore`). `beforeMoving` and `ignoresOwnership` are for tests.
     @discardableResult
     nonisolated static func removeOwnFile(
-        _ url: URL, identity: String, beforeMoving: () -> Void = {}, ignoresOwnership: (Int32) -> Bool = volumeIgnoresOwnership
+        _ url: URL, identity: String, beforeMoving: () -> Void = {}, beforeRestoring: () -> Void = {},
+        ignoresOwnership: (Int32) -> Bool = volumeIgnoresOwnership
     ) -> Bool {
         let folder = open(url.deletingLastPathComponent().path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard folder >= 0 else { return false }
         defer { close(folder) }
-        let name = url.lastPathComponent
+        return removeOwnFile(
+            in: folder, name: url.lastPathComponent, identity: identity, beforeMoving: beforeMoving, beforeRestoring: beforeRestoring,
+            ignoresOwnership: ignoresOwnership)
+    }
+
+    /// `removeOwnFile` for `name` in an open folder.
+    @discardableResult
+    nonisolated static func removeOwnFile(
+        in folder: Int32, name: String, identity: String, beforeMoving: () -> Void = {}, beforeRestoring: () -> Void = {},
+        ignoresOwnership: (Int32) -> Bool = volumeIgnoresOwnership
+    ) -> Bool {
         // Nothing is moved unless it looks like the recorded file
         guard isFile(name, in: folder, identity: identity), let trash = openTrash(in: folder, ignoresOwnership: ignoresOwnership)
         else { return false }
@@ -274,11 +387,49 @@ enum Desktop {
         }
         beforeMoving()
         let staged = "\(name).\(UUID().uuidString)"
-        guard renameExclusive(folder, name, trash, staged) == 0 else { return false }
+        guard stage(name, from: folder, to: trash, as: staged) else { return false }
         if isFile(staged, in: trash, identity: identity) { return unlinkat(trash, staged, 0) == 0 }
         // Another file took the name meanwhile: it goes back, untouched
+        beforeRestoring()
         restore(staged, from: trash, to: folder)
         return false
+    }
+
+    /// Moves an entry into the trash under a fresh `<name>.<UUID>`. Without `RENAME_EXCL` (exFAT, FAT) a
+    /// plain rename – only if nothing has that name in the trash, which nothing else uses.
+    nonisolated private static func stage(_ name: String, from folder: Int32, to trash: Int32, as staged: String) -> Bool {
+        if exclusiveRename(folder, name, trash, staged) == 0 { return true }
+        guard lacksExclusiveRename(errno) else { return false }
+        var info = stat()
+        guard fstatat(trash, staged, &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else { return false }
+        return renameat(folder, name, trash, staged) == 0
+    }
+
+    /// Moves an entry of the trash back to `name` in the folder, never replacing anything (-1 and `errno`
+    /// `EEXIST` if the name is taken). Without `RENAME_EXCL` (exFAT, FAT) a regular file is copied into a new
+    /// file under that name (`copyExclusive`), and its entry in the trash removed if it still is the one copied.
+    nonisolated private static func putBack(_ staged: String, from trash: Int32, to folder: Int32, as name: String) -> Int32 {
+        if exclusiveRename(trash, staged, folder, name) == 0 { return 0 }
+        guard lacksExclusiveRename(errno) else { return -1 }
+        let source = openat(trash, staged, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard source >= 0 else { return -1 }
+        defer { close(source) }
+        var copied = stat()
+        guard fstat(source, &copied) == 0, (copied.st_mode & S_IFMT) == S_IFREG else {
+            errno = ENOTSUP
+            return -1
+        }
+        do { _ = try copyExclusive(from: source, to: folder, name: name) } catch {
+            errno = (error as? CocoaError)?.code == .fileWriteFileExists ? EEXIST : EIO
+            return -1
+        }
+        var info = stat()
+        if fstatat(trash, staged, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_dev == copied.st_dev, info.st_ino == copied.st_ino,
+            info.st_birthtimespec.tv_sec == copied.st_birthtimespec.tv_sec, info.st_birthtimespec.tv_nsec == copied.st_birthtimespec.tv_nsec
+        {
+            _ = unlinkat(trash, staged, 0)
+        }
+        return 0
     }
 
     /// Puts an entry of the trash back into the folder under its name (`<name>.<UUID>` → `<name>`, never
@@ -287,7 +438,7 @@ enum Desktop {
     @discardableResult
     nonisolated private static func restore(_ staged: String, from trash: Int32, to folder: Int32) -> Bool {
         let name = originalName(ofStaged: staged)
-        if renameExclusive(trash, staged, folder, name) == 0 { return true }
+        if putBack(staged, from: trash, to: folder, as: name) == 0 { return true }
         guard errno == EEXIST else {
             let code = errno
             log.error("Could not put a file back from \(trashName, privacy: .public): \(code, privacy: .public)")
@@ -301,7 +452,7 @@ enum Desktop {
         for attempt in 0..<10 {
             let suffix = attempt == 0 ? stamp : "\(stamp)-\(attempt + 1)"
             let recovered = ext.isEmpty ? "\(stem) (recovered \(suffix))" : "\(stem) (recovered \(suffix)).\(ext)"
-            if renameExclusive(trash, staged, folder, recovered) == 0 {
+            if putBack(staged, from: trash, to: folder, as: recovered) == 0 {
                 log.notice("A file from \(trashName, privacy: .public) was put back under another name: its name was taken")
                 return true
             }
@@ -342,7 +493,7 @@ enum Desktop {
 
     /// Whether `name` in the open folder is a regular file with this identity (links are not followed).
     nonisolated private static func isFile(_ name: String, in folder: Int32, identity: String) -> Bool {
-        !isLegacyIdentity(identity) && self.identity(of: name, in: folder) == identity
+        allowsDeletion(identity) && self.identity(of: name, in: folder) == identity
     }
 
     /// Opens (or creates) `trashName` in the open folder – never a link, only a real folder, and one of this
@@ -400,45 +551,6 @@ enum Desktop {
             return false
         }
         return isOwnFileName(String(inner[..<dot]))
-    }
-
-    /// Moves a complete temporary file to its place – only if nothing is there yet.
-    nonisolated static func moveIntoPlace(_ partial: URL, _ url: URL) throws {
-        guard renameExclusive(AT_FDCWD, partial.path(percentEncoded: false), AT_FDCWD, url.path(percentEncoded: false)) == 0 else {
-            throw CocoaError(errno == EEXIST ? .fileWriteFileExists : .fileWriteUnknown)
-        }
-    }
-
-    /// Renames only if nothing has the new name (`renameatx_np` with `RENAME_EXCL`; -1 and `errno` `EEXIST`
-    /// if taken). exFAT and FAT drives don't support that: there the name is first reserved with an empty
-    /// file of our own (`O_EXCL`, which fails if anything is there), and the entry is renamed over it only
-    /// while it is still that placeholder. Such drives keep no owners or permissions, so anyone could
-    /// change their files anyway; the placeholder keeps the user's own files (and Wallglobe's other
-    /// writers) from being replaced.
-    nonisolated static func renameExclusive(_ fromFolder: Int32, _ from: String, _ toFolder: Int32, _ to: String) -> Int32 {
-        if renameatx_np(fromFolder, from, toFolder, to, UInt32(RENAME_EXCL)) == 0 { return 0 }
-        guard errno == ENOTSUP || errno == EINVAL else { return -1 }
-        let reserved = openat(toFolder, to, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard reserved >= 0 else { return -1 }
-        var placeholder = stat()
-        let described = fstat(reserved, &placeholder) == 0
-        close(reserved)
-        func isPlaceholder() -> Bool {
-            var info = stat()
-            return described && fstatat(toFolder, to, &info, AT_SYMLINK_NOFOLLOW) == 0 && (info.st_mode & S_IFMT) == S_IFREG
-                && info.st_size == 0 && info.st_dev == placeholder.st_dev && info.st_ino == placeholder.st_ino
-                && info.st_birthtimespec.tv_sec == placeholder.st_birthtimespec.tv_sec
-                && info.st_birthtimespec.tv_nsec == placeholder.st_birthtimespec.tv_nsec
-        }
-        guard isPlaceholder() else {
-            errno = EEXIST
-            return -1
-        }
-        if renameat(fromFolder, from, toFolder, to) == 0 { return 0 }
-        let code = errno
-        if isPlaceholder() { _ = unlinkat(toFolder, to, 0) }
-        errno = code
-        return -1
     }
 
     /// The names in a folder, listed off the main thread (it may be on a network drive). Empty if unreadable.

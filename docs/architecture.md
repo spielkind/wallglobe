@@ -230,7 +230,7 @@ sequenceDiagram
         C-->>S: data, gotUHD
         S->>FS: write .partial (off the main actor)
         S->>S: record path + file identity (volume UUID, file number, creation time) of the .partial in owned-files.json (flushed to disk)
-        S->>FS: rename without replacing (RENAME_EXCL; on exFAT/FAT over an O_EXCL placeholder) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity)
+        S->>FS: rename without replacing (RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity); on exFAT/FAT a copy into a new O_EXCL file, recorded once flushed
     end
     S->>S: automatic: same feed & auto-change still on? · still the latest apply?
     opt Dim in Dark Mode
@@ -371,7 +371,7 @@ flowchart TB
 | Data | Where | Notes |
 |---|---|---|
 | Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch (without UI and without mounting volumes) and refreshed when stale; if it fails the app falls back to the default, says so and tries again when a volume is mounted or the Mac wakes up. Each security scope that is started is stopped exactly once, never while it is the folder in use |
-| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there once (the newest 3 copies per file are kept). Bing histories keep at most 8 images (what the feed serves), Spotlight's 12 |
+| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there (unless an identical copy exists; the newest 3 copies per file are kept). Bing histories keep at most 8 images (what the feed serves, also when an older, longer history is read), Spotlight's 12 |
 | Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. Entries this version doesn't accept (e.g. an image host that is no longer allowed) stay in the file when it is saved and keep their images, without being shown. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
 | Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
@@ -381,9 +381,10 @@ flowchart TB
 
 **Cleanup** (only with *Keep downloaded images* off; after applying and after the history changed)
 deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at
-that path still has the recorded identity (`<volume UUID>/<file number>/<creation time>`, so a file the user
-put there later is never touched – also not on another drive mounted at the same place, where device and
-file numbers repeat), is a regular file with Wallglobe's naming scheme (including the `_dim.heic` variants), is in
+that path still has the recorded identity (`<volume UUID>/<file number>/<creation time>`, all taken from one
+open descriptor, so a file the user put there later is never touched – also not on another drive mounted at
+the same place, where device and file numbers repeat; a volume without a readable UUID gives an "unknown"
+identity that never allows a deletion), is a regular file with Wallglobe's naming scheme (including the `_dim.heic` variants), is in
 no history of any feed and not a favorite, isn't shown on a screen now and isn't one of the last 16
 applied images (inactive Spaces may still show them). Deleting runs off the main actor: each file is
 moved (`renameatx_np` with `RENAME_EXCL`, relative to the open folder; see below for exFAT and FAT) into a private `.wallglobe-trash`
@@ -394,19 +395,29 @@ then is it removed with `unlinkat`. A file that took the name between the check 
 untouched – under `<name> (recovered <time>).<ext>` if its name is taken again. At launch, anything a
 crash left in the trash is put back the same way; nothing in it is ever deleted. Nothing is ever removed
 recursively, so a folder or link put there meanwhile is never removed. Nothing is deleted while a history or the favorites can't be read (they
-might name the file) – or could only be read in part this session, or were set aside and their `.broken-*`
-copy is still there – while the record of owned files can't be read or while an image is being set.
+might name the file), while the record of owned files can't be read or while an image is being set. Lists
+read only in part, and the set-aside `.broken-*` copies, protect what they may name instead of stopping the
+cleanup: the hashes of all image ids (`"id":"…"`) and of all of Wallglobe's file names in their raw text are
+kept (a file name carries its image id's hash), as are the images of entries this version rejects.
 Identities recorded before 0.4.0 (`<device>:<file number>`) never allow a deletion: device numbers are handed
 out again per mount. Such an entry is upgraded once its file is found unchanged on the startup disk (the
-volume of the app's data, which can't be swapped while the app runs); elsewhere it only marks the file as
-Wallglobe's for using it.
-exFAT and FAT drives have no `RENAME_EXCL`: there the new name is first reserved with an empty file
-(`O_EXCL`, which fails if anything has that name), and the file is renamed over it only while it is still
-that placeholder. These drives keep no owners or permissions, so any process could change their files
-anyway; the placeholder keeps the user's files and Wallglobe's other writers from being replaced.
+volume of the app's data, which can't be swapped while the app runs) – both identities read from one open
+descriptor; elsewhere it only marks the file as Wallglobe's for using it, so images an earlier version saved
+on another drive are never deleted automatically.
+exFAT and FAT drives have no `RENAME_EXCL`, and Wallglobe never renames onto a name there: a download is
+copied into a new file created with `O_EXCL` (which fails if anything has that name), flushed, and recorded
+with the identity of that descriptor only then. If the copy fails it is removed only when it can be proven to
+be that copy; otherwise it stays, unrecorded. A file is moved into the trash with a plain rename to a fresh
+`<name>.<UUID>` that is checked to be free, and put back by copying into a new `O_EXCL` file (then the trash
+entry is removed if it still is the one copied). A file at an image's name only counts as downloaded if it
+is complete (a JPEG with its end marker, a HEIC with its file type box) or still the recorded file – what a
+crash left half-written is neither used nor, not being known as Wallglobe's, replaced or deleted (that
+image then can't be saved there until it is removed by hand).
 Entries whose file is gone or another one are forgotten – unless the file is being written right now or got
-its name while the scan ran. "Gone" needs `ENOENT` in a folder that can be opened: entries in a folder that
-is unavailable (unmounted volume, no access, I/O error) are kept. The record is only written when it
+its name while the scan ran. "Gone" needs `ENOENT` in a folder that can be opened, a folder or link in the
+file's place, or a different identity on a volume with a known UUID: entries in a folder that is unavailable
+(unmounted volume, no access, I/O error), of a regular file that can't be opened, or on a volume whose UUID
+can't be read are kept. The record is only written when it
 changed.
 Temporary `.partial` files a crash left behind are removed at launch once they are older than 10 minutes
 (younger ones may belong to a download that is running).

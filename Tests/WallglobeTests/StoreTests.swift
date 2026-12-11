@@ -88,10 +88,10 @@ extension TestSandbox {
     /// Where the store keeps an image (the UHD file).
     func file(_ wallpaper: Wallpaper) -> URL { folder.appending(path: wallpaper.fileName(uhd: true)) }
 
-    /// An image put into the folder as if downloaded earlier.
+    /// An image put into the folder as if downloaded earlier (a complete JPEG, not recorded as Wallglobe's).
     func download(_ wallpaper: Wallpaper) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data("image".utf8).write(to: file(wallpaper))
+        try testJPEG().write(to: file(wallpaper))
     }
 }
 

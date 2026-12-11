@@ -235,6 +235,8 @@ private struct Gallery: View {
                     .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
             } else {
                 Button("Set as Wallpaper") { store.applyCurrent() }
+                    // The visible title is short (German drops the verb); VoiceOver reads the whole action
+                    .accessibilityLabel(String(localized: "Set as Wallpaper (accessibility)", defaultValue: "Set as Wallpaper"))
                     .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                     .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
@@ -373,7 +375,7 @@ struct SettingsView: View {
                 Toggle("Launch at login", isOn: $store.launchAtLogin)
                     .explained("Starts Wallglobe when you log in, so new images arrive without opening it.")
                 if store.launchAtLoginNeedsApproval {
-                    Button("Allow in System Settings → Login Items…", systemImage: "exclamationmark.circle") {
+                    Button("Allow in System Settings → Login Items & Extensions…", systemImage: "exclamationmark.circle") {
                         SMAppService.openSystemSettingsLoginItems()
                     }
                     .buttonStyle(.link)

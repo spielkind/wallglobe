@@ -205,8 +205,15 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
     @Test func aDamagedFavoritesFileKeepsTheFavoriteImages() async throws {
         let sandbox = TestSandbox(defaults: ["keepArchive": false])
         defer { sandbox.remove() }
-        let old = sample("old", day: "2026-11-01")
+        let old = sample("old", day: "2026-11-01"), unwanted = sample("unwanted", day: "2026-11-02")
         try await favoriteDownloaded(sandbox, old)
+        do {
+            // A favorite removed again: its image is no longer needed
+            let store = sandbox.store(feed: [sample("a")])
+            try #require(await store.addFavorite(unwanted))
+            store.toggleFavorite(unwanted)
+            Library.waitForPendingWrites()
+        }
         // One byte missing at the end (a hand edit, a partial restore, a sync conflict)
         let favorites = sandbox.directory.appending(path: "support/favorites.json")
         try Data(contentsOf: favorites).dropLast().write(to: favorites)
@@ -214,11 +221,55 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let store = sandbox.store(feed: [sample("a")])
         #expect(store.favorites.isEmpty, "set aside")
         await store.cleanUpAndWait()
-        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path), "the favorites are unknown: nothing is deleted")
-        // Next launch: still unknown while the set-aside copy is there
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path), "named in the set-aside copy: kept")
+        #expect(Desktop.isMissing(sandbox.file(unwanted)), "the cleanup goes on for everything else")
+        // Next launch: still kept while the set-aside copy is there
         let later = sandbox.store(feed: [sample("a")])
         await later.cleanUpAndWait()
         #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path))
+    }
+
+    /// A history entry this version doesn't accept (here: a title over the byte limit, stored by an earlier
+    /// version) keeps its image.
+    @Test func aRejectedHistoryEntryKeepsItsImage() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        try await favoriteDownloaded(sandbox, old)
+        let long = Wallpaper(
+            source: .bing, id: old.id, name: old.name, title: String(repeating: "a\u{0301}\u{0302}\u{0303}\u{0304}\u{0305}", count: 200),
+            caption: "",
+            credit: nil, infoURL: nil, day: old.day, uhdURL: old.uhdURL, hdURL: old.hdURL, thumbnailURL: nil)
+        #expect(!long.isValid)
+        try JSONEncoder().encode([long]).write(to: sandbox.directory.appending(path: "support/bing-en-GB.json"))
+        let store = sandbox.store(feed: [sample("a")])
+        store.toggleFavorite(old)
+        await store.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path))
+    }
+
+    /// Next checks were planned from a feed entry dated a year ahead that an earlier version stored.
+    @Test func aStoredFutureEntryDoesntPostponeTheChecks() async throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        var typo = sample("typo", day: "2027-12-10"), today = sample("today")
+        typo.published = Date.now.addingTimeInterval(365 * 86_400)
+        today.published = Date.now.addingTimeInterval(-3600)
+        sandbox.library.saveHistory([typo, today], source: .bing, market: "de-DE")
+        Library.waitForPendingWrites()
+        let store = sandbox.store()
+        let next = try #require(store.nextPublication)
+        #expect(abs(next.timeIntervalSince(Date.now.addingTimeInterval(23 * 3600))) < 60)
+    }
+
+    /// The cap also applies to a longer history an earlier version stored.
+    @Test func aLongStoredBingHistoryIsCapped() throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        let long = (1...20).map { sample("n\($0)", day: String(format: "2026-11-%02d", 30 - $0)) }
+        sandbox.library.saveHistory(long, source: .bing, market: "de-DE")
+        Library.waitForPendingWrites()
+        #expect(sandbox.store().history.map(\.name) == Array(long.prefix(WallpaperStore.bingHistoryLimit)).map(\.name))
     }
 
     /// A favorite this version doesn't accept (e.g. an image host no longer allowed – Spotlight's changed
@@ -297,6 +348,22 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         await store.cleanUpAndWait()
         #expect(Desktop.isMissing(sandbox.file(old)), "deleted once upgraded")
     }
+
+    /// A file that can't be looked at right now (no access, an I/O error) is unknown: its record stays.
+    @Test func aRecordIsntForgottenWhenItsFileCantBeOpened() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        try await favoriteDownloaded(sandbox, old)
+        let store = sandbox.store(feed: [sample("a")])
+        let path = sandbox.file(old).path
+        let recorded = try #require(store.ownedFiles.files[path])
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path) }
+        store.toggleFavorite(old)
+        await store.cleanUpAndWait()
+        #expect(store.ownedFiles.files[path] == recorded && FileManager.default.fileExists(atPath: path))
+    }
 }
 
 @Suite struct NetworkRobustnessTests {
@@ -356,6 +423,113 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         ])
         #expect(!WallpaperClient.isImage(gif), "GIF")
         #expect(!WallpaperClient.isImage(try jpeg(width: 12_000, height: 8)), "wider than 10,000 px")
+    }
+}
+
+/// exFAT and FAT drives can't rename without replacing (`RENAME_EXCL`); `Desktop.withoutExclusiveRename`
+/// takes that path here. Wallglobe must then never replace, remove or forget anything it can't prove is its own.
+@Suite @MainActor struct ExFATPathTests {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    var file: URL { dir.appending(path: "2026-12-10_bing_Deer-1a2b3c4d_uhd.jpg") }
+
+    private func names() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: dir.path)) }
+
+    @Test func publishingCopiesIntoAFreeNameAndNeverReplaces() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let jpeg = try testJPEG()
+        try await Desktop.$withoutExclusiveRename.withValue(true) {
+            let (partial, _) = try await Desktop.writePartial(jpeg, for: file)
+            let identity = try #require(try await Desktop.publish(partial, to: file), "a copy: the identity of its own")
+            #expect(try Desktop.fileIdentity(file) == identity && Data(contentsOf: file) == jpeg)
+            #expect(try names() == [file.lastPathComponent], "the temporary file is gone")
+
+            await #expect(throws: CocoaError.self) { try await Desktop.write(Data("second".utf8), to: file) }
+            #expect(try Data(contentsOf: file) == jpeg, "taken: never replaced")
+            #expect(try names() == [file.lastPathComponent])
+        }
+    }
+
+    @Test func deletingAndPuttingBackNeverReplaces() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Desktop.$withoutExclusiveRename.withValue(true) {
+            try Data("ours".utf8).write(to: file)
+            #expect(Desktop.removeOwnFile(file, identity: try #require(Desktop.fileIdentity(file))) && Desktop.isMissing(file))
+
+            // Another file takes the name before the move: it is put back, copied under its name
+            try Data("ours".utf8).write(to: file)
+            let ours = try #require(Desktop.fileIdentity(file))
+            let theirs = dir.appending(path: "theirs")
+            try Data("theirs".utf8).write(to: theirs)
+            #expect(!Desktop.removeOwnFile(file, identity: ours) { _ = rename(theirs.path, file.path) })
+            #expect(try Data(contentsOf: file) == Data("theirs".utf8) && (try names()) == [file.lastPathComponent])
+
+            // And yet another one takes the name before it is put back: both are kept
+            try FileManager.default.removeItem(at: file)
+            try Data("ours".utf8).write(to: file)
+            try Data("theirs".utf8).write(to: theirs)
+            let removed = Desktop.removeOwnFile(file, identity: try #require(Desktop.fileIdentity(file))) {
+                _ = rename(theirs.path, file.path)
+            } beforeRestoring: {
+                try? Data("third".utf8).write(to: file)
+            }
+            #expect(!removed)
+            #expect(try Data(contentsOf: file) == Data("third".utf8))
+            let recovered = try #require(try names().first { $0.contains("(recovered ") })
+            #expect(try Data(contentsOf: dir.appending(path: recovered)) == Data("theirs".utf8) && (try names()).count == 2)
+        }
+    }
+
+    @Test func leftoversInTheTrashArePutBackByCopying() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let trash = dir.appending(path: Desktop.trashName)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data("a".utf8).write(to: trash.appending(path: "\(file.lastPathComponent).\(UUID().uuidString)"))
+        try Data("theirs".utf8).write(to: dir.appending(path: "notes.txt"))
+        try Data("b".utf8).write(to: trash.appending(path: "notes.txt.\(UUID().uuidString)"))
+        await Desktop.$withoutExclusiveRename.withValue(true) { await Desktop.recoverTrash(in: dir) }
+        #expect(
+            try Data(contentsOf: file) == Data("a".utf8) && (try Data(contentsOf: dir.appending(path: "notes.txt"))) == Data("theirs".utf8))
+        let recovered = try #require(try names().first { $0.hasPrefix("notes (recovered ") })
+        #expect(try Data(contentsOf: dir.appending(path: recovered)) == Data("b".utf8))
+        #expect(try Desktop.isMissing(trash) && names().count == 3)
+    }
+
+    @Test func imagesAreDownloadedAndSet() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let a = sample("a"), b = sample("b", day: "2026-12-08")
+        let store = sandbox.store(client: ScriptedService(feed: [a, b], image: try testJPEG()))
+        await Desktop.$withoutExclusiveRename.withValue(true) {
+            #expect(await store.applyNewest())
+            store.select(offset: 1)
+            store.applyCurrent()
+            #expect(await eventually { sandbox.desktop.shown == [b.fileName(uhd: true)] })
+        }
+        for image in [a, b] {
+            #expect(store.ownedFiles.files[sandbox.file(image).path] == Desktop.fileIdentity(sandbox.file(image)), "the copy is recorded")
+        }
+    }
+
+    /// What a crash leaves half-written under an image's name is not taken for the image – and, not being
+    /// known as Wallglobe's, neither replaced nor deleted.
+    @Test func aHalfWrittenFileIsNeitherUsedNorDeleted() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let a = sample("a")
+        let jpeg = try testJPEG()
+        try FileManager.default.createDirectory(at: sandbox.folder, withIntermediateDirectories: true)
+        let half = jpeg.prefix(jpeg.count / 2)
+        try half.write(to: sandbox.file(a))
+        let service = ScriptedService(feed: [a], image: jpeg)
+        let store = sandbox.store(client: service)
+        await Desktop.$withoutExclusiveRename.withValue(true) {
+            #expect(await !store.applyNewest())
+            await store.cleanUpAndWait()
+        }
+        #expect(service.downloads == [a.id], "downloaded again, not used as it is")
+        #expect(try sandbox.desktop.shown == [nil] && Data(contentsOf: sandbox.file(a)) == half)
+        #expect(Desktop.isCachedImage(sandbox.file(a), recorded: nil) == false)
     }
 }
 
@@ -495,6 +669,9 @@ struct VolumeTests {
         let store = try store(sandbox, folder: folder, feed: [a])
         try await SetImageOfTheDayIntent.run(store)
         #expect(sandbox.desktop.shown == [a.fileName(uhd: true)] && store.errorMessage == nil)
+        let image = folder.appending(path: a.fileName(uhd: true))
+        let recorded = try #require(store.ownedFiles.files[image.standardized.path(percentEncoded: false)])
+        #expect(Desktop.fileIdentity(image) == recorded && Desktop.allowsDeletion(recorded), "recorded as the copy it is")
     }
 
     /// A record of an earlier version on another drive is never upgraded: its device number may have been

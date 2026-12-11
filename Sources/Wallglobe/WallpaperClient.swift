@@ -57,8 +57,13 @@ nonisolated struct WallpaperClient: WallpaperService {
     /// count as an attempt; the store checks again when the network comes back. At most a minute each.
     let backgroundSession: URLSession
 
-    /// `protocolClasses`: tests answer the requests themselves (`URLProtocol`), nothing goes to the network.
-    init(protocolClasses: [AnyClass]? = nil) {
+    /// The clock feeds are dated by (Spotlight's day, Bing's plausible start times).
+    let now: @Sendable () -> Date
+
+    /// `protocolClasses`: tests answer the requests themselves (`URLProtocol`), nothing goes to the network;
+    /// `now`: and set the clock.
+    init(protocolClasses: [AnyClass]? = nil, now: @escaping @Sendable () -> Date = { .now }) {
+        self.now = now
         session = Self.makeSession(waitForNetwork: true, timeout: 300, protocolClasses: protocolClasses)
         backgroundSession = Self.makeSession(waitForNetwork: false, timeout: 60, protocolClasses: protocolClasses)
     }
@@ -101,11 +106,12 @@ nonisolated struct WallpaperClient: WallpaperService {
     func fetch(_ source: Source, market: String, automatic: Bool = false) async throws -> [Wallpaper] {
         let images =
             switch source {
-            case .bing: Bing.parse(try await get(Bing.feedURL(market: market), limit: Self.maxFeedBytes, automatic: automatic))
+            case .bing:
+                Bing.parse(try await get(Bing.feedURL(market: market), limit: Self.maxFeedBytes, automatic: automatic), now: now())
             case .spotlight:
                 Spotlight.parse(
                     try await get(Spotlight.feedURL(market: market), limit: Self.maxFeedBytes, automatic: automatic),
-                    day: Self.today())
+                    day: Self.today(now()))
             }
         guard !images.isEmpty else { throw URLError(.cannotParseResponse) }
         return images
@@ -178,11 +184,11 @@ nonisolated struct WallpaperClient: WallpaperService {
         return zip(tail, tail.dropFirst()).contains { $0 == 0xFF && $1 == 0xD9 }
     }
 
-    static func today() -> String {
+    static func today(_ now: Date = .now) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: .now)
+        return f.string(from: now)
     }
 }
 

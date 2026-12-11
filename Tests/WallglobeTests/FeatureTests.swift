@@ -341,12 +341,15 @@ nonisolated final class Gate: @unchecked Sendable {
 
 @Suite struct PlanTests {
     @Test func cleanupKeepsFavoritesShownAndReplacedFiles() {
-        let owned = ["/p/fav.jpg": "1:1", "/p/old.jpg": "1:2", "/p/replaced.jpg": "1:3", "/p/shown.jpg": "1:4", "/p/link.jpg": "1:5"]
+        let owned = [
+            "/p/fav.jpg": "V/1/0.0", "/p/old.jpg": "V/2/0.0", "/p/replaced.jpg": "V/3/0.0", "/p/shown.jpg": "V/4/0.0",
+            "/p/link.jpg": "V/5/0.0", "/p/legacy.jpg": "1:6", "/p/unknown.jpg": "-/7/0.0",
+        ]
         let removable = Plan.removableFiles(
             owned: owned, keepNames: ["fav.jpg"], keepPaths: ["/p/shown.jpg"],
-            identity: { $0.lastPathComponent == "replaced.jpg" ? "9:9" : owned[$0.path] },
+            identity: { $0.lastPathComponent == "replaced.jpg" ? "V/9/0.0" : owned[$0.path] },
             isOwnFile: { $0.lastPathComponent != "link.jpg" })
-        #expect(removable == ["/p/old.jpg"])
+        #expect(removable == ["/p/old.jpg"], "never on an earlier version's record or one of a volume without a UUID")
     }
 
     @Test func randomPicksAvoidWhatIsShownAndDifferPerDisplay() {
