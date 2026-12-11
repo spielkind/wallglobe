@@ -81,9 +81,10 @@ jobs:
       # Opens the settings window and clicks each pull-down menu like a user: it has to open and stay open
       # (a menu that closes as soon as it opens passes every unit test and looks fine in screenshots)
       - name: UI check
+        timeout-minutes: 5
         run: |
           xcrun swift build
-          timeout 120 .build/debug/Wallglobe --ui-check
+          .build/debug/Wallglobe --ui-check
       # Line coverage of the logic per file and in total, in the job summary (no third-party service). The
       # UI-only files (SwiftUI views, the menu bar item, the app delegate, snapshots, the UI check) are checked with
       # --snapshot and --ui-check, not tests, and left out. The job fails below the minimum (see CONTRIBUTING.md).
