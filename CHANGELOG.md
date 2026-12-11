@@ -23,6 +23,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - *Set Image of the Day* now also shows that image in the gallery.
 - The Homebrew cask uses `postflight_steps` instead of the deprecated `postflight` block, so `brew` no longer
   warns about it.
+- German: corrected thirteen translations with wrong words (such as the folder setting and several
+  help texts).
 
 ## [0.3.3] - 2026-12-10
 
