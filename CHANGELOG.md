@@ -37,8 +37,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A damaged favorites or history file, or entries a newer version doesn't accept, no longer get their
   images deleted: the cleanup skips every image they (or the newest 3 set-aside copies) name, and entries
   that aren't accepted stay in their file.
-- A Bing entry dated far in the future no longer stops the automatic checks until that date.
-- A Bing entry dated far in the future that an earlier version stored no longer postpones the checks.
+- A Bing entry dated far in the future – also one an earlier version stored – no longer stops the automatic
+  checks until that date.
 - Feed texts are also limited in bytes, and Bing histories to 8 images (also ones stored before), so the
   stored lists can't grow too large to be read; only the newest 3 set-aside copies of a damaged list are
   kept.
