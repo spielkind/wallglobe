@@ -821,7 +821,9 @@ final class WallpaperStore {
         if history.isEmpty { await refreshAndWait(force: true) }
         guard !history.isEmpty else { return false }
         let images = perDisplay ? Plan.daily(history, count: NSScreen.screens.count) : [history[0]]
-        return await apply(images, reason: .user) == .applied
+        guard await apply(images, reason: .user) == .applied else { return false }
+        focus(images[0])  // the preview follows
+        return true
     }
 
     /// A random image that is already downloaded – works offline. Falls back to the recent images.
@@ -1649,7 +1651,9 @@ extension WallpaperStore {
     /// Each run has its own settings suite and folder, so runs at the same time don't share them; what
     /// earlier runs left behind (quit with Ctrl-C) is removed after a day – unless that run is still going
     /// (it holds a lock in its folder as long as it runs).
-    static func temporary(name: String, defaults values: [String: Any] = [:]) -> WallpaperStore {
+    static func temporary(
+        name: String, defaults values: [String: Any] = [:], client: any WallpaperService = WallpaperClient()
+    ) -> WallpaperStore {
         let prefix = "wallglobe-\(name)-"
         let dayAgo = Date.now.addingTimeInterval(-24 * 60 * 60)
         let runs = FileManager.default.temporaryDirectory
@@ -1663,7 +1667,7 @@ extension WallpaperStore {
         let directory = runs.appending(path: prefix + run)
         lockRun(directory)
         let store = WallpaperStore(
-            preferences: Preferences(defaults), library: Library(directory: directory.appending(path: "support")),
+            preferences: Preferences(defaults), library: Library(directory: directory.appending(path: "support")), client: client,
             folder: directory.appending(path: "Pictures", directoryHint: .isDirectory))
         store.dryRun = true
         store.temporaryData = (suite, directory)

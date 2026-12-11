@@ -8,9 +8,12 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private let store: WallpaperStore
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let popover = NSPopover()
+    /// Opens the settings window (`AppDelegate.showSettings`).
+    private let openSettings: () -> Void
 
-    init(store: WallpaperStore) {
+    init(store: WallpaperStore, openSettings: @escaping () -> Void) {
         self.store = store
+        self.openSettings = openSettings
         super.init()
         // The system-assigned autosave name stays: macOS and menu bar managers like Bartender remember an
         // item by it, and renaming it (as 0.2 did) leaves them a second, orphaned entry. Like other status
@@ -62,11 +65,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         }
     }
 
-    func showPopover(settings: Bool = false) {
+    private func showPopover() {
         guard let button = item.button else { return }
-        if popover.isShown { popover.close() }
         // Created for each opening and released on closing: nothing of the UI stays in memory
-        let controller = NSHostingController(rootView: MenuView(showSettings: settings).environment(store))
+        let controller = NSHostingController(rootView: MenuView(openSettings: openSettings).environment(store))
         controller.sizingOptions = .preferredContentSize
         popover.contentViewController = controller
         NSApp.activate()
@@ -76,7 +78,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         button.highlight(true)
     }
 
-    var isPopoverShown: Bool { popover.isShown }
+    func closePopover() {
+        if popover.isShown { popover.close() }
+    }
 
     /// AppKit puts the popover at the menu bar's own window level, and menu bar managers like Bartender
     /// take every window there for a menu bar item – the open popover showed up as a second Wallglobe
@@ -127,7 +131,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         refresh.isEnabled = !store.refreshing
         menu.addItem(refresh)
         menu.addItem(.separator())
-        menu.addItem(action(String(localized: "Settings…"), symbol: "gearshape") { [weak self] in self?.showPopover(settings: true) })
+        menu.addItem(
+            action(String(localized: "Settings…"), symbol: "gearshape") { [weak self] in
+                // Once the menu's tracking has ended
+                DispatchQueue.main.async { self?.openSettings() }
+            })
         menu.addItem(action(String(localized: "Quit Wallglobe"), symbol: "power", key: "q") { NSApp.terminate(nil) })
         // Shown like the menu of any other status item, then detached again so a click opens the popover
         item.menu = menu

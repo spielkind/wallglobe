@@ -19,7 +19,7 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.png">
-    <img src="docs/images/menu-light.png" width="420" alt="Wallglobe menu showing today's Bing image with title, description, credit and actions">
+    <img src="docs/images/menu-light.png" width="420" alt="Wallglobe menu showing the Eye of the Sahara seen from the International Space Station, with title, description, credit and actions">
   </picture>
 </p>
 
@@ -52,24 +52,26 @@ Requires macOS 26 (Tahoe) or later, Apple Silicon or Intel.
 
 <table>
   <tr>
-    <th>Windows Spotlight</th>
+    <th>Gallery</th>
     <th>Settings</th>
   </tr>
   <tr>
     <td>
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/spotlight-dark.png">
-        <img src="docs/images/spotlight-light.png" width="420" alt="Wallglobe showing a Windows Spotlight image of Budapest">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-2-dark.png">
+        <img src="docs/images/menu-2-light.png" width="420" alt="Wallglobe menu showing city and fishing-boat lights across Southeast Asia at night, seen from the International Space Station">
       </picture>
     </td>
     <td>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
-        <img src="docs/images/settings-light.png" width="420" alt="Settings: source, region, menu bar icon, new image of the day, rotation, an image per display, dim in Dark Mode, 4K, launch at login, Dock icon, keep images, folder">
+        <img src="docs/images/settings-light.png" width="420" alt="The Wallglobe Settings window: Images (source, region, 4K), Wallpaper (new image of the day, rotation, an image per display, dim in Dark Mode), Storage (folder, keep images) and General (menu bar icon, Dock icon, launch at login)">
       </picture>
     </td>
   </tr>
 </table>
+
+Screenshots show public-domain images by NASA.
 
 The app icon adapts to macOS 26's light, dark, tinted and clear styles:
 
@@ -125,7 +127,8 @@ Click the Wallglobe icon in the menu bar (a picture; you can pick another symbol
 Use ‹ › or the arrow keys to browse earlier images, double-click the preview (or use ⤢) to open it
 full size and **Set as Wallpaper** (↩) to use one – with several displays, the display button next
 to it sets it on just one. ☆ (⌘D) adds an image to the favorites, ⤨ sets a random one, ⌘R checks
-for new images and ⌘S saves a copy. Everything else is under **Settings…**.
+for new images and ⌘S saves a copy. Everything else is under **Settings…** (⌘,), which opens the
+settings window.
 
 **Right-click** the icon for a short menu: add the current wallpaper to the favorites, the image of
 the day, a random wallpaper, refresh, settings and quit.

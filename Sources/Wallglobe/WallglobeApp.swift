@@ -5,12 +5,12 @@ import SwiftUI
 struct WallglobeApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
-    // The UI lives in the status item's popover and the reopen window (both AppKit-hosted, see
-    // AppDelegate); SwiftUI only needs a scene, which this one never shows on its own.
+    // The UI lives in the status item's popover, the reopen window and the settings window (all
+    // AppKit-hosted, see AppDelegate); SwiftUI only needs a scene, which this one never shows on its own.
     var body: some Scene {
         Settings { EmptyView() }
             .commands {
-                // ⌘, and "Settings…" in the app menu (visible with the Dock icon) open the real settings
+                // ⌘, and "Settings…" in the app menu (visible with the Dock icon) open the settings window
                 CommandGroup(replacing: .appSettings) {
                     Button("Settings…") { delegate.showSettings() }
                         .keyboardShortcut(",")
@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if Snapshot.runIfRequested(store) { return }
         #endif
         if Bundle.main.bundleIdentifier != nil {
-            statusItem = StatusItemController(store: store)
+            statusItem = StatusItemController(store: store) { [weak self] in self?.showSettings() }
         } else {
             // A bare executable (`swift run`, a debug build) has no bundle identifier: menu bar managers
             // would remember its status item as another app's for good. It shows the window instead.
@@ -80,18 +80,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var window: NSWindow?
+    private var settingsWindow: SettingsWindow?
 
-    /// In the popover when it is open, otherwise in the window.
+    /// From ⌘, in the app menu, the popover, the reopen window and the right-click menu. The window is
+    /// created once and kept; it is centered on the screen in use when it first opens.
     func showSettings() {
-        if let statusItem, statusItem.isPopoverShown { statusItem.showPopover(settings: true) } else { showWindow(settings: true) }
+        statusItem?.closePopover()
+        if settingsWindow == nil {
+            let window = SettingsWindow(store: store)
+            if let screen = NSScreen.main?.visibleFrame {
+                window.setFrameOrigin(NSPoint(x: screen.midX - window.frame.width / 2, y: screen.midY - window.frame.height / 2))
+            } else {
+                window.center()
+            }
+            settingsWindow = window
+        }
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
-    func showWindow(settings: Bool = false) {
-        if let window, settings {
-            window.contentViewController = NSHostingController(rootView: MenuView(showSettings: true).environment(store))
-        }
+    /// The gallery in a window, for when the menu bar icon can't be reached.
+    func showWindow() {
         if window == nil {
-            let content = NSHostingController(rootView: MenuView(showSettings: settings).environment(store))
+            let content = NSHostingController(rootView: MenuView { [weak self] in self?.showSettings() }.environment(store))
             let window = MenuWindow(contentViewController: content)
             window.title = "Wallglobe"
             // Shown on the current Space, also next to a full-screen app, instead of switching Spaces
@@ -122,4 +133,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 /// The reopen window closes with Esc, like the popover.
 private final class MenuWindow: NSWindow {
     override func cancelOperation(_ sender: Any?) { close() }
+}
+
+/// The settings in an ordinary window, as the HIG asks for – not SwiftUI's Settings scene, which opens
+/// behind other apps for an app without a Dock icon. Unlike the menu it stays open when another window
+/// becomes key; Esc and ⌘W close it.
+final class SettingsWindow: NSWindow {
+    convenience init(store: WallpaperStore) {
+        let content = NSHostingController(rootView: SettingsView().environment(store))
+        // Grows and shrinks with its rows (e.g. "Rotate through" only while rotating)
+        content.sizingOptions = .preferredContentSize
+        self.init(contentViewController: content)
+        title = String(localized: "Wallglobe Settings")
+        styleMask = [.titled, .closable]
+        // Shown on the current Space, also next to a full-screen app, instead of switching Spaces
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        isReleasedWhenClosed = false
+        setContentSize(content.view.fittingSize)
+    }
+
+    override func cancelOperation(_ sender: Any?) { performClose(sender) }
+
+    /// ⌘W also without the app menu (no Dock icon).
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "w" {
+            performClose(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }

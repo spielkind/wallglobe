@@ -17,10 +17,13 @@ Xcode, or use the command line:
 ```sh
 swift build && swift test                # Xcode 26+ required
 swift run Wallglobe                      # run without bundling (no sandbox, no menu bar item: UI in a window)
-swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu as PNG files and quit (shows a few
-                                         # windows briefly; the terminal needs Screen Recording permission)
+swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu and the settings window as PNG
+                                         # files and quit (shows a few windows briefly; the terminal needs
+                                         # Screen Recording permission)
   [--source spotlight] [--market en-US]  # (fetches the feed into temporary folders, never changes
                                          #  the wallpaper or the app's settings)
+  [--sample <jpeg> [--title <text>]      # local images instead of the feed, no network; each further
+    [--caption <text>] [--credit <text>]]…  # sample adds a gallery shot (menu-2-*.png, …)
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
 scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
 scripts/verify-app.sh <app or zip>       # check a built app or release zip (build.sh runs it too)

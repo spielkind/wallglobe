@@ -191,16 +191,6 @@
         }
       }
     },
-    "Done": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fertig"
-          }
-        }
-      }
-    },
     "Double-click to open full size": {
       "localizations": {
         "de": {
@@ -311,6 +301,16 @@
         }
       }
     },
+    "General": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allgemein"
+          }
+        }
+      }
+    },
     "Get Current Wallpaper": {
       "localizations": {
         "de": {
@@ -327,6 +327,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bild des Tages"
+          }
+        }
+      }
+    },
+    "Images": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilder"
           }
         }
       }
@@ -891,6 +901,16 @@
         }
       }
     },
+    "Storage": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speicherort"
+          }
+        }
+      }
+    },
     "That didn't work. Check the network and try again.": {
       "localizations": {
         "de": {
@@ -967,6 +987,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "~/Bilder/Wallglobe verwenden"
+          }
+        }
+      }
+    },
+    "Wallglobe Settings": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wallglobe-Einstellungen"
+          }
+        }
+      }
+    },
+    "Wallpaper": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hintergrundbild"
           }
         }
       }

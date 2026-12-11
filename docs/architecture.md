@@ -12,7 +12,7 @@ flowchart LR
     subgraph App["Wallglobe.app (App Sandbox)"]
         direction TB
         Item["StatusItemController<br/><i>NSStatusItem · popover · menu</i>"]
-        UI["MenuView<br/><i>SwiftUI</i>"]
+        UI["MenuView · SettingsView<br/><i>SwiftUI</i>"]
         Intents["App Intents<br/><i>Shortcuts</i>"]
         Store["WallpaperStore<br/><i>@Observable, MainActor</i>"]
         Client["WallpaperClient<br/><i>Bing · Spotlight parsers</i>"]
@@ -37,9 +37,9 @@ flowchart LR
 
 | File | Responsibility |
 |---|---|
-| [`WallglobeApp.swift`](../Sources/Wallglobe/WallglobeApp.swift) | `@main` app; `AppDelegate` creates the store and the status item, registers the store for App Intents and shows the menu in a window when the running app is opened again |
-| [`StatusItem.swift`](../Sources/Wallglobe/StatusItem.swift) | The menu bar item (`NSStatusItem`): icon and tooltip, popover with `MenuView` on click, menu on right-click |
-| [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The whole UI: gallery (recent/favorites, preview, pager, actions), settings, footer. Fixed layout sizes, see [UI notes](#ui-notes) |
+| [`WallglobeApp.swift`](../Sources/Wallglobe/WallglobeApp.swift) | `@main` app; `AppDelegate` creates the store and the status item, registers the store for App Intents, owns the settings window (`SettingsWindow`) and shows the menu in a window when the running app is opened again |
+| [`StatusItem.swift`](../Sources/Wallglobe/StatusItem.swift) | The menu bar item (`NSStatusItem`): icon and tooltip, popover with `MenuView` on click, menu on right-click; *Settings…* hands over to the settings window |
+| [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
 | [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: settings, history, favorites, refresh and rotation scheduling, applying (per display, dimmed), downloads, cleanup, folder access |
 | [`Library.swift`](../Sources/Wallglobe/Library.swift) | `Library`: histories, favorites and archive as JSON. `Plan`: decisions without side effects (cleanup, random picks, daily images per display, rotation due) |
 | [`Preferences.swift`](../Sources/Wallglobe/Preferences.swift) | Typed access to UserDefaults (injectable for tests) |
@@ -48,7 +48,7 @@ flowchart LR
 | [`Desktop.swift`](../Sources/Wallglobe/Desktop.swift) | Talking to macOS: setting the wallpaper per screen, which wallpapers may be replaced, file ownership checks, thumbnail decoding |
 | [`Dimming.swift`](../Sources/Wallglobe/Dimming.swift) | Light/dark HEIC for *Dim in Dark Mode* |
 | [`Intents.swift`](../Sources/Wallglobe/Intents.swift) | Shortcuts actions and their suggested phrases |
-| [`Snapshot.swift`](../Sources/Wallglobe/Snapshot.swift) | Debug builds only: captures the UI as PNG files (`--snapshot <dir>`) for the README, on temporary settings and folders |
+| [`Snapshot.swift`](../Sources/Wallglobe/Snapshot.swift) | Debug builds only: captures the menu and the settings window as PNG files (`--snapshot <dir>`, optionally with local `--sample` images instead of the feed) for the README, on temporary settings and folders |
 | [`Localizable.xcstrings`](../Resources/Localizable.xcstrings) | English and German texts (String Catalog) |
 
 ## Data model
@@ -438,7 +438,22 @@ flowchart LR
   bar level.
 - **Popover and window views get no reliable size proposal.** Anything that only has an aspect ratio or
   is a scroll view (`Form`, `List`) can collapse to zero height. The preview therefore has a fixed
-  frame (`Layout.previewWidth` × 9/16) and the settings are plain rows in a `VStack`.
+  frame (`Layout.previewWidth` × 9/16).
+- **Settings window:** the settings are not in the popover but in an ordinary window (*Wallglobe
+  Settings*, titled and closable only) that `AppDelegate` creates on first use and keeps, centered on the
+  screen in use. All entry points – the menu's *Settings…*, the right-click menu (on the next main-queue
+  turn, once the menu's tracking has ended), ⌘, in the app menu – close the popover, activate the app
+  and bring the window to the front. It is not SwiftUI's `Settings` scene, which opens behind other apps
+  for an app without a Dock icon. Unlike the menu it stays open when another window becomes key; Esc and
+  ⌘W close it. `SettingsView` is a grouped `Form` (Images, Wallpaper, Storage, General, version and link
+  in the footer) at a fixed width; the window follows its height (`sizingOptions = .preferredContentSize`)
+  up to the screen's height, then it scrolls. The open and save panels stay non-modal (`present`).
+- **No pop-up menus.** A pop-up button puts the selected item over the control, so its menu can reach up
+  over the menu bar – menu bar managers like Bartender took that window for another Wallglobe item and
+  remembered it for good. Choices are radio groups (source, rotation pool), segmented controls (menu bar
+  symbol, recent/favorites) or pull-down `Menu`s with an inline `Picker` (region, rotation), which open
+  below their button; choosing the current value again changes nothing. Keep it that way: no `Picker`
+  with the default (menu) style.
 - The pager buttons have a large transparent hit area. ← / → browse: the preview is the focusable paging
   target (without the system focus ring – it isn't a control; with Keyboard navigation on it shows a
   tinted border while focused) and takes the focus when the gallery appears and once when the popover or
@@ -453,7 +468,7 @@ flowchart LR
 - *Set Image of the Day* (the sun) is in the gallery's actions as well as in the right-click menu.
 - Switching the Dock icon keeps the popover or window open until the app is active again (at the latest
   after 2 s).
-- **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` in a normal window –
+- **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` (the gallery) in a normal window –
   for menu bars where the icon is hidden behind the notch or by a menu bar manager. Like the popover it
   closes when another window becomes key (not while its own save or open panel is in front) and is
   released when closed.
@@ -464,11 +479,16 @@ flowchart LR
   *Show Preview*, not while browsing. A preview that arrives after the menu closed or the user browsed
   on is dropped; loading is cancelled when the menu closes, and so is the download unless something
   else needs the image.
-- **Accessibility:** settings rows use `LabeledContent`, the pager buttons have labels and are hidden
+- **Accessibility:** settings use standard controls with labels (`LabeledContent` where the control has
+  none of its own; the pull-down menus carry their label and current value) and their help text as
+  tooltip and VoiceOver hint, the pager buttons have labels and are hidden
   from VoiceOver when disabled, the preview offers an *Open full size* action.
 - `Snapshot` shows the views in real windows and captures them with ScreenCaptureKit (offscreen rendering
   leaves out Liquid Glass and accent colors); it runs with `dryRun` (the wallpaper is never changed) on
-  temporary settings and folders, and shows the default folder and the version from `Info.plist`.
+  temporary settings and folders, and shows the default folder and the version from `Info.plist`. The
+  windows are centered on the screen, away from the menu bar, and snapshot mode returns before the status
+  item is created. `--sample <jpeg>` (with `--title`, `--caption`, `--credit`) replaces the feed with local
+  files served by a stand-in for the network, so screenshots can show images without third-party rights.
 
 ## Build and release
 
@@ -517,8 +537,9 @@ read, shared, replaced (both completion orders) and cancelled downloads, rotatio
 and temporary folders (`TestSandbox`), never the real desktop or `~/Pictures`.
 
 The UI is checked with `swift run Wallglobe --snapshot <dir> [--source spotlight] [--market en-US]`
-(debug builds), which renders the menu and settings in light and dark mode on temporary settings and
-folders, without changing the wallpaper. Invalid snapshot arguments print the usage and exit.
+(debug builds), which renders the menu and the settings window in light and dark mode on temporary
+settings and folders, without changing the wallpaper (`--sample <jpeg>` shows local images instead of the
+feed). Invalid snapshot arguments print the usage and exit.
 
 ## Localization
 

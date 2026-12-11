@@ -6,7 +6,21 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+### Added
+- Settings have a window of their own, *Wallglobe Settings* (⌘,), opened from the menu's *Settings…*, the
+  right-click menu and the app menu. It groups the options into Images, Wallpaper, Storage and General.
+
+### Changed
+- The menu shows only the gallery; it no longer switches to the settings.
+- Source and *Rotate through* are radio buttons; Region and Rotate are pull-down menus that open below
+  their button.
+
 ### Fixed
+- Menu bar managers like Bartender could record an extra Wallglobe item when a settings menu opened over
+  the menu bar.
+- *Set Image of the Day* now also shows that image in the gallery.
 - The Homebrew cask uses `postflight_steps` instead of the deprecated `postflight` block, so `brew` no longer
   warns about it.
 
@@ -175,7 +189,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/spielkind/wallglobe/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/spielkind/wallglobe/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/spielkind/wallglobe/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/spielkind/wallglobe/compare/v0.3.0...v0.3.1

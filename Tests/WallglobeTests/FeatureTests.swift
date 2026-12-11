@@ -531,6 +531,20 @@ extension DownloadTests {
         store.select(offset: 1)
         #expect(store.current?.name == "fav")
     }
+
+    @Test func thePreviewFollowsTheImageOfTheDay() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store(feed: [sample("a", day: "2026-12-11"), sample("b", day: "2026-12-10")])
+        store.dryRun = true  // never the real desktop
+        await store.refreshAndWait(force: true)
+        store.toggleFavorite(sample("fav"))
+        store.show(.favorites)
+        try #require(store.current?.name == "fav")
+
+        #expect(await store.applyNewest())
+        #expect(store.collection == .recent && store.current?.id == store.history.first?.id && store.current?.name == "a")
+    }
 }
 
 @Suite struct DimmingTests {
