@@ -74,8 +74,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Opening the running app again (Spotlight, Finder, Launchpad) shows the menu in a window – useful
     /// when the menu bar icon is hidden behind the notch or by a menu bar manager.
+    /// With the settings window open, that comes to the front instead.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showWindow()
+        if let settingsWindow, settingsWindow.isVisible {
+            NSApp.activate()
+            settingsWindow.makeKeyAndOrderFront(nil)
+        } else {
+            showWindow()
+        }
         return false
     }
 

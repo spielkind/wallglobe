@@ -100,12 +100,31 @@ final class Library {
                     var info = stat()
                     guard lstat(url.path(percentEncoded: false), &info) == 0 else { return nil }
                     guard (info.st_mode & S_IFMT) == S_IFREG else { continue }  // not one of ours
-                    guard let data = try? Data(contentsOf: url) else { return nil }
+                    // Too large to scan: nothing is deleted while it is there (rather than trusting part of it)
+                    guard let data = readBounded(url) else {
+                        log.error("\(name, privacy: .public) can't be read or is too large to scan: no cleanup")
+                        return nil
+                    }
                     protection.hashes.formUnion(protectedHashes(in: data))
                 }
             }
             return protection
         }
+    }
+
+    /// How much of a set-aside copy is scanned for the images it names (a copy may be a list set aside for
+    /// being larger than `maxFileBytes`).
+    nonisolated static let maxScanBytes = 4 * maxFileBytes
+
+    /// The whole file, if it is a regular file of at most `limit` bytes; `nil` otherwise. Never reads more.
+    nonisolated static func readBounded(_ url: URL, limit: Int = maxScanBytes) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size <= limit,
+            let data = try? handle.read(upToCount: limit + 1) ?? Data(), data.count <= limit
+        else { return nil }
+        return data
     }
 
     /// `favorites.json.broken-<time>`, `bing-de-DE.json.broken-<time>`
@@ -255,9 +274,10 @@ final class Library {
     /// Read, but not what it should be (or far too large): kept for inspection under a unique name.
     nonisolated static func setAside(_ url: URL) -> Bool {
         log.error("Unusable \(url.lastPathComponent, privacy: .public), set aside")
-        let moved = (try? FileManager.default.moveItem(at: url, to: brokenURL(for: url))) != nil
-        pruneBrokenCopies(of: url)
-        return moved
+        let copy = brokenURL(for: url)
+        guard (try? FileManager.default.moveItem(at: url, to: copy)) != nil else { return false }
+        pruneBrokenCopies(of: url, keeping: copy)
+        return !Desktop.isMissing(copy)
     }
 
     /// A list with entries that can't be decoded: a copy of the file as it is (unless there is one
@@ -267,14 +287,22 @@ final class Library {
         let folder = url.deletingLastPathComponent()
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
         let copies = names.filter { $0.hasPrefix(url.lastPathComponent + brokenMark) }
-        guard !copies.contains(where: { (try? Data(contentsOf: folder.appending(path: $0))) == data }) else { return true }
+        // Only copies of the same size are read, and none larger than the list itself
+        let same = copies.contains { name in
+            let copy = folder.appending(path: name)
+            var info = stat()
+            return stat(copy.path(percentEncoded: false), &info) == 0 && info.st_size == data.count
+                && readBounded(copy, limit: data.count) == data
+        }
+        guard !same else { return true }
         log.error("Entries of \(url.lastPathComponent, privacy: .public) can't be read, a copy is kept")
-        do { try data.write(to: brokenURL(for: url), options: .withoutOverwriting) } catch {
+        let copy = brokenURL(for: url)
+        do { try data.write(to: copy, options: .withoutOverwriting) } catch {
             log.error("Keeping a copy of \(url.lastPathComponent, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
             return false
         }
-        pruneBrokenCopies(of: url)
-        return true
+        pruneBrokenCopies(of: url, keeping: copy)
+        return !Desktop.isMissing(copy)
     }
 
     /// `<name>.broken-<time>-<UUID>`: never the name of another copy.
@@ -283,17 +311,20 @@ final class Library {
             path: url.lastPathComponent + brokenMark + "\(Int(Date.now.timeIntervalSince1970))-\(UUID().uuidString)")
     }
 
-    /// Only the newest set-aside copies of a file are kept (`brokenCopiesKept`).
-    nonisolated static func pruneBrokenCopies(of url: URL) {
+    /// Only the newest set-aside copies of a file are kept (`brokenCopiesKept`) – always `keeping`, the one
+    /// just made, whatever the clock or the names say; of the others the most recently created.
+    nonisolated static func pruneBrokenCopies(of url: URL, keeping new: URL) {
         let folder = url.deletingLastPathComponent()
         let prefix = url.lastPathComponent + brokenMark
-        let copies = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [])
-            .compactMap { name in
-                // `<time>` or `<time>-<UUID>`
-                Int(name.dropFirst(prefix.count).prefix { $0.isNumber }).flatMap { name.hasPrefix(prefix) ? (name, $0) : nil }
+        let others = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [])
+            .filter { $0.hasPrefix(prefix) && $0 != new.lastPathComponent }
+            .map { name -> (name: String, created: timespec) in
+                var info = stat()
+                _ = lstat(folder.appending(path: name).path(percentEncoded: false), &info)
+                return (name, info.st_birthtimespec)
             }
-            .sorted { ($0.1, $0.0) > ($1.1, $1.0) }
-        for (name, _) in copies.dropFirst(brokenCopiesKept) { Desktop.unlinkFile(folder.appending(path: name)) }
+            .sorted { ($0.created.tv_sec, $0.created.tv_nsec, $0.name) > ($1.created.tv_sec, $1.created.tv_nsec, $1.name) }
+        for (name, _) in others.dropFirst(brokenCopiesKept - 1) { Desktop.unlinkFile(folder.appending(path: name)) }
     }
 
     /// Encoded here, written in the background. Refused while the file's last read failed.

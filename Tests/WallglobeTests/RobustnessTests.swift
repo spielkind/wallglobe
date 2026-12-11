@@ -446,15 +446,55 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let favorites = support.appending(path: "favorites.json")
         let damaged = try String(contentsOf: favorites, encoding: .utf8).replacingOccurrences(of: #""source":"bing""#, with: #""source":7"#)
         try damaged.write(to: favorites, atomically: true, encoding: .utf8)
-        // No copy can be written while the store reads the list
+        // No copy can be written while the store reads the list, nor when it reads it again for a change
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: support.path)
         let store = sandbox.store(feed: [sample("a")])
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: support.path)
-        try #require(try !FileManager.default.contentsOfDirectory(atPath: support.path).contains { $0.contains(".broken-") })
-
-        store.toggleFavorite(sample("a"))
+        let changed = await store.setFavorite(sample("a"), true)
         Library.waitForPendingWrites()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: support.path)
+        #expect(!changed && store.errorMessage != nil, "refused, and the user is told")
         #expect(try String(contentsOf: favorites, encoding: .utf8) == damaged, "not saved without the broken entry")
+        #expect(try !FileManager.default.contentsOfDirectory(atPath: support.path).contains { $0.contains(".broken-") })
+        await store.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path))
+    }
+
+    /// The copy that keeps a list's broken entries is never pruned right away – not even when other copies
+    /// look newer (a clock set back, names from another machine).
+    @Test func theCopyJustMadeIsKept() throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let support = sandbox.directory.appending(path: "support")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        let future = Date(timeIntervalSince1970: 4_102_444_800)  // 2100
+        for n in 0..<Library.brokenCopiesKept {
+            let copy = support.appending(path: "favorites.json.broken-9999999999-\(n)")
+            try Data("older".utf8).write(to: copy)
+            try FileManager.default.setAttributes([.creationDate: future], ofItemAtPath: copy.path)
+        }
+        let damaged = Data(#"[{"source":7,"id":"bing-x"}]"#.utf8)
+        try damaged.write(to: support.appending(path: "favorites.json"))
+        let library = sandbox.library
+        #expect(library.favorites.isEmpty && !library.favoritesUnreadable, "the copy was made: the list may be saved")
+        let copies = try FileManager.default.contentsOfDirectory(atPath: support.path).filter { $0.contains(".broken-") }
+        #expect(copies.count == Library.brokenCopiesKept)
+        #expect(try copies.contains { try Data(contentsOf: support.appending(path: $0)) == damaged })
+    }
+
+    /// A set-aside copy too large to scan isn't trusted in part: nothing is deleted while it is there.
+    @Test func aCopyTooLargeToScanStopsTheCleanup() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        try await favoriteDownloaded(sandbox, old)
+        let copy = sandbox.directory.appending(path: "support/favorites.json.broken-1-\(UUID().uuidString)")
+        // What it names lies beyond what is scanned (sparse: no time or space taken)
+        try Data().write(to: copy)
+        let handle = try FileHandle(forWritingTo: copy)
+        try handle.truncate(atOffset: UInt64(Library.maxScanBytes + 1))
+        try handle.close()
+        let store = sandbox.store(feed: [sample("a")])
+        store.toggleFavorite(old)
         await store.cleanUpAndWait()
         #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path))
     }
@@ -639,11 +679,15 @@ nonisolated final class Once: @unchecked Sendable {
         try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let staged = trash.appending(path: "notes.txt.\(UUID().uuidString)")
         try Data("the user's notes".utf8).write(to: staged)
-        await FileTestSeams.$withoutExclusiveRename.withValue(true) {
-            await FileTestSeams.$failMetadataCopy.withValue(true) { await Desktop.recoverTrash(in: dir) }
+        // Twice, like two launches: the copy is there already, no "recovered" one is added
+        for _ in 0..<2 {
+            await FileTestSeams.$withoutExclusiveRename.withValue(true) {
+                await FileTestSeams.$failMetadataCopy.withValue(true) { await Desktop.recoverTrash(in: dir) }
+            }
         }
         #expect(try Data(contentsOf: dir.appending(path: "notes.txt")) == Data("the user's notes".utf8))
         #expect(try Data(contentsOf: staged) == Data("the user's notes".utf8), "the original is kept")
+        #expect(try names() == ["notes.txt", Desktop.trashName])
     }
 
     @Test func leftoversInTheTrashArePutBackByCopying() async throws {

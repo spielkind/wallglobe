@@ -26,6 +26,8 @@ swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu and th
     [--caption <text>] [--credit <text>]]…  # sample adds a gallery shot (menu-2-*.png, …; at most 8
                                          #  samples with Bing, 12 with Spotlight)
   -AppleLanguages '(en)' -AppleLocale en_US  # English texts and dates for the README screenshots
+# e.g. the README screenshots, in one command:
+#   mkdir -p snapshots && swift run Wallglobe --snapshot snapshots --source bing --market en-US --sample photo.jpg --title "A title" --caption "A caption" --credit "© Someone" -AppleLanguages '(en)' -AppleLocale en_US
 swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
 scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
@@ -73,8 +75,8 @@ CI measures line coverage and shows it per file and in total in the job summary;
 are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
 `StatusItem`, `WallglobeApp` and `Snapshot`, SwiftUI views and AppKit glue checked with `--snapshot`
 instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
-in `.github/workflows/ci.yml` (`MIN`, currently 88 %). Keep it one to two points below the measured total
-(89.94 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
+in `.github/workflows/ci.yml` (`MIN`, currently 89 %). Keep it one to two points below the measured total
+(90.08 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: the login
 item, open and save panels, the Dock icon, opening Finder or the browser, the system's network monitor
 and setting the real desktop.

@@ -12,7 +12,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Settings have a window of their own, *Wallglobe Settings* (⌘,), opened from the menu's *Settings…*, the
   right-click menu and the app menu. It groups the options into Images, Wallpaper, Storage and General,
   fits its height to the options and the screen, and stays in front when the Dock icon is switched. The
-  link to approve *Launch at login* disappears as soon as it is approved in System Settings.
+  link to approve *Launch at login* disappears as soon as it is approved in System Settings. Opening
+  Wallglobe again (Spotlight, Finder) brings the window to the front while it is open.
 
 ### Changed
 - The menu shows only the gallery; it no longer switches to the settings.
@@ -34,8 +35,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   are copied into new files there, so nothing is ever replaced; a file left half-written (e.g. when the
   stick was pulled) is not used – the menu says which file to delete.
 - A damaged favorites or history file, or entries a newer version doesn't accept, no longer get their
-  images deleted: the cleanup skips every image they (or their set-aside copies) name, and entries that
-  aren't accepted stay in their file.
+  images deleted: the cleanup skips every image they (or the newest 3 set-aside copies) name, and entries
+  that aren't accepted stay in their file.
 - A Bing entry dated far in the future no longer stops the automatic checks until that date.
 - A Bing entry dated far in the future that an earlier version stored no longer postpones the checks.
 - Feed texts are also limited in bytes, and Bing histories to 8 images (also ones stored before), so the

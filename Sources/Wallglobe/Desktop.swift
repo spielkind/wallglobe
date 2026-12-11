@@ -432,6 +432,37 @@ enum Desktop {
         return false
     }
 
+    /// Whether the folder has a file with the content of the open file under `name` or a "recovered" name of
+    /// it (`<stem> (recovered …)<.ext>`) – compared by size, then byte by byte, up to `Library.maxScanBytes`.
+    nonisolated private static func hasCopy(of source: Int32, named name: String, in folder: Int32) -> Bool {
+        var info = stat()
+        guard fstat(source, &info) == 0, info.st_size <= Library.maxScanBytes else { return false }
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(folder, F_GETPATH, &path) == 0 else { return false }
+        let ext = (name as NSString).pathExtension, stem = (name as NSString).deletingPathExtension
+        let names =
+            (try? FileManager.default.contentsOfDirectory(
+                atPath: String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))) ?? []
+        let candidates = names.filter {
+            $0 == name || ($0.hasPrefix("\(stem) (recovered ") && (ext.isEmpty ? $0.hasSuffix(")") : $0.hasSuffix(").\(ext)")))
+        }
+        return candidates.contains { candidate in
+            let file = openat(folder, candidate, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard file >= 0 else { return false }
+            defer { close(file) }
+            var other = stat()
+            guard fstat(file, &other) == 0, (other.st_mode & S_IFMT) == S_IFREG, other.st_size == info.st_size else { return false }
+            var offset: off_t = 0
+            var a = [UInt8](repeating: 0, count: 1 << 16), b = [UInt8](repeating: 0, count: 1 << 16)
+            while offset < info.st_size {
+                let count = pread(source, &a, a.count, offset)
+                guard count > 0, pread(file, &b, count, offset) == count, a[..<count] == b[..<count] else { return false }
+                offset += off_t(count)
+            }
+            return true
+        }
+    }
+
     /// Moves an entry into the trash under a fresh `<name>.<UUID>`. Without `RENAME_EXCL` (exFAT, FAT) a
     /// plain rename – only if nothing has that name in the trash, which nothing else uses.
     nonisolated private static func stage(_ name: String, from folder: Int32, to trash: Int32, as staged: String) -> Bool {
@@ -445,7 +476,12 @@ enum Desktop {
     /// Moves an entry of the trash back to `name` in the folder, never replacing anything (-1 and `errno`
     /// `EEXIST` if the name is taken). Without `RENAME_EXCL` (exFAT, FAT) a regular file is copied into a new
     /// file under that name (`copyExclusive`), and its entry in the trash removed if it still is the one copied.
-    nonisolated private static func putBack(_ staged: String, from trash: Int32, to folder: Int32, as name: String) -> Int32 {
+    /// `original`: the name the entry had – a copy of it that is there already (under that name or a
+    /// "recovered" one, e.g. from a launch whose copy lacked the metadata) isn't made again: -1 and `errno`
+    /// `EALREADY`, the entry stays in the trash.
+    nonisolated private static func putBack(
+        _ staged: String, from trash: Int32, to folder: Int32, as name: String, original: String
+    ) -> Int32 {
         if exclusiveRename(trash, staged, folder, name) == 0 { return 0 }
         guard lacksExclusiveRename(errno) else { return -1 }
         let source = openat(trash, staged, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -454,6 +490,10 @@ enum Desktop {
         var copied = stat()
         guard fstat(source, &copied) == 0, (copied.st_mode & S_IFMT) == S_IFREG else {
             errno = ENOTSUP
+            return -1
+        }
+        if hasCopy(of: source, named: original, in: folder) {
+            errno = EALREADY
             return -1
         }
         let copy: (identity: String, metadataCopied: Bool)
@@ -489,7 +529,11 @@ enum Desktop {
     @discardableResult
     nonisolated private static func restore(_ staged: String, from trash: Int32, to folder: Int32) -> Bool {
         let name = originalName(ofStaged: staged)
-        if putBack(staged, from: trash, to: folder, as: name) == 0 { return true }
+        if putBack(staged, from: trash, to: folder, as: name, original: name) == 0 { return true }
+        if errno == EALREADY {
+            log.notice("A file in \(trashName, privacy: .public) is next to it already; it stays in the trash")
+            return false
+        }
         guard errno == EEXIST else {
             let code = errno
             log.error("Could not put a file back from \(trashName, privacy: .public): \(code, privacy: .public)")
@@ -503,7 +547,7 @@ enum Desktop {
         for attempt in 0..<10 {
             let suffix = attempt == 0 ? stamp : "\(stamp)-\(attempt + 1)"
             let recovered = ext.isEmpty ? "\(stem) (recovered \(suffix))" : "\(stem) (recovered \(suffix)).\(ext)"
-            if putBack(staged, from: trash, to: folder, as: recovered) == 0 {
+            if putBack(staged, from: trash, to: folder, as: recovered, original: name) == 0 {
                 log.notice("A file from \(trashName, privacy: .public) was put back under another name: its name was taken")
                 return true
             }

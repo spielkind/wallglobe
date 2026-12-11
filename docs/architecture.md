@@ -371,7 +371,7 @@ flowchart TB
 | Data | Where | Notes |
 |---|---|---|
 | Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch (without UI and without mounting volumes) and refreshed when stale; if it fails the app falls back to the default, says so and tries again when a volume is mounted or the Mac wakes up. Each security scope that is started is stopped exactly once, never while it is the folder in use |
-| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there (unless an identical copy exists; the newest 3 copies per file are kept; names are `.broken-<time>-<UUID>`, never taken). If that copy can't be written, the list isn't saved for the rest of the run – like a file that can't be read – so its broken entries aren't lost. Bing histories keep at most 8 images (what the feed serves, also when an older, longer history is read), Spotlight's 12; entries this version doesn't accept stay in the file |
+| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there (unless an identical copy exists; names are `.broken-<time>-<UUID>`, never taken). Of the copies of a file, 3 are kept: the one just made – never pruned, whatever the clock or the names say – and the most recently created others; a copy counts as made only if it is still there after pruning. If that copy can't be written, the list isn't saved for the rest of the run – like a file that can't be read – so its broken entries aren't lost. Bing histories keep at most 8 images (what the feed serves, also when an older, longer history is read), Spotlight's 12; entries this version doesn't accept stay in the file |
 | Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. Entries this version doesn't accept (e.g. an image host that is no longer allowed) stay in the file when it is saved and keep their images, without being shown. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
 | Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
@@ -402,7 +402,9 @@ kept (a file name carries its image id's hash), as are the images of entries thi
 entries stay in their list file when it is saved again (favorites and histories alike). A list that the
 cleanup itself has to set aside (one not read before, e.g. another region's history) isn't in the folder
 listing yet: nothing is deleted in that pass, the next one reads the copy – as when a set-aside copy can't
-be read.
+be read or is larger than the scan budget (`Library.maxScanBytes`, 32 MB; read with a bound, never in full).
+A file put back by copying whose copy is there already (under its name or a "recovered" one, compared byte
+by byte) isn't copied again: it stays in the trash.
 Identities recorded before 0.4.0 (`<device>:<file number>`) never allow a deletion: device numbers are handed
 out again per mount. Such an entry is upgraded once its file is found unchanged on the startup disk (the
 volume of the app's data, which can't be swapped while the app runs) – both identities read from one open
@@ -526,7 +528,8 @@ flowchart LR
   after 2 s); the window that was key – the settings window, where the switch is – is brought to the
   front and made key again then, in both directions.
 - **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` (the gallery) in a normal window –
-  for menu bars where the icon is hidden behind the notch or by a menu bar manager. Like the popover it
+  for menu bars where the icon is hidden behind the notch or by a menu bar manager; while the settings
+  window is open, it brings that to the front instead. Like the popover it
   closes when another window becomes key (not while its own save or open panel is in front) and is
   released when closed.
 - **Keyboard:** ↩ sets the image, ⌘D toggles the favorite, ⌘R refreshes, ⌘S saves a copy, ⌘, opens the
