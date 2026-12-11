@@ -30,7 +30,9 @@ final class Library {
     /// Names of the files whose last read failed although they exist.
     private var unreadable: Set<String> = []
     /// Favorites this version doesn't accept: kept in the file, never shown (see `StoredList.retained`).
-    private var retainedFavorites: [Wallpaper] = []
+    /// Entries of the favorites and histories this version doesn't accept, per file: kept in it, never shown
+    /// (see `StoredList.retained`).
+    private var retained: [String: [Wallpaper]] = [:]
 
     init(directory: URL = Library.defaultDirectory) { self.directory = directory }
 
@@ -39,7 +41,7 @@ final class Library {
     var hasUnreadableLists: Bool { unreadable.contains { $0 != Self.archiveName } }
 
     /// The files of favorites this version doesn't accept – kept, like those of any favorite.
-    var retainedFileNames: Set<String> { Set(retainedFavorites.flatMap(\.allFileNames)) }
+    var retainedFileNames: Set<String> { Set(retained.values.joined().flatMap(\.allFileNames)) }
 
     func history(source: Source, market: String) -> [Wallpaper] { read(historyFile(source, market)) ?? [] }
 
@@ -76,7 +78,8 @@ final class Library {
         var hashes: Set<String> = []
     }
 
-    /// For the cleanup, off the main thread. `nil` if the folder or one of the lists can't be read.
+    /// For the cleanup, off the main thread. `nil` if the folder or one of the lists can't be read, or a list
+    /// had to be set aside right now.
     nonisolated static func protection(in directory: URL) -> Protection? {
         io.sync {
             let names: [String]
@@ -87,7 +90,9 @@ final class Library {
             for name in names.sorted() {
                 let url = directory.appending(path: name)
                 if isHistoryFile(name) || name == favoritesName {
-                    guard let list = load(url) else { return nil }
+                    // Set aside only now: its copy wasn't listed – nothing is deleted this time, the next
+                    // cleanup reads the copy
+                    guard let list = load(url), !list.setAside else { return nil }
                     protection.images += list.items + list.retained
                     protection.hashes.formUnion(list.protectedHashes)
                 } else if isSetAsideList(name), let data = try? Data(contentsOf: url) {
@@ -197,7 +202,7 @@ final class Library {
             return nil
         }
         unreadable.remove(name)
-        if name == Self.favoritesName { retainedFavorites = list.retained }
+        if name != Self.archiveName { retained[name] = list.retained.isEmpty ? nil : list.retained }
         return list.items
     }
 
@@ -210,6 +215,8 @@ final class Library {
         var retained: [Wallpaper] = []
         /// Entries couldn't be decoded at all: the hashes of the ids in the file (`protectedHashes`).
         var protectedHashes: Set<String> = []
+        /// The file was set aside just now (`.broken-<time>`).
+        var setAside = false
     }
 
     /// Stored lists are validated like feed data – the files could have been edited. A broken entry is
@@ -231,7 +238,8 @@ final class Library {
                 return list
             }
         }
-        return setAside(url) ? StoredList() : nil  // still there: not overwritten either
+        // Still there: not overwritten either
+        return setAside(url) ? StoredList(setAside: true) : nil
     }
 
     /// Read, but not what it should be (or far too large): kept for inspection under a unique name.
@@ -275,11 +283,12 @@ final class Library {
             log.error("Not saving \(url.lastPathComponent, privacy: .public): it could not be read")
             return false
         }
-        // Favorites this version doesn't accept stay in the file (a later version may again)
+        // Entries this version doesn't accept stay in the file (a later version may again), and so their
+        // images are kept
         var items = items
-        if url.lastPathComponent == Self.favoritesName {
+        if let kept = retained[url.lastPathComponent] {
             let ids = Set(items.map(\.id))
-            items += retainedFavorites.filter { !ids.contains($0.id) }
+            items += kept.filter { !ids.contains($0.id) }
         }
         let data: Data
         do { data = try JSONEncoder().encode(items) } catch {
@@ -427,7 +436,7 @@ nonisolated enum Plan {
     ) -> [String] {
         owned.compactMap { path, recorded in
             let url = URL(filePath: path)
-            guard !keepPaths.contains(path), !keepNames.contains(url.lastPathComponent),
+            guard !keepPaths.contains(path), !keepPaths.contains(Desktop.canonicalPath(url)), !keepNames.contains(url.lastPathComponent),
                 !(Desktop.nameHash(url.lastPathComponent).map(keepHashes.contains) ?? false), isOwnFile(url),
                 Desktop.allowsDeletion(recorded),
                 identity(url) == recorded

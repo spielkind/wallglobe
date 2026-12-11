@@ -222,6 +222,8 @@ final class WallpaperStore {
     /// Favorites changes waiting for that read; quitting waits for them (see `AppDelegate`).
     @ObservationIgnored private(set) var waitingFavoriteChanges = 0
     /// Releases the hold of a Dock icon switch (see `applyDockPolicy`).
+    /// Files that block an image (see `isBlocked`), reported already.
+    @ObservationIgnored private var blockedFiles: Set<String> = []
     @ObservationIgnored private var dockSwitchHold: (observer: NSObjectProtocol, fallback: Task<Void, Never>)?
     /// The window that was key when the Dock icon was switched (the settings window): key again afterwards.
     @ObservationIgnored private weak var dockSwitchWindow: NSWindow?
@@ -1351,19 +1353,35 @@ final class WallpaperStore {
         }
     }
 
+    /// Something at an image's name that isn't a usable image – a file left half-written (e.g. by a drive
+    /// pulled while copying), someone else's file, a folder – blocks the image: it is never replaced or
+    /// deleted, and the user is told (once per run) to remove it.
+    private func isBlocked(_ file: URL) -> Bool {
+        guard !Desktop.isMissing(file), !Desktop.isCachedImage(file, recorded: ownedFiles.files[Self.ownedKey(file)]) else {
+            return false
+        }
+        if blockedFiles.insert(Self.ownedKey(file)).inserted {
+            log.error("Something at an image's name blocks it")
+            errorMessage = String(
+                localized:
+                    "A damaged or unknown file blocks this image. Delete it to download the image again: \(Desktop.displayPath(file))")
+        }
+        return true
+    }
+
     private func startDownload(_ wallpaper: Wallpaper, key: String, uhd: Bool, automatic: Bool, quiet: Bool) -> Download {
         let generation = generation
         let token = UUID()
         let task = Task<URL?, Never> {
             defer { if downloads[key]?.token == token { downloads[key] = nil } }
             do {
+                // Not downloaded again and again only to find the name taken
+                if isBlocked(folder.appending(path: wallpaper.fileName(uhd: uhd))) { return nil }
                 let (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic)
                 // The folder may have changed while downloading; write to the current one
                 let file = folder.appending(path: wallpaper.fileName(uhd: gotUHD))
                 // Someone else's file, folder or link under that name is neither used nor overwritten
-                if !Desktop.isMissing(file) {
-                    return Desktop.isCachedImage(file, recorded: ownedFiles.files[Self.ownedKey(file)]) ? file : nil
-                }
+                if !Desktop.isMissing(file) { return isBlocked(file) ? nil : file }
                 guard try await writeOwned(file, { try await Desktop.writePartial(data, for: file) }) else { return nil }
                 log.notice("Downloaded \(wallpaper.source.rawValue, privacy: .public) image (\(data.count) bytes)")
                 return file
@@ -1378,9 +1396,8 @@ final class WallpaperStore {
         return Download(token: token, task: task, automatic: automatic, pinned: false)
     }
 
-    /// The key of a file in `ownedFiles`. `standardized`, not `standardizedFileURL`: that one drops `/private`
-    /// only while the file exists, so a file's key would change once it is written.
-    nonisolated private static func ownedKey(_ url: URL) -> String { url.standardized.path(percentEncoded: false) }
+    /// The key of a file in `ownedFiles` (see `Desktop.canonicalPath`).
+    nonisolated private static func ownedKey(_ url: URL) -> String { Desktop.canonicalPath(url) }
 
     /// Writes a file and records it as Wallglobe's – before it appears under its name, so a crash in
     /// between leaves no file of ours unrecorded: the record is on disk first (see `OwnedFiles.update`); if
@@ -1479,7 +1496,10 @@ final class WallpaperStore {
                 let url = URL(filePath: path)
                 return url.deletingLastPathComponent().appending(path: name(url.lastPathComponent)).path(percentEncoded: false)
             }
-            let keepPaths = Set(inUse + inUse.map { variant($0, Desktop.dimmedName) } + inUse.map { variant($0, Desktop.undimmedName) })
+            // In the record's spelling: the screens and settings may spell a path differently (`/var` – `/private/var`)
+            let keepPaths = Set(
+                (inUse + inUse.map { variant($0, Desktop.dimmedName) } + inUse.map { variant($0, Desktop.undimmedName) })
+                    .map { Desktop.canonicalPath(URL(filePath: $0)) })
             let candidates = ownedFiles.files.filter { writers[$0.key] == nil && !publishedSinceScan.contains($0.key) }
             for path in Plan.removableFiles(
                 owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths,
@@ -1504,6 +1524,10 @@ final class WallpaperStore {
                 owned[path] = nil
             }
             for (path, upgrade) in scan.upgrades where owned[path] == upgrade.legacy { owned[path] = upgrade.identity }
+            for (path, key) in scan.rekeys where owned[key] == nil {
+                owned[key] = owned[path]
+                owned[path] = nil
+            }
             for path in removed where owned[path] == removable[path] { owned[path] = nil }
         }
     }
@@ -1519,6 +1543,9 @@ final class WallpaperStore {
         var upgrades: [String: (legacy: String, identity: String)] = [:]
         /// What the stored lists protect; `nil` if not asked for or not readable.
         var protection: Library.Protection?
+        /// Entries under another spelling of their path (recorded by earlier versions, see
+        /// `Desktop.canonicalPath`) whose file both spellings name: path → its key.
+        var rekeys: [String: String] = [:]
     }
 
     /// `dataIn`: the app's data folder, whose volume (the startup disk's) can't be replaced while it runs.
@@ -1529,6 +1556,8 @@ final class WallpaperStore {
         let dataVolume = Desktop.volumeUUID(of: data)
         for (path, recorded) in owned {
             let url = URL(filePath: path)
+            let key = Desktop.canonicalPath(url)
+            if key != path, Desktop.isSameFile(path, key) { scan.rekeys[path] = key }
             // Both identities from one descriptor: they describe the same file
             if let ids = Desktop.identities(url) {
                 // A volume whose UUID can't be read: unknown – neither ours nor another file

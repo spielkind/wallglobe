@@ -101,6 +101,13 @@
                     // Spotlight has no small previews: load the image (into the temporary folder)
                     if let current = store.current { await store.preview(for: current, download: true) }
                     let name = shot == 0 ? "menu" : "menu-\(shot + 1)"
+                    // The shot shows the image it is meant to, with its preview – or the run fails
+                    let expected = store.history.indices.contains(shot) ? store.history[shot] : nil
+                    guard let expected, store.current?.id == expected.id, store.previews[expected.id] != nil else {
+                        fail("\(name): image \(shot + 1) (\(expected?.title ?? "missing")) isn't shown with its preview")
+                        store.removeTemporaryData()
+                        exit(1)
+                    }
                     for scheme in [ColorScheme.light, .dark] {
                         await capture(
                             menuWindow(store, scheme: scheme), scheme: scheme, to: dir.appending(path: "\(name)-\(scheme.suffix).png"))

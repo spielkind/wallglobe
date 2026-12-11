@@ -74,7 +74,7 @@ are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only
 `StatusItem`, `WallglobeApp` and `Snapshot`, SwiftUI views and AppKit glue checked with `--snapshot`
 instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 88 %). Keep it one to two points below the measured total
-(89.52 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
+(89.75 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: the login
 item, open and save panels, the Dock icon, opening Finder or the browser, the system's network monitor
 and setting the real desktop.
@@ -127,6 +127,12 @@ git switch main && git pull
 git tag -s vX.Y.Z -m "vX.Y.Z" origin/main
 git push origin vX.Y.Z
 ```
+
+Before tagging, check by hand on a Mac what the tests can't (the App Sandbox and real drives): with the
+release build installed (`scripts/build.sh install`), choose a folder on an external drive – an APFS one and
+an exFAT or FAT USB stick – with *Keep downloaded images* off. Set a few images, switch back to the newest
+and check that the older ones are cleaned up there, and that a file of your own with one of Wallglobe's
+names next to them stays untouched.
 
 The tag must be signed (`git tag -s`) and point to the merged commit on `main`; GitHub has to show
 it as *Verified*. Release tags are protected by a ruleset: only the maintainer can create them, and

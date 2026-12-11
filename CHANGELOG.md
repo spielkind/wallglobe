@@ -32,10 +32,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   delete them by hand if you no longer need them.
 - A folder on an exFAT or FAT drive (most USB sticks) works: no image could be saved there before. Images
   are copied into new files there, so nothing is ever replaced; a file left half-written (e.g. when the
-  stick was pulled) is not used and has to be deleted by hand.
+  stick was pulled) is not used – the menu says which file to delete.
 - A damaged favorites or history file, or entries a newer version doesn't accept, no longer get their
-  images deleted: the cleanup skips every image they (or their set-aside copies) name, and favorites that
-  aren't accepted stay in the file.
+  images deleted: the cleanup skips every image they (or their set-aside copies) name, and entries that
+  aren't accepted stay in their file.
 - A Bing entry dated far in the future no longer stops the automatic checks until that date.
 - A Bing entry dated far in the future that an earlier version stored no longer postpones the checks.
 - Feed texts are also limited in bytes, and Bing histories to 8 images (also ones stored before), so the
@@ -46,6 +46,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   texts; VoiceOver reads the whole "Set as Wallpaper" action.
 - The link to approve *Launch at login* names System Settings' current section, *Login Items &
   Extensions*.
+- ⌘, opens the settings from the menu also without the Dock icon; ⌘W closes them also with Caps Lock on.
+- VoiceOver reads the names of the menu bar symbols in Settings; Voice Control also accepts the full
+  "Set as Wallpaper" label.
 - Switching Spaces and loading the menu's previews check files in the background, so a folder on a
   network drive that stopped responding no longer freezes them.
 - German: corrected thirteen translations with wrong words (such as the folder setting and several

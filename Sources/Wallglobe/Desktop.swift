@@ -127,6 +127,22 @@ enum Desktop {
             != nil
     }
 
+    /// One spelling per path, for the record of Wallglobe's files and everything compared with it: `/var`,
+    /// `/tmp` and `/etc` are links to their `/private` folders, and Foundation drops or keeps `/private`
+    /// depending on whether the file exists (`standardizedFileURL`). Always with `/private`, without I/O.
+    nonisolated static func canonicalPath(_ url: URL) -> String {
+        let path = url.standardized.path(percentEncoded: false)
+        for alias in ["/var", "/tmp", "/etc"] where path == alias || path.hasPrefix(alias + "/") { return "/private" + path }
+        return path
+    }
+
+    /// Whether two paths name the same file right now (links are not followed).
+    nonisolated static func isSameFile(_ a: String, _ b: String) -> Bool {
+        var first = stat(), second = stat()
+        return lstat(a, &first) == 0 && lstat(b, &second) == 0 && (first.st_mode & S_IFMT) == S_IFREG && first.st_dev == second.st_dev
+            && first.st_ino == second.st_ino
+    }
+
     /// The hash of the image id in one of our file names (`…-<hash>_uhd.jpg`).
     nonisolated static func nameHash(_ name: String) -> String? {
         (try? /-([0-9a-f]{8})_(?:uhd|hd)(?:\.jpg|_dim\.heic)$/.firstMatch(in: name)).flatMap { $0.map { String($0.output.1) } }
@@ -194,22 +210,14 @@ enum Desktop {
     }
 
     /// The UUID of the volume an open file is on (`nil` if it has none, e.g. some network shares, or it
-    /// can't be read). Asked of the volume's root folder, opened and checked to be that same volume.
+    /// can't be read). Asked of the file's own descriptor: the volume's root folder is usually out of the
+    /// App Sandbox's reach on an external drive (only the chosen folder is).
     nonisolated static func volumeUUID(_ descriptor: Int32) -> String? {
-        var info = statfs()
-        guard fstatfs(descriptor, &info) == 0 else { return nil }
-        let mount = withUnsafeBytes(of: info.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        let root = open(mount, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard root >= 0 else { return nil }
-        defer { close(root) }
-        var rootInfo = statfs()
-        guard fstatfs(root, &rootInfo) == 0, rootInfo.f_fsid.val.0 == info.f_fsid.val.0, rootInfo.f_fsid.val.1 == info.f_fsid.val.1
-        else { return nil }
         var request = attrlist()
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_UUID)
         var buffer = [UInt8](repeating: 0, count: 64)
-        guard fgetattrlist(root, &request, &buffer, buffer.count, 0) == 0 else { return nil }
+        guard fgetattrlist(descriptor, &request, &buffer, buffer.count, 0) == 0 else { return nil }
         // A 4-byte length, then the UUID
         let uuid = buffer.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(fromByteOffset: 4, as: uuid_t.self)) }
         return uuid.uuidString == "00000000-0000-0000-0000-000000000000" ? nil : uuid.uuidString
@@ -299,6 +307,8 @@ enum Desktop {
 
     /// Tests take the path of drives without `RENAME_EXCL` (exFAT, FAT) with this set.
     @TaskLocal nonisolated static var withoutExclusiveRename = false
+    /// Tests act here: right after a file was put back by copying (`putBack`), before its original goes.
+    @TaskLocal nonisolated static var afterExclusiveCopy: (@Sendable () -> Void)?
 
     /// `renameatx_np` with `RENAME_EXCL`: renames only if nothing has the new name.
     nonisolated private static func exclusiveRename(_ fromFolder: Int32, _ from: String, _ toFolder: Int32, _ to: String) -> Int32 {
@@ -317,12 +327,16 @@ enum Desktop {
     /// of the copy, from its own descriptor. A copy that fails halfway is removed only if it can be proven
     /// to be that copy (`removeOwnFile`); otherwise it stays, and as an incomplete file it is never taken for
     /// an image (`isCachedImage`) and, not being recorded, never deleted.
-    nonisolated static func copyExclusive(from source: Int32, to folder: Int32, name: String) throws -> String {
+    /// `metadata`: also the extended attributes and dates, permissions and flags (as far as the drive keeps
+    /// them) – for putting back a file of the user's.
+    nonisolated static func copyExclusive(from source: Int32, to folder: Int32, name: String, metadata: Bool = false) throws -> String {
         let target = openat(folder, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
         guard target >= 0 else { throw CocoaError(errno == EEXIST ? .fileWriteFileExists : .fileWriteUnknown) }
         defer { close(target) }
-        if fcopyfile(source, target, nil, copyfile_flags_t(COPYFILE_DATA)) == 0, fullSync(target), let ids = identities(of: target) {
-            return ids.current
+        if fcopyfile(source, target, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 {
+            // Best effort: exFAT and FAT keep only some of it
+            if metadata { _ = fcopyfile(source, target, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_STAT)) }
+            if fullSync(target), let ids = identities(of: target) { return ids.current }
         }
         if let ids = identities(of: target) { removeOwnFile(in: folder, name: name, identity: ids.current) }
         throw CocoaError(.fileWriteUnknown)
@@ -419,8 +433,16 @@ enum Desktop {
             errno = ENOTSUP
             return -1
         }
-        do { _ = try copyExclusive(from: source, to: folder, name: name) } catch {
+        let copy: String
+        do { copy = try copyExclusive(from: source, to: folder, name: name, metadata: true) } catch {
             errno = (error as? CocoaError)?.code == .fileWriteFileExists ? EEXIST : EIO
+            return -1
+        }
+        afterExclusiveCopy?()
+        // The original goes only while the name provably still is the copy; if another file took it
+        // meanwhile, the original stays and is put back under another name
+        guard identity(of: name, in: folder) == copy else {
+            errno = EEXIST
             return -1
         }
         var info = stat()

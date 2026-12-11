@@ -654,7 +654,7 @@ extension TestSandbox {
         #expect(sandbox.desktop.shown == [a.fileName(uhd: true)])
         #expect(FileManager.default.fileExists(atPath: sandbox.file(favorite).path), "favorites stay available offline")
         #expect(service.downloads.count == downloads, "copied, not downloaded again")
-        #expect(Desktop.fileIdentity(sandbox.file(a)).map { store.ownedFiles.files[sandbox.file(a).path] == $0 } == true)
+        #expect(Desktop.fileIdentity(sandbox.file(a)).map { store.ownedFiles.files[Desktop.canonicalPath(sandbox.file(a))] == $0 } == true)
     }
 
     @Test func eachScreenKeepsItsImageWhenTheFolderChanges() async throws {
@@ -703,7 +703,9 @@ extension TestSandbox {
         #expect(sandbox.desktop.shown == [heic])
         #expect(store.applied?.id == a.id && store.isOnDesktop(a), "the variant counts as the image")
         let dimmed = sandbox.folder.appending(path: heic)
-        #expect(store.ownedFiles.files[dimmed.path] == Desktop.fileIdentity(dimmed), "Wallglobe's file, cleaned up like the others")
+        #expect(
+            store.ownedFiles.files[Desktop.canonicalPath(dimmed)] == Desktop.fileIdentity(dimmed),
+            "Wallglobe's file, cleaned up like the others")
 
         // Shortcuts get the JPEG behind it
         let (image, file) = try await GetCurrentWallpaperIntent.run(store)
@@ -815,7 +817,7 @@ extension TestSandbox {
         await store.cleanUpAndWait()
         #expect(FileManager.default.fileExists(atPath: sandbox.file(a).path), "still on the desktop")
         #expect(!FileManager.default.fileExists(atPath: sandbox.file(other).path))
-        #expect(store.ownedFiles.files.keys.sorted() == [sandbox.file(a).path])
+        #expect(store.ownedFiles.files.keys.sorted() == [Desktop.canonicalPath(sandbox.file(a))])
 
         // Switching the archive on keeps everything from then on
         store.keepArchive = true

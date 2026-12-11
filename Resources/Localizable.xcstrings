@@ -21,6 +21,16 @@
         }
       }
     },
+    "A damaged or unknown file blocks this image. Delete it to download the image again: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine beschädigte oder unbekannte Datei blockiert dieses Bild. Lösche sie, um das Bild erneut zu laden: %@"
+          }
+        }
+      }
+    },
     "Add Wallpaper to Favorites": {
       "localizations": {
         "de": {

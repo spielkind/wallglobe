@@ -220,7 +220,8 @@ final class SettingsWindow: NSWindow {
 
     /// ⌘W also without the app menu (no Dock icon) – only while this window is key, never for the gallery.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let command = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+        // Only these: Caps Lock or the Fn key don't change the shortcut
+        let command = event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
         if isKeyWindow, command, event.charactersIgnoringModifiers == "w" {
             performClose(nil)
             return true

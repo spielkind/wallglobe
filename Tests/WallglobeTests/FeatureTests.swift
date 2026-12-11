@@ -546,7 +546,7 @@ nonisolated final class Gate: @unchecked Sendable {
         store.toggleFavorite(old)
         await store.cleanUpAndWait()
         #expect(FileManager.default.fileExists(atPath: file.path), "kept while the picture is incomplete")
-        #expect(store.ownedFiles.files[file.standardizedFileURL.path(percentEncoded: false)] != nil)
+        #expect(store.ownedFiles.files[Desktop.canonicalPath(file)] != nil)
     }
 }
 
@@ -1000,7 +1000,7 @@ extension DownloadTests {
 }
 
 @Suite @MainActor struct OwnedFilesTests {
-    func key(_ url: URL) -> String { url.standardizedFileURL.path(percentEncoded: false) }
+    func key(_ url: URL) -> String { Desktop.canonicalPath(url) }
 
     @Test func theRecordIsOnDiskWhenTheFileHasItsName() async throws {
         let sandbox = TestSandbox()

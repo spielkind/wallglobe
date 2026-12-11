@@ -73,7 +73,7 @@ left alone.
 Downloads are written to a temporary file and moved into place only if no file of that name exists
 (on exFAT and FAT drives: copied into a new file that is created only if the name is free) – Wallglobe
 never overwrites a file. It only deletes files it downloaded itself: it records each one with its file
-identity (the drive's UUID, the file number and its creation time, read from one open file) in a record
+identity (the drive's UUID, the file number and its creation time, all read from the open file itself) in a record
 that is on disk before the file gets its name (on exFAT and FAT drives: as soon as the copy is complete),
 so a file you put at the same path later is never deleted – also not on another drive mounted in the
 same place. Files on a drive without a readable UUID, and files recorded by versions before 0.4.0 that

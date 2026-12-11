@@ -21,6 +21,8 @@ struct MenuView: View {
             Divider()
             HStack {
                 Button("Settings…", systemImage: "gearshape", action: openSettings)
+                    // Also without the Dock icon, when there is no app menu with ⌘,
+                    .keyboardShortcut(",")
                 Spacer()
                 Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")
@@ -237,6 +239,11 @@ private struct Gallery: View {
                 Button("Set as Wallpaper") { store.applyCurrent() }
                     // The visible title is short (German drops the verb); VoiceOver reads the whole action
                     .accessibilityLabel(String(localized: "Set as Wallpaper (accessibility)", defaultValue: "Set as Wallpaper"))
+                    // Voice Control: the visible title as well as the full one
+                    .accessibilityInputLabels([
+                        Text("Set as Wallpaper"),
+                        Text(String(localized: "Set as Wallpaper (accessibility)", defaultValue: "Set as Wallpaper")),
+                    ])
                     .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                     .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
@@ -362,7 +369,13 @@ struct SettingsView: View {
                 LabeledContent("Menu bar icon") {
                     Picker("Menu bar icon", selection: $store.menuBarSymbol) {
                         ForEach(MenuBarSymbol.all) { symbol in
-                            Image(systemName: symbol.name).help(Text(symbol.label)).accessibilityLabel(Text(symbol.label)).tag(symbol.name)
+                            // A label per segment, shown as the icon: VoiceOver reads its name
+                            Label {
+                                Text(symbol.label)
+                            } icon: {
+                                Image(systemName: symbol.name)
+                            }
+                            .labelStyle(.iconOnly).help(Text(symbol.label)).tag(symbol.name)
                         }
                     }
                     .pickerStyle(.segmented)
