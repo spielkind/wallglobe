@@ -222,7 +222,8 @@ final class SettingsWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Only these: Caps Lock or the Fn key don't change the shortcut
         let command = event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
-        if isKeyWindow, command, event.charactersIgnoringModifiers == "w" {
+        // With Caps Lock the character is "W"
+        if isKeyWindow, command, event.charactersIgnoringModifiers?.lowercased() == "w" {
             performClose(nil)
             return true
         }

@@ -371,7 +371,7 @@ flowchart TB
 | Data | Where | Notes |
 |---|---|---|
 | Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch (without UI and without mounting volumes) and refreshed when stale; if it fails the app falls back to the default, says so and tries again when a volume is mounted or the Mac wakes up. Each security scope that is started is stopped exactly once, never while it is the folder in use |
-| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there (unless an identical copy exists; the newest 3 copies per file are kept). Bing histories keep at most 8 images (what the feed serves, also when an older, longer history is read), Spotlight's 12; entries this version doesn't accept stay in the file |
+| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there (unless an identical copy exists; the newest 3 copies per file are kept; names are `.broken-<time>-<UUID>`, never taken). If that copy can't be written, the list isn't saved for the rest of the run – like a file that can't be read – so its broken entries aren't lost. Bing histories keep at most 8 images (what the feed serves, also when an older, longer history is read), Spotlight's 12; entries this version doesn't accept stay in the file |
 | Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. Entries this version doesn't accept (e.g. an image host that is no longer allowed) stay in the file when it is saved and keep their images, without being shown. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
 | Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
@@ -401,7 +401,8 @@ cleanup: the hashes of all image ids (`"id":"…"`) and of all of Wallglobe's fi
 kept (a file name carries its image id's hash), as are the images of entries this version rejects – those
 entries stay in their list file when it is saved again (favorites and histories alike). A list that the
 cleanup itself has to set aside (one not read before, e.g. another region's history) isn't in the folder
-listing yet: nothing is deleted in that pass, the next one reads the copy.
+listing yet: nothing is deleted in that pass, the next one reads the copy – as when a set-aside copy can't
+be read.
 Identities recorded before 0.4.0 (`<device>:<file number>`) never allow a deletion: device numbers are handed
 out again per mount. Such an entry is upgraded once its file is found unchanged on the startup disk (the
 volume of the app's data, which can't be swapped while the app runs) – both identities read from one open
@@ -413,11 +414,15 @@ with the identity of that descriptor only then. If the copy fails it is removed 
 be that copy; otherwise it stays, unrecorded. A file is moved into the trash with a plain rename to a fresh
 `<name>.<UUID>` that is checked to be free, and put back by copying into a new `O_EXCL` file with its
 extended attributes, dates and permissions (as far as the drive keeps them); the trash entry is removed only
-if the name provably still is that copy and the entry still is the one copied – otherwise it stays and is
-put back under a "recovered" name. A file at an image's name only counts as downloaded if it
+if that metadata could be copied, the name provably still is that copy and the entry still is the one
+copied – otherwise it stays and is put back under a "recovered" name (at the next launch, if the copy is
+in place). A file at an image's name only counts as downloaded if it
 is complete (a JPEG with its end marker, a HEIC with its file type box) or still the recorded file – what a
 crash left half-written is neither used nor, not being known as Wallglobe's, replaced or deleted: that
-image is not downloaded again, and the menu shows once per run which file to delete.
+image is not downloaded again, and the menu shows which file to delete (on each of the user's own tries;
+for background work once per run).
+Temporary files are flushed to the disk (`F_FULLFSYNC`, else `fsync`) before their identity is recorded, so a
+recorded file is complete even after a power loss.
 The volume UUID is read from the file's own descriptor (`fgetattrlist`), never from the volume's root
 folder, which the App Sandbox usually doesn't let the app open on an external drive.
 Paths are compared in one spelling (`Desktop.canonicalPath`): `/var`, `/tmp` and `/etc` always with their

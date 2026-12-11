@@ -395,22 +395,68 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let sandbox = TestSandbox(defaults: ["keepArchive": false])
         defer { sandbox.remove() }
         let old = sample("old", day: "2026-11-01"), other = sample("other", day: "2026-11-02")
-        try sandbox.download(old)
-        try sandbox.download(other)
+        let unused = sample("unused", day: "2026-11-03")
+        for image in [old, other, unused] { try sandbox.download(image) }
         let short = sandbox.file(old).path, long = "/private" + sandbox.file(old).path
         try #require(short.hasPrefix("/var/"))
         let store = sandbox.store(feed: [sample("a")])
         let identity = try #require(Desktop.fileIdentity(sandbox.file(old)))
         let otherShort = sandbox.file(other).path, otherIdentity = try #require(Desktop.fileIdentity(sandbox.file(other)))
+        let unusedShort = sandbox.file(unused).path, unusedIdentity = try #require(Desktop.fileIdentity(sandbox.file(unused)))
         try await store.ownedFiles.update {
             $0[long] = identity
-            $0[otherShort] = otherIdentity  // as 0.3.x spelled it
+            // As 0.3.x spelled them
+            $0[otherShort] = otherIdentity
+            $0[unusedShort] = unusedIdentity
         }
-        store.prefs.set([short], .appliedFiles)  // in use, spelled the other way
+        store.prefs.set([short, otherShort], .appliedFiles)  // in use, spelled the other way
         await store.cleanUpAndWait()
         #expect(FileManager.default.fileExists(atPath: short), "in use: kept")
-        #expect(store.ownedFiles.files[otherShort] == nil && store.ownedFiles.files["/private" + otherShort] == otherIdentity)
+        #expect(FileManager.default.fileExists(atPath: otherShort), "in use: kept")
+        #expect(store.ownedFiles.files[otherShort] == nil && store.ownedFiles.files["/private" + otherShort] == otherIdentity, "taken over")
+        #expect(Desktop.isMissing(sandbox.file(unused)), "not in use: deleted")
+        #expect(store.ownedFiles.files[unusedShort] == nil && store.ownedFiles.files["/private" + unusedShort] == nil, "and forgotten")
         #expect(Desktop.canonicalPath(URL(filePath: short)) == Desktop.canonicalPath(URL(filePath: long)))
+    }
+
+    /// A set-aside copy that can't be read might name any image: nothing is deleted.
+    @Test func anUnreadableSetAsideCopyStopsTheCleanup() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        try await favoriteDownloaded(sandbox, old)
+        let copy = sandbox.directory.appending(path: "support/favorites.json.broken-1-\(UUID().uuidString)")
+        try JSONEncoder().encode([old]).write(to: copy)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: copy.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: copy.path) }
+        let store = sandbox.store(feed: [sample("a")])
+        store.toggleFavorite(old)
+        await store.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path))
+    }
+
+    /// Entries that can't be decoded are kept in a copy before the list is saved without them. If that
+    /// copy can't be written, the list isn't saved at all.
+    @Test func aListIsntSavedWithoutTheCopyOfItsBrokenEntries() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        try await favoriteDownloaded(sandbox, old)
+        let support = sandbox.directory.appending(path: "support")
+        let favorites = support.appending(path: "favorites.json")
+        let damaged = try String(contentsOf: favorites, encoding: .utf8).replacingOccurrences(of: #""source":"bing""#, with: #""source":7"#)
+        try damaged.write(to: favorites, atomically: true, encoding: .utf8)
+        // No copy can be written while the store reads the list
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: support.path)
+        let store = sandbox.store(feed: [sample("a")])
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: support.path)
+        try #require(try !FileManager.default.contentsOfDirectory(atPath: support.path).contains { $0.contains(".broken-") })
+
+        store.toggleFavorite(sample("a"))
+        Library.waitForPendingWrites()
+        #expect(try String(contentsOf: favorites, encoding: .utf8) == damaged, "not saved without the broken entry")
+        await store.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path))
     }
 
     /// A file that can't be looked at right now (no access, an I/O error) is unknown: its record stays.
@@ -504,7 +550,7 @@ nonisolated final class Once: @unchecked Sendable {
     }
 }
 
-/// exFAT and FAT drives can't rename without replacing (`RENAME_EXCL`); `Desktop.withoutExclusiveRename`
+/// exFAT and FAT drives can't rename without replacing (`RENAME_EXCL`); `FileTestSeams.withoutExclusiveRename`
 /// takes that path here. Wallglobe must then never replace, remove or forget anything it can't prove is its own.
 @Suite @MainActor struct ExFATPathTests {
     let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -515,7 +561,7 @@ nonisolated final class Once: @unchecked Sendable {
     @Test func publishingCopiesIntoAFreeNameAndNeverReplaces() async throws {
         defer { try? FileManager.default.removeItem(at: dir) }
         let jpeg = try testJPEG()
-        try await Desktop.$withoutExclusiveRename.withValue(true) {
+        try await FileTestSeams.$withoutExclusiveRename.withValue(true) {
             let (partial, _) = try await Desktop.writePartial(jpeg, for: file)
             let identity = try #require(try await Desktop.publish(partial, to: file), "a copy: the identity of its own")
             #expect(try Desktop.fileIdentity(file) == identity && Data(contentsOf: file) == jpeg)
@@ -530,7 +576,7 @@ nonisolated final class Once: @unchecked Sendable {
     @Test func deletingAndPuttingBackNeverReplaces() async throws {
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try Desktop.$withoutExclusiveRename.withValue(true) {
+        try FileTestSeams.$withoutExclusiveRename.withValue(true) {
             try Data("ours".utf8).write(to: file)
             #expect(Desktop.removeOwnFile(file, identity: try #require(Desktop.fileIdentity(file))) && Desktop.isMissing(file))
 
@@ -571,8 +617,8 @@ nonisolated final class Once: @unchecked Sendable {
         let theirs = dir.appending(path: "theirs"), target = dir.appending(path: "notes.txt")
         try Data("another file".utf8).write(to: theirs)
         let once = Once()
-        await Desktop.$withoutExclusiveRename.withValue(true) {
-            await Desktop.$afterExclusiveCopy.withValue({ once.run { _ = rename(theirs.path, target.path) } }) {
+        await FileTestSeams.$withoutExclusiveRename.withValue(true) {
+            await FileTestSeams.$afterExclusiveCopy.withValue({ once.run { _ = rename(theirs.path, target.path) } }) {
                 await Desktop.recoverTrash(in: dir)
             }
         }
@@ -585,6 +631,21 @@ nonisolated final class Once: @unchecked Sendable {
         #expect(try Desktop.isMissing(trash) && names().count == 2)
     }
 
+    /// A copy without the original's metadata (extended attributes, dates) doesn't replace it: the original
+    /// stays in the trash, to be put back again.
+    @Test func theOriginalStaysWhenItsMetadataCantBeCopied() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let trash = dir.appending(path: Desktop.trashName)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let staged = trash.appending(path: "notes.txt.\(UUID().uuidString)")
+        try Data("the user's notes".utf8).write(to: staged)
+        await FileTestSeams.$withoutExclusiveRename.withValue(true) {
+            await FileTestSeams.$failMetadataCopy.withValue(true) { await Desktop.recoverTrash(in: dir) }
+        }
+        #expect(try Data(contentsOf: dir.appending(path: "notes.txt")) == Data("the user's notes".utf8))
+        #expect(try Data(contentsOf: staged) == Data("the user's notes".utf8), "the original is kept")
+    }
+
     @Test func leftoversInTheTrashArePutBackByCopying() async throws {
         defer { try? FileManager.default.removeItem(at: dir) }
         let trash = dir.appending(path: Desktop.trashName)
@@ -592,7 +653,7 @@ nonisolated final class Once: @unchecked Sendable {
         try Data("a".utf8).write(to: trash.appending(path: "\(file.lastPathComponent).\(UUID().uuidString)"))
         try Data("theirs".utf8).write(to: dir.appending(path: "notes.txt"))
         try Data("b".utf8).write(to: trash.appending(path: "notes.txt.\(UUID().uuidString)"))
-        await Desktop.$withoutExclusiveRename.withValue(true) { await Desktop.recoverTrash(in: dir) }
+        await FileTestSeams.$withoutExclusiveRename.withValue(true) { await Desktop.recoverTrash(in: dir) }
         #expect(
             try Data(contentsOf: file) == Data("a".utf8) && (try Data(contentsOf: dir.appending(path: "notes.txt"))) == Data("theirs".utf8))
         let recovered = try #require(try names().first { $0.hasPrefix("notes (recovered ") })
@@ -605,7 +666,7 @@ nonisolated final class Once: @unchecked Sendable {
         defer { sandbox.remove() }
         let a = sample("a"), b = sample("b", day: "2026-12-08")
         let store = sandbox.store(client: ScriptedService(feed: [a, b], image: try testJPEG()))
-        await Desktop.$withoutExclusiveRename.withValue(true) {
+        await FileTestSeams.$withoutExclusiveRename.withValue(true) {
             #expect(await store.applyNewest())
             store.select(offset: 1)
             store.applyCurrent()
@@ -630,10 +691,14 @@ nonisolated final class Once: @unchecked Sendable {
         try half.write(to: sandbox.file(a))
         let service = ScriptedService(feed: [a], image: jpeg)
         let store = sandbox.store(client: service)
-        await Desktop.$withoutExclusiveRename.withValue(true) {
+        try await FileTestSeams.$withoutExclusiveRename.withValue(true) {
             #expect(await !store.applyNewest())
             #expect(store.errorMessage?.contains(a.fileName(uhd: true)) == true, "the user is told which file to delete")
+            // A refresh that works clears the message; trying again shows it again
+            await store.refreshAndWait(force: true)
+            try #require(store.errorMessage == nil)
             #expect(await !store.applyNewest())
+            #expect(store.errorMessage?.contains(a.fileName(uhd: true)) == true)
             await store.cleanUpAndWait()
         }
         #expect(service.downloads.isEmpty, "not downloaded again and again only to find the name taken")

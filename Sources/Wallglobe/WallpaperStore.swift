@@ -222,7 +222,7 @@ final class WallpaperStore {
     /// Favorites changes waiting for that read; quitting waits for them (see `AppDelegate`).
     @ObservationIgnored private(set) var waitingFavoriteChanges = 0
     /// Releases the hold of a Dock icon switch (see `applyDockPolicy`).
-    /// Files that block an image (see `isBlocked`), reported already.
+    /// Files that block an image (see `isBlocked`), logged and reported already.
     @ObservationIgnored private var blockedFiles: Set<String> = []
     @ObservationIgnored private var dockSwitchHold: (observer: NSObjectProtocol, fallback: Task<Void, Never>)?
     /// The window that was key when the Dock icon was switched (the settings window): key again afterwards.
@@ -1355,13 +1355,15 @@ final class WallpaperStore {
 
     /// Something at an image's name that isn't a usable image – a file left half-written (e.g. by a drive
     /// pulled while copying), someone else's file, a folder – blocks the image: it is never replaced or
-    /// deleted, and the user is told (once per run) to remove it.
-    private func isBlocked(_ file: URL) -> Bool {
+    /// deleted, and the user is told to remove it – on each of their own requests, for background work once
+    /// per run.
+    private func isBlocked(_ file: URL, user: Bool) -> Bool {
         guard !Desktop.isMissing(file), !Desktop.isCachedImage(file, recorded: ownedFiles.files[Self.ownedKey(file)]) else {
             return false
         }
-        if blockedFiles.insert(Self.ownedKey(file)).inserted {
-            log.error("Something at an image's name blocks it")
+        let first = blockedFiles.insert(Self.ownedKey(file)).inserted
+        if first { log.error("Something at an image's name blocks it") }
+        if user || first {
             errorMessage = String(
                 localized:
                     "A damaged or unknown file blocks this image. Delete it to download the image again: \(Desktop.displayPath(file))")
@@ -1376,12 +1378,12 @@ final class WallpaperStore {
             defer { if downloads[key]?.token == token { downloads[key] = nil } }
             do {
                 // Not downloaded again and again only to find the name taken
-                if isBlocked(folder.appending(path: wallpaper.fileName(uhd: uhd))) { return nil }
+                if isBlocked(folder.appending(path: wallpaper.fileName(uhd: uhd)), user: !automatic) { return nil }
                 let (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic)
                 // The folder may have changed while downloading; write to the current one
                 let file = folder.appending(path: wallpaper.fileName(uhd: gotUHD))
                 // Someone else's file, folder or link under that name is neither used nor overwritten
-                if !Desktop.isMissing(file) { return isBlocked(file) ? nil : file }
+                if !Desktop.isMissing(file) { return isBlocked(file, user: !automatic) ? nil : file }
                 guard try await writeOwned(file, { try await Desktop.writePartial(data, for: file) }) else { return nil }
                 log.notice("Downloaded \(wallpaper.source.rawValue, privacy: .public) image (\(data.count) bytes)")
                 return file
@@ -1524,11 +1526,13 @@ final class WallpaperStore {
                 owned[path] = nil
             }
             for (path, upgrade) in scan.upgrades where owned[path] == upgrade.legacy { owned[path] = upgrade.identity }
-            for (path, key) in scan.rekeys where owned[key] == nil {
-                owned[key] = owned[path]
+            for path in removed where owned[path] == removable[path] { owned[path] = nil }
+            // Last: an entry forgotten above (its file deleted or gone) isn't moved to its key
+            for (path, key) in scan.rekeys where owned[key] == nil && !removed.contains(path) {
+                guard let identity = owned[path] else { continue }
+                owned[key] = identity
                 owned[path] = nil
             }
-            for path in removed where owned[path] == removable[path] { owned[path] = nil }
         }
     }
 

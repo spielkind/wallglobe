@@ -64,7 +64,7 @@ desktop (`TemporaryStoreTests` only reads the screens, as `WallpaperStore.tempor
 Tests that need real volumes (exFAT and FAT drives, another drive mounted in the same place) are opt-in:
 `WALLGLOBE_VOLUME_TESTS=<folder> swift test --filter VolumeTests` creates and mounts disk images of their
 own in that folder (not browsable, removed afterwards); normal runs and CI skip them.
-The exFAT/FAT code path (no `RENAME_EXCL`) is also tested without volumes: `Desktop.withoutExclusiveRename`
+The exFAT/FAT code path (no `RENAME_EXCL`) is also tested without volumes: `FileTestSeams.withoutExclusiveRename`
 (a task-local) makes the code take it on any drive.
 A sandbox holds a lock on its folder until it is removed (like `WallpaperStore.temporary`), so a test run
 only clears away the leftovers of runs that have ended.
@@ -74,7 +74,7 @@ are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only
 `StatusItem`, `WallglobeApp` and `Snapshot`, SwiftUI views and AppKit glue checked with `--snapshot`
 instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 88 %). Keep it one to two points below the measured total
-(89.75 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
+(89.94 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: the login
 item, open and save panels, the Dock icon, opening Finder or the browser, the system's network monitor
 and setting the real desktop.

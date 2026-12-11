@@ -78,8 +78,8 @@ final class Library {
         var hashes: Set<String> = []
     }
 
-    /// For the cleanup, off the main thread. `nil` if the folder or one of the lists can't be read, or a list
-    /// had to be set aside right now.
+    /// For the cleanup, off the main thread. `nil` if the folder, one of the lists or one of their set-aside
+    /// copies can't be read, or a list had to be set aside right now.
     nonisolated static func protection(in directory: URL) -> Protection? {
         io.sync {
             let names: [String]
@@ -95,7 +95,12 @@ final class Library {
                     guard let list = load(url), !list.setAside else { return nil }
                     protection.images += list.items + list.retained
                     protection.hashes.formUnion(list.protectedHashes)
-                } else if isSetAsideList(name), let data = try? Data(contentsOf: url) {
+                } else if isSetAsideList(name) {
+                    // A copy that can't be read might name anything: nothing is deleted this time
+                    var info = stat()
+                    guard lstat(url.path(percentEncoded: false), &info) == 0 else { return nil }
+                    guard (info.st_mode & S_IFMT) == S_IFREG else { continue }  // not one of ours
+                    guard let data = try? Data(contentsOf: url) else { return nil }
                     protection.hashes.formUnion(protectedHashes(in: data))
                 }
             }
@@ -201,7 +206,9 @@ final class Library {
             unreadable.insert(name)
             return nil
         }
-        unreadable.remove(name)
+        // Entries that couldn't be kept in a copy: not saved this session (like an unreadable file), which
+        // the favorites report when changed; a later read may succeed in making the copy
+        if list.copyFailed { unreadable.insert(name) } else { unreadable.remove(name) }
         if name != Self.archiveName { retained[name] = list.retained.isEmpty ? nil : list.retained }
         return list.items
     }
@@ -217,6 +224,9 @@ final class Library {
         var protectedHashes: Set<String> = []
         /// The file was set aside just now (`.broken-<time>`).
         var setAside = false
+        /// It has entries that can't be decoded, and the copy that keeps them couldn't be written: saving
+        /// the file would lose them.
+        var copyFailed = false
     }
 
     /// Stored lists are validated like feed data – the files could have been edited. A broken entry is
@@ -233,7 +243,7 @@ final class Library {
                 var list = StoredList(items: decoded.filter(\.isValid), retained: decoded.filter { !$0.isValid })
                 if decoded.count < entries.count {
                     list.protectedHashes = protectedHashes(in: data)
-                    keepCopy(url, data)
+                    list.copyFailed = !keepCopy(url, data)
                 }
                 return list
             }
@@ -251,19 +261,26 @@ final class Library {
     }
 
     /// A list with entries that can't be decoded: a copy of the file as it is (unless there is one
-    /// already), since the next save leaves them out. Their images stay protected by it.
-    nonisolated private static func keepCopy(_ url: URL, _ data: Data) {
+    /// already), since the next save leaves them out. Their images stay protected by it. `false`: no copy –
+    /// the file must not be saved (see `took`).
+    nonisolated private static func keepCopy(_ url: URL, _ data: Data) -> Bool {
         let folder = url.deletingLastPathComponent()
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
         let copies = names.filter { $0.hasPrefix(url.lastPathComponent + brokenMark) }
-        guard !copies.contains(where: { (try? Data(contentsOf: folder.appending(path: $0))) == data }) else { return }
+        guard !copies.contains(where: { (try? Data(contentsOf: folder.appending(path: $0))) == data }) else { return true }
         log.error("Entries of \(url.lastPathComponent, privacy: .public) can't be read, a copy is kept")
-        try? data.write(to: brokenURL(for: url), options: .withoutOverwriting)
+        do { try data.write(to: brokenURL(for: url), options: .withoutOverwriting) } catch {
+            log.error("Keeping a copy of \(url.lastPathComponent, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
+            return false
+        }
         pruneBrokenCopies(of: url)
+        return true
     }
 
+    /// `<name>.broken-<time>-<UUID>`: never the name of another copy.
     nonisolated private static func brokenURL(for url: URL) -> URL {
-        url.deletingLastPathComponent().appending(path: url.lastPathComponent + brokenMark + "\(Int(Date.now.timeIntervalSince1970))")
+        url.deletingLastPathComponent().appending(
+            path: url.lastPathComponent + brokenMark + "\(Int(Date.now.timeIntervalSince1970))-\(UUID().uuidString)")
     }
 
     /// Only the newest set-aside copies of a file are kept (`brokenCopiesKept`).
@@ -271,8 +288,11 @@ final class Library {
         let folder = url.deletingLastPathComponent()
         let prefix = url.lastPathComponent + brokenMark
         let copies = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [])
-            .compactMap { name in Int(name.dropFirst(prefix.count)).flatMap { name.hasPrefix(prefix) ? (name, $0) : nil } }
-            .sorted { $0.1 > $1.1 }
+            .compactMap { name in
+                // `<time>` or `<time>-<UUID>`
+                Int(name.dropFirst(prefix.count).prefix { $0.isNumber }).flatMap { name.hasPrefix(prefix) ? (name, $0) : nil }
+            }
+            .sorted { ($0.1, $0.0) > ($1.1, $1.0) }
         for (name, _) in copies.dropFirst(brokenCopiesKept) { Desktop.unlinkFile(folder.appending(path: name)) }
     }
 

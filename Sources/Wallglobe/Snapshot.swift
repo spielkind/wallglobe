@@ -101,20 +101,23 @@
                     // Spotlight has no small previews: load the image (into the temporary folder)
                     if let current = store.current { await store.preview(for: current, download: true) }
                     let name = shot == 0 ? "menu" : "menu-\(shot + 1)"
-                    // The shot shows the image it is meant to, with its preview – or the run fails
-                    let expected = store.history.indices.contains(shot) ? store.history[shot] : nil
-                    guard let expected, store.current?.id == expected.id, store.previews[expected.id] != nil else {
-                        fail("\(name): image \(shot + 1) (\(expected?.title ?? "missing")) isn't shown with its preview")
-                        store.removeTemporaryData()
-                        exit(1)
-                    }
                     for scheme in [ColorScheme.light, .dark] {
-                        await capture(
-                            menuWindow(store, scheme: scheme), scheme: scheme, to: dir.appending(path: "\(name)-\(scheme.suffix).png"))
+                        let file = "\(name)-\(scheme.suffix).png"
+                        // Right before each capture: the shot shows the image it is meant to, with its preview
+                        let expected = store.history.indices.contains(shot) ? store.history[shot] : nil
+                        guard let expected, store.current?.id == expected.id, store.previews[expected.id] != nil else {
+                            fail("\(file): image \(shot + 1) (\(expected?.title ?? "missing")) isn't shown with its preview")
+                            store.removeTemporaryData()
+                            exit(1)
+                        }
+                        await capture(menuWindow(store, scheme: scheme), scheme: scheme, to: dir.appending(path: file))
                     }
                 }
+                // Opened like in the app (first opening: centered, transparent until it has its height)
                 for scheme in [ColorScheme.light, .dark] {
-                    await capture(SettingsWindow(store: store), scheme: scheme, to: dir.appending(path: "settings-\(scheme.suffix).png"))
+                    await capture(SettingsWindow(store: store), scheme: scheme, to: dir.appending(path: "settings-\(scheme.suffix).png")) {
+                        ($0 as? SettingsWindow)?.open()
+                    }
                 }
                 store.removeTemporaryData()
                 // A capture that failed fails the run
@@ -151,15 +154,20 @@
         /// Shows the window in the middle of the screen – well away from the menu bar, where menu bar
         /// managers would take it for a menu bar item – and captures it with ScreenCaptureKit: offscreen
         /// rendering leaves out Liquid Glass and the accent colors. Needs Screen Recording for the terminal.
-        private static func capture(_ window: NSWindow, scheme: ColorScheme, to url: URL) async {
+        /// `show`: how the window is shown (the settings window shows itself, see `SettingsWindow.open`).
+        private static func capture(_ window: NSWindow, scheme: ColorScheme, to url: URL, show: ((NSWindow) -> Void)? = nil) async {
             window.appearance = scheme.appearance
-            if let screen = NSScreen.main?.visibleFrame {
-                window.setFrameOrigin(NSPoint(x: screen.midX - window.frame.width / 2, y: screen.midY - window.frame.height / 2))
-            }
             NSApp.setActivationPolicy(.accessory)
             // The cooperative activate() is ignored for a process started from the terminal
             NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
+            if let show {
+                show(window)
+            } else {
+                if let screen = NSScreen.main?.visibleFrame {
+                    window.setFrameOrigin(NSPoint(x: screen.midX - window.frame.width / 2, y: screen.midY - window.frame.height / 2))
+                }
+                window.makeKeyAndOrderFront(nil)
+            }
             defer { window.orderOut(nil) }
             try? await Task.sleep(for: .seconds(1.5))  // previews fade in, glass settles
             do {

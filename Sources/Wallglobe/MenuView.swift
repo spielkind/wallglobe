@@ -469,6 +469,8 @@ struct SettingsView: View {
             .fixedSize()
             .accessibilityLabel(Text(title))
             .accessibilityValue(text(selection.wrappedValue))
+            // Voice Control: the row's title as well as the choice shown on the button
+            .accessibilityInputLabels([Text(title), text(selection.wrappedValue)])
         }
     }
 }

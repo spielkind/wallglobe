@@ -3,6 +3,17 @@ import os
 
 nonisolated let log = Logger(subsystem: "io.github.spielkind.wallglobe", category: "app")
 
+/// Where tests steer `Desktop`'s file operations, per task. A nonisolated type: the members `@TaskLocal`
+/// generates must not take the package's default main-actor isolation.
+nonisolated enum FileTestSeams {
+    /// Tests take the path of drives without `RENAME_EXCL` (exFAT, FAT) with this set.
+    @TaskLocal static var withoutExclusiveRename = false
+    /// Tests make copying a file's metadata fail with this set.
+    @TaskLocal static var failMetadataCopy = false
+    /// Tests act here: right after a file was put back by copying (`putBack`), before its original goes.
+    @TaskLocal static var afterExclusiveCopy: (@Sendable () -> Void)?
+}
+
 /// Where downloaded images live and how they're put on the desktop.
 enum Desktop {
     /// The real home folder (inside the sandbox `NSHomeDirectory()` points into the app's container).
@@ -274,14 +285,26 @@ enum Desktop {
         let folder = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let partial = partialURL(for: url)
+        let file = open(partial.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard file >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(file) }
         do {
-            try data.write(to: partial, options: .withoutOverwriting)
-            guard let identity = fileIdentity(partial) else { throw CocoaError(.fileWriteUnknown) }
-            return (partial, identity)
+            // On the disk before it is recorded as Wallglobe's: a recorded file is never garbage after a power loss
+            try FileHandle(fileDescriptor: file, closeOnDealloc: false).write(contentsOf: data)
+            guard fullSync(file), let ids = identities(of: file) else { throw CocoaError(.fileWriteUnknown) }
+            return (partial, ids.current)
         } catch {
             unlinkFile(partial)
             throw error
         }
+    }
+
+    /// The identity of a file written by other means (ImageIO), once it is on the disk (see `writePartial`).
+    nonisolated static func syncedIdentity(_ url: URL) -> String? {
+        let file = open(url.path(percentEncoded: false), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { return nil }
+        defer { close(file) }
+        return fullSync(file) ? identities(of: file)?.current : nil
     }
 
     /// Second half of `write`: moves the temporary file into place, or removes it if that fails. Never
@@ -302,17 +325,12 @@ enum Desktop {
             if folder >= 0 { close(folder) }
         }
         guard source >= 0, folder >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        return try copyExclusive(from: source, to: folder, name: url.lastPathComponent)
+        return try copyExclusive(from: source, to: folder, name: url.lastPathComponent).identity
     }
-
-    /// Tests take the path of drives without `RENAME_EXCL` (exFAT, FAT) with this set.
-    @TaskLocal nonisolated static var withoutExclusiveRename = false
-    /// Tests act here: right after a file was put back by copying (`putBack`), before its original goes.
-    @TaskLocal nonisolated static var afterExclusiveCopy: (@Sendable () -> Void)?
 
     /// `renameatx_np` with `RENAME_EXCL`: renames only if nothing has the new name.
     nonisolated private static func exclusiveRename(_ fromFolder: Int32, _ from: String, _ toFolder: Int32, _ to: String) -> Int32 {
-        if withoutExclusiveRename {
+        if FileTestSeams.withoutExclusiveRename {
             errno = ENOTSUP
             return -1
         }
@@ -329,14 +347,19 @@ enum Desktop {
     /// an image (`isCachedImage`) and, not being recorded, never deleted.
     /// `metadata`: also the extended attributes and dates, permissions and flags (as far as the drive keeps
     /// them) – for putting back a file of the user's.
-    nonisolated static func copyExclusive(from source: Int32, to folder: Int32, name: String, metadata: Bool = false) throws -> String {
+    /// Returns whether the metadata was copied, too.
+    nonisolated static func copyExclusive(from source: Int32, to folder: Int32, name: String, metadata: Bool = false) throws -> (
+        identity: String, metadataCopied: Bool
+    ) {
         let target = openat(folder, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
         guard target >= 0 else { throw CocoaError(errno == EEXIST ? .fileWriteFileExists : .fileWriteUnknown) }
         defer { close(target) }
         if fcopyfile(source, target, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 {
-            // Best effort: exFAT and FAT keep only some of it
-            if metadata { _ = fcopyfile(source, target, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_STAT)) }
-            if fullSync(target), let ids = identities(of: target) { return ids.current }
+            let metadataCopied =
+                !metadata
+                || (!FileTestSeams.failMetadataCopy
+                    && fcopyfile(source, target, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_STAT)) == 0)
+            if fullSync(target), let ids = identities(of: target) { return (ids.current, metadataCopied) }
         }
         if let ids = identities(of: target) { removeOwnFile(in: folder, name: name, identity: ids.current) }
         throw CocoaError(.fileWriteUnknown)
@@ -433,15 +456,21 @@ enum Desktop {
             errno = ENOTSUP
             return -1
         }
-        let copy: String
+        let copy: (identity: String, metadataCopied: Bool)
         do { copy = try copyExclusive(from: source, to: folder, name: name, metadata: true) } catch {
             errno = (error as? CocoaError)?.code == .fileWriteFileExists ? EEXIST : EIO
             return -1
         }
-        afterExclusiveCopy?()
+        FileTestSeams.afterExclusiveCopy?()
+        // The copy lacks the original's metadata (extended attributes, dates): the original stays in the
+        // trash and is put back again at the next launch, under a "recovered" name next to the copy
+        guard copy.metadataCopied else {
+            log.error("A file was put back from \(trashName, privacy: .public) without its metadata; the original is kept")
+            return 0
+        }
         // The original goes only while the name provably still is the copy; if another file took it
         // meanwhile, the original stays and is put back under another name
-        guard identity(of: name, in: folder) == copy else {
+        guard identity(of: name, in: folder) == copy.identity else {
             errno = EEXIST
             return -1
         }
