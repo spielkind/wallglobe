@@ -50,8 +50,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - ⌘, opens the settings from the menu also without the Dock icon; ⌘W closes them also with Caps Lock on.
 - VoiceOver reads the names of the menu bar symbols in Settings; Voice Control also accepts the full
   "Set as Wallpaper" label.
-- Switching Spaces, loading the menu's previews and setting an image check files in the background, so a
-  folder on a network drive that stopped responding no longer freezes the menu.
+- Switching Spaces, loading the menu's previews and looking for or downloading an image check their files
+  in the background, so a folder on a network drive that stopped responding no longer freezes the menu
+  there.
 - German: corrected thirteen translations with wrong words (such as the folder setting and several
   help texts).
 

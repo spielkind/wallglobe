@@ -508,10 +508,12 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         try await favoriteDownloaded(sandbox, old)
         let store = sandbox.store(feed: [sample("a")])
         store.toggleFavorite(old)  // no longer needed: the cleanup would delete it
-        let gate = Gate()
+        let gate = Gate(), onMain = Flag()
         let check = Task {
             await FileTestSeams.$beforeCachedImageCheck.withValue({ await gate.wait() }) {
-                await store.ensureDownloaded(old, anySize: true)
+                await FileTestSeams.$duringCachedImageCheck.withValue({ if pthread_main_np() != 0 { onMain.set() } }) {
+                    await store.ensureDownloaded(old, anySize: true)
+                }
             }
         }
         // The main actor goes on while the check is held
@@ -520,8 +522,35 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path), "being checked: not deleted")
         gate.open()
         #expect(await check.value == sandbox.file(old))
+        #expect(!onMain.isSet, "the files are looked at off the main thread")
         await store.cleanUpAndWait()
         #expect(Desktop.isMissing(sandbox.file(old)), "then cleaned up as usual")
+    }
+
+    /// A request that found nothing resumes only after another one has downloaded the image and is done:
+    /// it uses that file instead of downloading the image again.
+    @Test func anImageDownloadedMeanwhileIsntDownloadedAgain() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let a = sample("a")
+        let service = ControlledService()
+        let store = sandbox.store(client: service)
+        let first = Task { await store.ensureDownloaded(a) }
+        try #require(await eventually { service.started == 1 })
+        // The second request misses the file and is held right after looking
+        let gate = Gate(), once = Once()
+        let second = Task {
+            await FileTestSeams.$afterCachedImageCheck.withValue({ if once.first() { await gate.wait() } }) {
+                await store.ensureDownloaded(a)
+            }
+        }
+        try #require(await eventually { gate.isWaiting })
+        service.release(1)
+        #expect(await first.value == sandbox.file(a))
+        service.releaseAll()  // a second download wouldn't wait – it would be counted
+        gate.open()
+        #expect(await second.value == sandbox.file(a))
+        #expect(service.started == 1, "not downloaded again")
     }
 
     /// A file that can't be looked at right now (no access, an I/O error) is unknown: its record stays.
@@ -606,13 +635,22 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
 nonisolated final class Once: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
-    func run(_ work: () -> Void) {
-        let first = lock.withLock {
+    func run(_ work: () -> Void) { if first() { work() } }
+    /// `true` the first time only.
+    func first() -> Bool {
+        lock.withLock {
             defer { done = true }
             return !done
         }
-        if first { work() }
     }
+}
+
+/// Set from any thread.
+nonisolated final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
 
 /// exFAT and FAT drives can't rename without replacing (`RENAME_EXCL`); `FileTestSeams.withoutExclusiveRename`

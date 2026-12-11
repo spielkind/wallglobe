@@ -224,7 +224,7 @@ final class WallpaperStore {
     /// Favorites changes waiting for that read; quitting waits for them (see `AppDelegate`).
     @ObservationIgnored private(set) var waitingFavoriteChanges = 0
     /// Releases the hold of a Dock icon switch (see `applyDockPolicy`).
-    /// Files that block an image (see `isBlocked`), logged and reported already.
+    /// Files that block an image (see `reportBlocked`), logged and reported already.
     @ObservationIgnored private var blockedFiles: Set<String> = []
     @ObservationIgnored private var dockSwitchHold: (observer: NSObjectProtocol, fallback: Task<Void, Never>)?
     /// The window that was key when the Dock icon was switched (the settings window): key again afterwards.
@@ -1269,14 +1269,31 @@ final class WallpaperStore {
 
     @concurrent
     nonisolated private static func firstCachedImage(_ candidates: [URL], owned: [String: String]) async -> URL? {
-        await FileTestSeams.beforeCachedImageCheck?()
-        return candidates.first { Desktop.isCachedImage($0, recorded: owned[ownedKey($0)]) }
+        let states = await fileStates(candidates, owned: owned)
+        return zip(candidates, states).first { $0.1 == .usable }?.0
     }
 
-    /// `cachedFileInBackground` with the candidates reserved meanwhile, so the cleanup leaves them alone (see `checking`).
-    private func reservedCachedFile(for wallpaper: Wallpaper, uhd: Bool) async -> URL? {
-        let candidates = cachedFileCandidates(for: wallpaper, uhd: uhd)
-        let keys = candidates.map(Self.ownedKey)
+    /// What is at an image's name: nothing, a usable image (`Desktop.isCachedImage`), or something that
+    /// blocks it (see `reportBlocked`).
+    nonisolated enum FileState: Sendable { case missing, usable, blocked }
+
+    /// The file checks off the main actor: on a network drive that stopped responding they can hang.
+    @concurrent
+    nonisolated private static func fileStates(_ urls: [URL], owned: [String: String]) async -> [FileState] {
+        await FileTestSeams.beforeCachedImageCheck?()
+        FileTestSeams.duringCachedImageCheck?()
+        let states = urls.map { url -> FileState in
+            if Desktop.isMissing(url) { return .missing }
+            return Desktop.isCachedImage(url, recorded: owned[ownedKey(url)]) ? .usable : .blocked
+        }
+        await FileTestSeams.afterCachedImageCheck?()
+        return states
+    }
+
+    /// `fileStates` with the files reserved meanwhile, so the cleanup leaves them alone (see `checking`).
+    /// A folder changed meanwhile: they don't count – as if missing.
+    private func reservedFileStates(_ urls: [URL]) async -> [FileState] {
+        let keys = urls.map(Self.ownedKey), revision = folderRevision
         for key in keys { checking[key, default: 0] += 1 }
         defer {
             for key in keys {
@@ -1284,7 +1301,14 @@ final class WallpaperStore {
                 if checking[key] == 0 { checking[key] = nil }
             }
         }
-        return await Self.firstCachedImage(candidates, owned: ownedFiles.files)
+        let states = await Self.fileStates(urls, owned: ownedFiles.files)
+        return revision == folderRevision ? states : urls.map { _ in .missing }
+    }
+
+    /// `cachedFileInBackground` with the candidates reserved meanwhile, so the cleanup leaves them alone (see `checking`).
+    private func reservedCachedFile(for wallpaper: Wallpaper, uhd: Bool) async -> URL? {
+        let candidates = cachedFileCandidates(for: wallpaper, uhd: uhd)
+        return zip(candidates, await reservedFileStates(candidates)).first { $0.1 == .usable }?.0
     }
 
     @concurrent
@@ -1314,6 +1338,8 @@ final class WallpaperStore {
         let uhd = uhd
         if anySize, let file = await reservedCachedFile(for: wallpaper, uhd: false) { return file }
         if let file = await reservedCachedFile(for: wallpaper, uhd: uhd) { return file }
+        // Given up meanwhile (a preview whose menu closed): no download is started or joined
+        guard !Task.isCancelled else { return nil }
         let key = "\(wallpaper.id)-\(uhd)"
         var download: Download
         // A cancelled download that hasn't ended yet is not joined
@@ -1348,6 +1374,7 @@ final class WallpaperStore {
             download = successor
         }
         // 4K wanted but not available (offline): an HD copy on disk is better than nothing
+        guard !Task.isCancelled else { return nil }
         await waitForDeletion()
         return await reservedCachedFile(for: wallpaper, uhd: false)
     }
@@ -1369,10 +1396,7 @@ final class WallpaperStore {
     /// pulled while copying), someone else's file, a folder – blocks the image: it is never replaced or
     /// deleted, and the user is told to remove it – on each of their own requests, for background work once
     /// per run.
-    private func isBlocked(_ file: URL, user: Bool) -> Bool {
-        guard !Desktop.isMissing(file), !Desktop.isCachedImage(file, recorded: ownedFiles.files[Self.ownedKey(file)]) else {
-            return false
-        }
+    private func reportBlocked(_ file: URL, user: Bool) {
         let first = blockedFiles.insert(Self.ownedKey(file)).inserted
         if first { log.error("Something at an image's name blocks it") }
         if user || first {
@@ -1380,7 +1404,6 @@ final class WallpaperStore {
                 localized:
                     "A damaged or unknown file blocks this image. Delete it to download the image again: \(Desktop.displayPath(file))")
         }
-        return true
     }
 
     private func startDownload(_ wallpaper: Wallpaper, key: String, uhd: Bool, automatic: Bool, quiet: Bool) -> Download {
@@ -1389,13 +1412,27 @@ final class WallpaperStore {
         let task = Task<URL?, Never> {
             defer { if downloads[key]?.token == token { downloads[key] = nil } }
             do {
-                // Not downloaded again and again only to find the name taken
-                if isBlocked(folder.appending(path: wallpaper.fileName(uhd: uhd)), user: !automatic) { return nil }
+                // Already there (another request published it meanwhile): no network. Not downloaded again
+                // and again only to find the name taken.
+                let planned = folder.appending(path: wallpaper.fileName(uhd: uhd))
+                switch await reservedFileStates([planned])[0] {
+                case .usable: return planned
+                case .blocked:
+                    reportBlocked(planned, user: !automatic)
+                    return nil
+                case .missing: break
+                }
                 let (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic)
                 // The folder may have changed while downloading; write to the current one
                 let file = folder.appending(path: wallpaper.fileName(uhd: gotUHD))
                 // Someone else's file, folder or link under that name is neither used nor overwritten
-                if !Desktop.isMissing(file) { return isBlocked(file, user: !automatic) ? nil : file }
+                switch await reservedFileStates([file])[0] {
+                case .usable: return file
+                case .blocked:
+                    reportBlocked(file, user: !automatic)
+                    return nil
+                case .missing: break
+                }
                 guard try await writeOwned(file, { try await Desktop.writePartial(data, for: file) }) else { return nil }
                 log.notice("Downloaded \(wallpaper.source.rawValue, privacy: .public) image (\(data.count) bytes)")
                 return file
@@ -1656,7 +1693,8 @@ final class WallpaperStore {
         guard oldFolder.standardizedFileURL != folder.standardizedFileURL else { return }
         for name in Set(wallpapers.flatMap(\.fileNames)) {
             let source = oldFolder.appending(path: name), target = folder.appending(path: name)
-            guard Desktop.isCachedImage(source, recorded: ownedFiles.files[Self.ownedKey(source)]), Desktop.isMissing(target),
+            // Checked off the main actor (either folder may be on a network drive)
+            guard await Self.fileStates([source, target], owned: ownedFiles.files) == [.usable, .missing],
                 let data = try? await Desktop.read(source)
             else { continue }
             do {
