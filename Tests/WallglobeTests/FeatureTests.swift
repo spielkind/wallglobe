@@ -100,12 +100,20 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
 }
 
 @MainActor struct TestSandbox {
-    let suite = "wallglobe-tests-\(UUID().uuidString)"
+    private static let prefix = "wallglobe-tests-"
+    /// Settings suite and folder share the run's UUID, so the folder's lock also protects the suite.
+    let suite: String
     let defaults: UserDefaults
-    let directory = FileManager.default.temporaryDirectory.appending(path: "wallglobe-tests-\(UUID().uuidString)")
+    let directory: URL
+    /// Held until `remove`: other test runs leave the sandbox alone, however long this one takes.
+    private let lock: Int32?
 
     init(defaults values: [String: Any] = [:]) {
         Self.removeLeftoversOfEarlierRuns()
+        let run = Self.prefix + UUID().uuidString
+        suite = run
+        directory = FileManager.default.temporaryDirectory.appending(path: run)
+        lock = WallpaperStore.lockRun(directory)
         defaults = UserDefaults(suiteName: suite)!
         // Set in the suite, not registered: registered defaults are shared by the whole test process.
         // Never touch the real desktop: no automatic changes unless a test asks for them.
@@ -131,17 +139,12 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
 
     /// macOS sometimes writes an empty plist for a suite after it was removed, and background work of a
     /// store (a download, a cleanup) may write into a sandbox after it was removed; earlier runs' leftovers
-    /// are deleted here.
+    /// are deleted here – like `WallpaperStore.temporary`'s, never a sandbox whose run still holds its lock.
     private static func removeLeftoversOfEarlierRuns() {
-        let folders = [URL.libraryDirectory.appending(path: "Preferences"), FileManager.default.temporaryDirectory]
-        for folder in folders {
-            let entries =
-                (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-            for entry in entries where entry.lastPathComponent.hasPrefix("wallglobe-tests-") {
-                let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                if modified < Date.now.addingTimeInterval(-10 * 60) { try? FileManager.default.removeItem(at: entry) }
-            }
-        }
+        let runs = FileManager.default.temporaryDirectory, tenMinutesAgo = Date.now.addingTimeInterval(-10 * 60)
+        WallpaperStore.removeStaleTemporaryData(prefix: prefix, suffix: "", in: runs, olderThan: tenMinutesAgo)
+        WallpaperStore.removeStaleTemporaryData(
+            prefix: prefix, suffix: ".plist", in: URL.libraryDirectory.appending(path: "Preferences"), olderThan: tenMinutesAgo, runs: runs)
     }
 
     func remove() {
@@ -149,6 +152,7 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: URL.libraryDirectory.appending(path: "Preferences/\(suite).plist"))
+        if let lock { close(lock) }
     }
 }
 
@@ -209,12 +213,24 @@ final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable 
     private let network: AsyncStream<(satisfied: Bool, usable: Bool)>
     private let networkInput: AsyncStream<(satisfied: Bool, usable: Bool)>.Continuation
     private(set) var schedulers: [String: ManualScheduler] = [:]
+    private var networkSent = 0
+    /// Network changes the store has handled: it asked for the next one.
+    private(set) var networkHandled = 0
+    /// Runs right after the store handled a network change, before anything else on the main actor.
+    var afterNetworkChange: (() -> Void)?
 
     init() { (network, networkInput) = AsyncStream.makeStream() }
 
     var hooks: SystemHooks {
         SystemHooks(
-            workspaceNotifications: workspace, appNotifications: app, network: { [network] in network },
+            workspaceNotifications: workspace, appNotifications: app,
+            network: { [weak self, network] in
+                AcknowledgedNetwork(base: network) { [weak self] in
+                    guard let self else { return }
+                    networkHandled += 1
+                    afterNetworkChange?()
+                }
+            },
             makeScheduler: { [weak self] identifier in
                 let scheduler = ManualScheduler(identifier: identifier)
                 self?.schedulers[identifier.components(separatedBy: ".").last ?? identifier] = scheduler
@@ -223,7 +239,44 @@ final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable 
     }
 
     func post(_ name: Notification.Name) { workspace.post(name: name, object: nil) }
-    func network(satisfied: Bool, usable: Bool) { networkInput.yield((satisfied, usable)) }
+    func network(satisfied: Bool, usable: Bool) {
+        networkSent += 1
+        networkInput.yield((satisfied, usable))
+    }
+
+    /// Waits until the store has handled every network change sent so far.
+    func networkChangesHandled() async -> Bool { await eventually { networkHandled == networkSent } }
+}
+
+/// The network changes, telling the test when the store has handled one: the store's loop asks for the
+/// next change on the main actor right after it handled the previous one.
+struct AcknowledgedNetwork: AsyncSequence {
+    typealias Element = (satisfied: Bool, usable: Bool)
+    typealias Failure = Never
+    let base: AsyncStream<Element>
+    let handled: @MainActor () -> Void
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var base: AsyncStream<Element>.Iterator
+        let handled: @MainActor () -> Void
+        var started = false
+
+        mutating func next(isolation actor: isolated (any Actor)?) async -> Element? {
+            if started { acknowledge() }
+            started = true
+            return await base.next(isolation: actor)
+        }
+
+        /// Synchronously, on the store's main actor.
+        private func acknowledge() {
+            let handled = handled
+            MainActor.assumeIsolated { handled() }
+        }
+
+        mutating func next() async -> Element? { await next(isolation: nil) }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator { AsyncIterator(base: base.makeAsyncIterator(), handled: handled) }
 }
 
 nonisolated func sample(_ name: String, day: String = "2026-12-09") -> Wallpaper {
@@ -912,7 +965,7 @@ extension DownloadTests {
         let locked = "wallglobe-unbundled-\(UUID().uuidString)"
         let kept = [running, locked, "wallglobe-unbundled-mine", "wallglobe-snapshot-\(UUID().uuidString)"]
         let twoDaysAgo = Date.now.addingTimeInterval(-2 * 24 * 60 * 60)
-        #expect(WallpaperStore.lockRun(dir.appending(path: locked)))
+        #expect(WallpaperStore.lockRun(dir.appending(path: locked)) != nil)
         for name in [stale] + kept {
             try? FileManager.default.createDirectory(at: dir.appending(path: name), withIntermediateDirectories: false)
             guard name != running else { continue }

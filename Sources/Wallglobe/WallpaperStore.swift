@@ -223,6 +223,8 @@ final class WallpaperStore {
     @ObservationIgnored private(set) var waitingFavoriteChanges = 0
     /// Releases the hold of a Dock icon switch (see `applyDockPolicy`).
     @ObservationIgnored private var dockSwitchHold: (observer: NSObjectProtocol, fallback: Task<Void, Never>)?
+    /// The window that was key when the Dock icon was switched (the settings window): key again afterwards.
+    @ObservationIgnored private weak var dockSwitchWindow: NSWindow?
 
     init(
         preferences: Preferences = Preferences(), library: Library = Library(), client: any WallpaperService = WallpaperClient(),
@@ -350,6 +352,8 @@ final class WallpaperStore {
         // A custom folder on a volume that wasn't mounted at launch
         on(ws, NSWorkspace.didMountNotification) { $0.retryFolder() }
         on(ws, NSWorkspace.activeSpaceDidChangeNotification) { $0.scheduleReapply() }
+        // Back from System Settings, where the login item may have been approved
+        on(system.appNotifications, NSApplication.didBecomeActiveNotification) { $0.checkLoginItem() }
         on(system.appNotifications, NSApplication.didChangeScreenParametersNotification) { store in
             store.updateDisplays()
             store.scheduleReapply()
@@ -558,10 +562,13 @@ final class WallpaperStore {
         refresh(force: true, applyNewest: true)
     }
 
+    /// Spotlight images kept in the history (Bing's history is whatever the feed has).
+    nonisolated static let spotlightHistoryLimit = 12
+
     nonisolated static func merge(_ fetched: [Wallpaper], into old: [Wallpaper], source: Source) -> [Wallpaper] {
         guard source == .spotlight else { return fetched.sorted { $0.day > $1.day } }
         let known = Set(old.map(\.id))
-        return Array((fetched.filter { !known.contains($0.id) } + old).prefix(12))
+        return Array((fetched.filter { !known.contains($0.id) } + old).prefix(spotlightHistoryLimit))
     }
 
     // MARK: Gallery
@@ -639,11 +646,14 @@ final class WallpaperStore {
 
     func menuOpened() {
         menuOpenCount += 1
-        loginItemCheck += 1
+        checkLoginItem()
         updateDisplays()
         updateShownWallpapers()
         if collection == .favorites && favorites.isEmpty { collection = .recent }
     }
+
+    /// The login item may have been approved or removed in System Settings: read it again.
+    func checkLoginItem() { loginItemCheck += 1 }
 
     /// Called when the menu closes: decoded previews are the app's biggest memory use.
     /// Keeps the current image's preview (re-creating it on every open costs more than its ~1.4 MB).
@@ -1619,6 +1629,7 @@ final class WallpaperStore {
         // they stay until the app is active again (at the latest after 2 seconds)
         if dockSwitchHold == nil {
             holdingUI += 1
+            dockSwitchWindow = NSApp.keyWindow
             let observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
             ) { [weak self] _ in
@@ -1640,6 +1651,11 @@ final class WallpaperStore {
         NotificationCenter.default.removeObserver(hold.observer)
         hold.fallback.cancel()
         holdingUI -= 1
+        if let window = dockSwitchWindow, window.isVisible {
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+        }
+        dockSwitchWindow = nil
     }
 
     private func report(_ error: Error, _ context: String) {
@@ -1681,18 +1697,19 @@ extension WallpaperStore {
 
     nonisolated static let runLockName = ".lock"
 
-    /// Creates the run's folder and locks it for the rest of the process (the descriptor stays open).
+    /// Creates the run's folder and locks it as long as the returned descriptor stays open – here for the
+    /// rest of the process.
     @discardableResult
-    nonisolated static func lockRun(_ directory: URL) -> Bool {
+    nonisolated static func lockRun(_ directory: URL) -> Int32? {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let lock = open(
             directory.appending(path: runLockName).path(percentEncoded: false), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard lock >= 0 else { return false }
+        guard lock >= 0 else { return nil }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
             close(lock)
-            return false
+            return nil
         }
-        return true
+        return lock
     }
 
     /// Whether a running process holds the lock of a run's folder.

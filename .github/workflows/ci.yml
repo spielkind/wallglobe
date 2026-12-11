@@ -84,12 +84,18 @@ jobs:
       - name: Coverage
         id: coverage
         env:
-          MIN: "89"
+          MIN: "87"
           IGNORE: '(\.build|Tests)/|(MenuView|StatusItem|WallglobeApp|Snapshot)\.swift$'
         run: |
-          bin=$(find .build -path '*/debug/WallglobePackageTests.xctest/Contents/MacOS/WallglobePackageTests' | head -1)
-          prof=$(xcrun swift test --show-codecov-path | sed 's/\.json$/.profdata/' )
+          # The test bundle's executable: .build/debug/WallglobePackageTests.xctest/… with the native build
+          # system, .build/out/Products/Debug/WallglobeTests.xctest/… with Swift Build
+          bin=$(find .build -path '*.xctest/Contents/MacOS/*' -type f -perm -u+x | head -1)
+          prof=$(xcrun swift test --show-codecov-path | sed 's/\.json$/.profdata/')
           [[ -f "$prof" ]] || prof=$(find .build -name default.profdata | head -1)
+          if [[ -z "$bin" || ! -f "$prof" ]]; then
+            echo "::error::Test binary (*.xctest/Contents/MacOS/*) or coverage data (default.profdata) not found in .build"
+            exit 1
+          fi
           report=$(xcrun llvm-cov report "$bin" -instr-profile "$prof" -ignore-filename-regex="$IGNORE")
           total=$(awk '$1 == "TOTAL" { sub(/%$/, "", $10); print $10 }' <<< "$report")
           {

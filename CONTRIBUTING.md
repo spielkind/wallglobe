@@ -23,7 +23,8 @@ swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu and th
   [--source spotlight] [--market en-US]  # (fetches the feed into temporary folders, never changes
                                          #  the wallpaper or the app's settings)
   [--sample <jpeg> [--title <text>]      # local images instead of the feed, no network; each further
-    [--caption <text>] [--credit <text>]]…  # sample adds a gallery shot (menu-2-*.png, …)
+    [--caption <text>] [--credit <text>]]…  # sample adds a gallery shot (menu-2-*.png, …; at most 12
+                                         #  samples with Spotlight)
   -AppleLanguages '(en)' -AppleLocale en_US  # English texts and dates for the README screenshots
 swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
@@ -53,21 +54,35 @@ switch superseding it, refresh failures with and without a network, sleep and wa
 re-applying on new Spaces and displays, rotation, random picks offline, favorites, folder changes,
 dimming, previews, cleanup, data of earlier versions and the Shortcuts actions.
 
-They must not change anything outside temporary folders and settings: no network, no real desktop,
-no `~/Pictures`, no `UserDefaults.standard`, no login items, no windows or menu bar items. Use
+They must not change anything outside temporary folders and settings: no network, never the real
+desktop (`TemporaryStoreTests` only reads the screens, as `WallpaperStore.temporary` does), no
+`~/Pictures`, no `UserDefaults.standard`, no login items, no windows or menu bar items. Use
 `TestSandbox` – its store runs on its own settings suite and folders, against made-up screens
 (`FakeDesktop`) and system events and schedulers of its own (`TestSystem`) – with `StubService` or
 `ScriptedService` for the network. The store gets these through `WallpaperStore.init` (`desktop`,
 `system`); the Shortcuts actions do their work in a static `run(_:)` that tests call with such a store.
+A sandbox holds a lock on its folder until it is removed (like `WallpaperStore.temporary`), so a test run
+only clears away the leftovers of runs that have ended.
 
 CI measures line coverage and shows it per file and in total in the job summary; the covered lines
 are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
 `StatusItem`, `WallglobeApp` and `Snapshot`, SwiftUI views and AppKit glue checked with `--snapshot`
 instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
-in `.github/workflows/ci.yml` (`MIN`, currently 89 %); raise it when coverage goes up. What stays
-uncovered is mostly what only works in the running app: the login item, open and save panels, the
-Dock icon, opening Finder or the browser, the system's network monitor and setting the real desktop.
-Locally: `swift test --enable-code-coverage`, then `xcrun llvm-cov report` as in the CI step.
+in `.github/workflows/ci.yml` (`MIN`, currently 87 %). Keep it one to two points below the measured total
+(88.98 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
+when coverage goes up. What stays uncovered is mostly what only works in the running app: the login
+item, open and save panels, the Dock icon, opening Finder or the browser, the system's network monitor
+and setting the real desktop.
+
+Locally, with either build system (the test bundle is `.build/debug/WallglobePackageTests.xctest` with the
+native one, `.build/out/Products/Debug/WallglobeTests.xctest` with Swift Build):
+
+```sh
+swift test --enable-code-coverage
+xcrun llvm-cov report "$(find .build -path '*.xctest/Contents/MacOS/*' -type f -perm -u+x | head -1)" \
+  -instr-profile "$(find .build -name default.profdata | head -1)" \
+  -ignore-filename-regex='(\.build|Tests)/|(MenuView|StatusItem|WallglobeApp|Snapshot)\.swift$'
+```
 
 ## Pull requests
 

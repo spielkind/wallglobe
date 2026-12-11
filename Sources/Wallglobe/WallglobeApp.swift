@@ -86,17 +86,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// created once and kept; it is centered on the screen in use when it first opens.
     func showSettings() {
         statusItem?.closePopover()
-        if settingsWindow == nil {
-            let window = SettingsWindow(store: store)
-            if let screen = NSScreen.main?.visibleFrame {
-                window.setFrameOrigin(NSPoint(x: screen.midX - window.frame.width / 2, y: screen.midY - window.frame.height / 2))
-            } else {
-                window.center()
-            }
-            settingsWindow = window
-        }
+        let window = settingsWindow ?? SettingsWindow(store: store)
+        settingsWindow = window
+        // The login item may have been approved in System Settings meanwhile
+        store.checkLoginItem()
         NSApp.activate()
-        settingsWindow?.makeKeyAndOrderFront(nil)
+        window.open()
     }
 
     /// The gallery in a window, for when the menu bar icon can't be reached.
@@ -153,27 +148,80 @@ final class SettingsWindow: NSWindow {
         // Shown on the current Space, also next to a full-screen app, instead of switching Spaces
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         isReleasedWhenClosed = false
+        // Moved to another screen, or the screen's size or arrangement changed
+        let center = NotificationCenter.default
+        let refit: @Sendable (Notification) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.fit() } }
+        observers = [
+            center.addObserver(forName: NSWindow.didChangeScreenNotification, object: self, queue: .main, using: refit),
+            center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: refit),
+        ]
     }
 
-    /// As tall as the rows (e.g. "Rotate through" only while rotating), up to the screen's height – then
-    /// it scrolls. The top edge stays in place. Outside of the layout pass that reported the height.
+    /// The height of the rows the form reported last.
+    private var measuredHeight: CGFloat?
+    /// Opening for the first time: transparent until the window has its height, then centered.
+    private var revealing = false
+    private var observers: [NSObjectProtocol] = []
+
+    /// Shows the window. The first time centered on the screen in use once it is as tall as its rows – until
+    /// then it is transparent, so it doesn't visibly grow; later where it was, fitted again.
+    func open() {
+        guard measuredHeight == nil, !revealing, !isVisible else {
+            makeKeyAndOrderFront(nil)
+            fit()
+            return
+        }
+        if let visible = NSScreen.main?.visibleFrame {
+            setFrameOrigin(NSPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2))
+        } else {
+            center()
+        }
+        revealing = true
+        alphaValue = 0
+        makeKeyAndOrderFront(nil)
+        // Shown anyway if no height arrives
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.reveal() }
+    }
+
+    private func reveal() {
+        guard revealing else { return }
+        revealing = false
+        alphaValue = 1
+    }
+
+    /// As tall as the rows (e.g. "Rotate through" only while rotating). Outside of the layout pass that
+    /// reported the height.
     private func fit(height: CGFloat) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
-            let maxHeight = visible.height - (frame.height - contentLayoutRect.height) - 40
-            let target = min(height.rounded(.up), maxHeight)
-            guard target > 0, abs(contentLayoutRect.height - target) >= 1 else { return }
-            var rect = frameRect(forContentRect: NSRect(x: 0, y: 0, width: SettingsView.width, height: target))
-            rect.origin = NSPoint(x: frame.minX, y: max(frame.maxY - rect.height, visible.minY))
-            setFrame(rect, display: true)
+            guard let self else { return }
+            measuredHeight = height
+            fit()
+            reveal()
         }
+    }
+
+    /// Up to the screen's height, then the form scrolls. The top edge stays in place (while revealing, the
+    /// window stays centered), and the whole window stays on its screen, below the menu bar.
+    private func fit() {
+        guard let measuredHeight, let visible = (screen ?? NSScreen.main)?.visibleFrame.insetBy(dx: 20, dy: 20) else { return }
+        let target = min(measuredHeight.rounded(.up), visible.height - (frame.height - contentLayoutRect.height))
+        guard target > 0 else { return }
+        var rect = frameRect(forContentRect: NSRect(x: 0, y: 0, width: SettingsView.width, height: target))
+        rect.origin =
+            revealing
+            ? NSPoint(x: visible.midX - rect.width / 2, y: visible.midY - rect.height / 2)
+            : NSPoint(x: frame.minX, y: frame.maxY - rect.height)
+        rect.origin.x = max(min(rect.minX, visible.maxX - rect.width), visible.minX)
+        rect.origin.y = max(min(rect.minY, visible.maxY - rect.height), visible.minY)
+        if rect != frame { setFrame(rect, display: true) }
     }
 
     override func cancelOperation(_ sender: Any?) { performClose(sender) }
 
-    /// ⌘W also without the app menu (no Dock icon).
+    /// ⌘W also without the app menu (no Dock icon) – only while this window is key, never for the gallery.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "w" {
+        let command = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+        if isKeyWindow, command, event.charactersIgnoringModifiers == "w" {
             performClose(nil)
             return true
         }

@@ -413,8 +413,7 @@ extension TestSandbox {
         sandbox.system.post(NSWorkspace.screensDidSleepNotification)
         #expect(await check.run() == .finished && service.fetches == 1, "nothing while the screens sleep")
         sandbox.system.post(NSWorkspace.screensDidWakeNotification)
-        await store.refreshAndWait()
-        #expect(service.fetches == 2, "waking up checks what is due")
+        #expect(await eventually { service.fetches == 2 && !store.refreshing }, "waking up checks what is due")
         store.prefs.set(Date.now.addingTimeInterval(-11 * 60), .lastAttempt)
         store.prefs.set(Date.now.addingTimeInterval(-2 * 60 * 60), .lastCheck)
         #expect(await check.run() == .finished && service.fetches == 3)
@@ -432,15 +431,23 @@ extension TestSandbox {
 
         sandbox.system.post(NSWorkspace.willSleepNotification)
         #expect(await eventually { service.cancelled == 1 }, "never holds up sleep")
-        // Another absence ends, but the Mac is still asleep: nothing resumes
+        // Another absence ends and the network comes back, but the Mac is still asleep: nothing resumes –
+        // not even once it wakes up right after (before any work the network change started could run)
         sandbox.system.post(NSWorkspace.sessionDidResignActiveNotification)
         sandbox.system.post(NSWorkspace.sessionDidBecomeActiveNotification)
-        sandbox.system.network(satisfied: false, usable: false)
-        sandbox.system.network(satisfied: true, usable: true)
-        sandbox.system.post(NSWorkspace.didWakeNotification)
+        let system = sandbox.system
+        system.afterNetworkChange = { [unowned system] in
+            if system.networkHandled == 2 { system.post(NSWorkspace.didWakeNotification) }
+        }
+        system.network(satisfied: false, usable: false)
+        system.network(satisfied: true, usable: true)
+        try #require(await system.networkChangesHandled())
+        system.afterNetworkChange = nil
+        #expect(
+            await !eventually(within: .milliseconds(500)) { service.started > 1 }, "a network change while asleep starts nothing")
         // Awake: the network coming back fetches what is missing
-        sandbox.system.network(satisfied: false, usable: false)
-        sandbox.system.network(satisfied: true, usable: true)
+        system.network(satisfied: false, usable: false)
+        system.network(satisfied: true, usable: true)
         #expect(await eventually { service.started == 2 })
     }
 
@@ -456,9 +463,9 @@ extension TestSandbox {
         service.fetchError = nil
         sandbox.system.network(satisfied: false, usable: false)
         sandbox.system.network(satisfied: true, usable: false)
-        // Whether the events arrive before or after the check ended, it is checked again
+        // The network comes back while the check is still failing: it is checked again once it has ended
         try #require(await eventually { store.refreshing })
-        for _ in 0..<10 { await Task.yield() }
+        try #require(await sandbox.system.networkChangesHandled())
         gate.open()
         #expect(await eventually { store.history.count == 1 }, "checked again once the failing check ended")
         #expect(service.fetches == 2 && store.errorMessage == nil)
@@ -479,6 +486,17 @@ extension TestSandbox {
         sandbox.desktop.setScreens(["Main", "Side"])
         store.menuOpened()
         #expect(store.applied?.id == b.id && store.isShown(b) && !store.isOnDesktop(b) && store.displays.count == 2)
+    }
+
+    @Test func theLoginItemIsReadAgainWhenTheAppBecomesActive() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        store.startWork()
+        let checks = store.loginItemCheck
+        // Back from System Settings, where it may have been approved
+        sandbox.system.app.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        #expect(await eventually { store.loginItemCheck == checks + 1 })
     }
 
     @Test func newSpacesAndDisplaysGetTheImageButUserPicturesStay() async throws {

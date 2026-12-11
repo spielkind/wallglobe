@@ -445,17 +445,25 @@ flowchart LR
   turn, once the menu's tracking has ended), ⌘, in the app menu – close the popover, activate the app
   and bring the window to the front. It is not SwiftUI's `Settings` scene, which opens behind other apps
   for an app without a Dock icon. Unlike the menu it stays open when another window becomes key; Esc and
-  ⌘W close it. `SettingsView` is a grouped `Form` (Images, Wallpaper, Storage, General, version and link
+  ⌘W close it (⌘W only while it is the key window, so it never takes the shortcut from the gallery). `SettingsView` is a grouped `Form` (Images, Wallpaper, Storage, General, version and link
   in the footer) at a fixed width. The window sizes itself: the form reports the height of its rows
   (`onScrollGeometryChange`) and the window takes it, up to the screen's height, then the form scrolls.
   The hosting controller doesn't size the window (`sizingOptions = []`) – a scroll view takes the height
-  it is given, and letting it size the window ended in an endless layout loop. The open and save panels stay non-modal (`present`).
+  it is given, and letting it size the window ended in an endless layout loop. The window keeps the last
+  reported height and fits itself again when it is reopened, moves to another screen or the screens change;
+  the whole window stays within the screen's visible frame (below the menu bar, 20 pt from the edges). On
+  its first opening it stays transparent until the first height arrives (at most 0.5 s) and is then
+  centered at that height, so it doesn't visibly grow. Opening it and the app becoming active (e.g. back
+  from System Settings) read the login item's state again, so *Allow in System Settings* disappears once
+  approved. The open and save panels stay non-modal (`present`).
 - **No pop-up menus.** A pop-up button puts the selected item over the control, so its menu can reach up
   over the menu bar – menu bar managers like Bartender took that window for another Wallglobe item and
   remembered it for good. Choices are radio groups (source, rotation pool), segmented controls (menu bar
   symbol, recent/favorites) or pull-down `Menu`s with an inline `Picker` (region, rotation), which open
   below their button; choosing the current value again changes nothing. Keep it that way: no `Picker`
-  with the default (menu) style.
+  with the default (menu) style. This is a deliberate trade-off against the HIG, which suggests a pop-up
+  button for choosing one of several options (Region, Rotate): a pull-down menu there looks slightly less
+  standard, but a pop-up's menu over the menu bar made Bartender record a phantom Wallglobe item.
 - The pager buttons have a large transparent hit area. ← / → browse: the preview is the focusable paging
   target (without the system focus ring – it isn't a control; with Keyboard navigation on it shows a
   tinted border while focused) and takes the focus when the gallery appears and once when the popover or
@@ -469,7 +477,8 @@ flowchart LR
   sit close together and the title may shrink slightly rather than be cut off.
 - *Set Image of the Day* (the sun) is in the gallery's actions as well as in the right-click menu.
 - Switching the Dock icon keeps the popover or window open until the app is active again (at the latest
-  after 2 s).
+  after 2 s); the window that was key – the settings window, where the switch is – is brought to the
+  front and made key again then, in both directions.
 - **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` (the gallery) in a normal window –
   for menu bars where the icon is hidden behind the notch or by a menu bar manager. Like the popover it
   closes when another window becomes key (not while its own save or open panel is in front) and is

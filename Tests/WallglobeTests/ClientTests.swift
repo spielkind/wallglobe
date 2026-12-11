@@ -19,15 +19,19 @@ nonisolated final class StubProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var replies: [String: Reply] = [:]
     nonisolated(unsafe) private static var seen: [URLRequest] = []
+    nonisolated(unsafe) private static var stops = 0
 
     /// Replies by URL; anything else gets a 404.
     static func reset(_ replies: [String: Reply]) {
         lock.withLock {
             self.replies = replies
             seen = []
+            stops = 0
         }
     }
     static var requests: [URLRequest] { lock.withLock { seen } }
+    /// How often a request was stopped (finished, failed or cancelled).
+    static var stopped: Int { lock.withLock { stops } }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -65,7 +69,7 @@ nonisolated final class StubProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { Self.lock.withLock { Self.stops += 1 } }
 }
 
 @Suite(.serialized) struct ClientTests {
@@ -156,8 +160,9 @@ nonisolated final class StubProtocol: URLProtocol, @unchecked Sendable {
     @Test func aCancelledRequestEnds() async throws {
         StubProtocol.reset([wallpaper.hdURL.absoluteString: .hang])
         let request = Task { try await client.getImage(wallpaper.hdURL) }
-        while StubProtocol.requests.isEmpty { await Task.yield() }
+        try #require(await eventually { !StubProtocol.requests.isEmpty })
         request.cancel()
         #expect(await code { try await request.value } == .cancelled)
+        #expect(await eventually { StubProtocol.stopped == 1 }, "the transfer itself is cancelled")
     }
 }

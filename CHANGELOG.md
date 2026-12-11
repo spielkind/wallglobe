@@ -10,7 +10,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 - Settings have a window of their own, *Wallglobe Settings* (⌘,), opened from the menu's *Settings…*, the
-  right-click menu and the app menu. It groups the options into Images, Wallpaper, Storage and General.
+  right-click menu and the app menu. It groups the options into Images, Wallpaper, Storage and General,
+  fits its height to the options and the screen, and stays in front when the Dock icon is switched. The
+  link to approve *Launch at login* disappears as soon as it is approved in System Settings.
 
 ### Changed
 - The menu shows only the gallery; it no longer switches to the settings.
