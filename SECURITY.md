@@ -71,10 +71,15 @@ left alone.
   folder, only where you pick it in a dialog
 
 Downloads are written to a temporary file and moved into place only if no file of that name exists
-– Wallglobe never overwrites a file. It only deletes files it downloaded itself: it records each one
-with its file identity in a record that is on disk before the file gets its name (if that fails, the
-file isn't written), so a file you put at the same path later is never deleted. While that record can't
-be read, nothing is deleted. Before deleting, it moves the
+(on exFAT and FAT drives: copied into a new file that is created only if the name is free) – Wallglobe
+never overwrites a file. It only deletes files it downloaded itself: it records each one with its file
+identity (the drive's UUID, the file number and its creation time, all read from the open file itself) in a record
+that is on disk before the file gets its name (on exFAT and FAT drives: as soon as the copy is complete),
+so a file you put at the same path later is never deleted – also not on another drive mounted in the
+same place. Files on a drive without a readable UUID, and files recorded by versions before 0.4.0 that
+aren't on the startup disk, are never deleted automatically. While a history or the favorites can't be
+read, or the record can't be read, nothing is deleted; images named in a damaged list or in one of its
+newest 3 set-aside copies are kept. Before deleting, it moves the
 file into a private folder next to it and checks it there; a file that took its place meanwhile is
 put back untouched (under a "recovered" name if its name is taken again), and anything a crash left
 in that folder is put back at the next launch – never deleted.

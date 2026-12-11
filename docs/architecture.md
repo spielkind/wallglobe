@@ -12,7 +12,7 @@ flowchart LR
     subgraph App["Wallglobe.app (App Sandbox)"]
         direction TB
         Item["StatusItemController<br/><i>NSStatusItem · popover · menu</i>"]
-        UI["MenuView<br/><i>SwiftUI</i>"]
+        UI["MenuView · SettingsView<br/><i>SwiftUI</i>"]
         Intents["App Intents<br/><i>Shortcuts</i>"]
         Store["WallpaperStore<br/><i>@Observable, MainActor</i>"]
         Client["WallpaperClient<br/><i>Bing · Spotlight parsers</i>"]
@@ -37,9 +37,9 @@ flowchart LR
 
 | File | Responsibility |
 |---|---|
-| [`WallglobeApp.swift`](../Sources/Wallglobe/WallglobeApp.swift) | `@main` app; `AppDelegate` creates the store and the status item, registers the store for App Intents and shows the menu in a window when the running app is opened again |
-| [`StatusItem.swift`](../Sources/Wallglobe/StatusItem.swift) | The menu bar item (`NSStatusItem`): icon and tooltip, popover with `MenuView` on click, menu on right-click |
-| [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The whole UI: gallery (recent/favorites, preview, pager, actions), settings, footer. Fixed layout sizes, see [UI notes](#ui-notes) |
+| [`WallglobeApp.swift`](../Sources/Wallglobe/WallglobeApp.swift) | `@main` app; `AppDelegate` creates the store and the status item, registers the store for App Intents, owns the settings window (`SettingsWindow`) and shows the menu in a window when the running app is opened again |
+| [`StatusItem.swift`](../Sources/Wallglobe/StatusItem.swift) | The menu bar item (`NSStatusItem`): icon and tooltip, popover with `MenuView` on click, menu on right-click; *Settings…* hands over to the settings window |
+| [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
 | [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: settings, history, favorites, refresh and rotation scheduling, applying (per display, dimmed), downloads, cleanup, folder access |
 | [`Library.swift`](../Sources/Wallglobe/Library.swift) | `Library`: histories, favorites and archive as JSON. `Plan`: decisions without side effects (cleanup, random picks, daily images per display, rotation due) |
 | [`Preferences.swift`](../Sources/Wallglobe/Preferences.swift) | Typed access to UserDefaults (injectable for tests) |
@@ -48,7 +48,7 @@ flowchart LR
 | [`Desktop.swift`](../Sources/Wallglobe/Desktop.swift) | Talking to macOS: setting the wallpaper per screen, which wallpapers may be replaced, file ownership checks, thumbnail decoding |
 | [`Dimming.swift`](../Sources/Wallglobe/Dimming.swift) | Light/dark HEIC for *Dim in Dark Mode* |
 | [`Intents.swift`](../Sources/Wallglobe/Intents.swift) | Shortcuts actions and their suggested phrases |
-| [`Snapshot.swift`](../Sources/Wallglobe/Snapshot.swift) | Debug builds only: captures the UI as PNG files (`--snapshot <dir>`) for the README, on temporary settings and folders |
+| [`Snapshot.swift`](../Sources/Wallglobe/Snapshot.swift) | Debug builds only: captures the menu and the settings window as PNG files (`--snapshot <dir>`, optionally with local `--sample` images instead of the feed) for the README, on temporary settings and folders |
 | [`Localizable.xcstrings`](../Resources/Localizable.xcstrings) | English and German texts (String Catalog) |
 
 ## Data model
@@ -111,12 +111,15 @@ classDiagram
 |---|---|---|
 | Endpoint | `www.bing.com/HPImageArchive.aspx?format=js&n=8&mkt=<market>` | `fd.api.iris.microsoft.com/v4/api/selection?placement=88000820&bcnt=4&country=<CC>&locale=<market>` |
 | Images | `www.bing.com/th?id=<asset>_UHD.jpg` / `_1920x1080.jpg` / `_1280x768.jpg` (preview) | `res.public.onecdn.static.microsoft/…_3840x2160.jpg` |
-| History | the last 8 days, replaced on each fetch | 4 random images per fetch, merged, newest first, capped at 12 |
+| History | the last 8 days, replaced on each fetch (capped at 8) | 4 random images per fetch, merged, newest first, capped at 12 |
 | New images | once a day at the market's midnight | whenever fetched (Wallglobe fetches once a day) |
 | Parsing | `Bing.parse` | `Spotlight.parse`: each item is a JSON document *inside a string*, decoded twice |
 
 Both parsers decode each entry on its own and drop the ones they can't use (wrong types, missing fields,
-implausible dates, non-HTTPS or foreign image hosts, duplicates) instead of failing the whole feed. A
+implausible dates, Bing entries starting more than 36 hours from now – one would postpone the next check
+until then –, non-HTTPS or foreign image hosts, duplicates) instead of failing the whole feed. Texts are
+made one line without control characters or direction overrides and limited to 500 characters *and*
+2,000 bytes (one character can carry any number of combining marks). A
 feed with no usable entry at all counts as a failed check, so the stored history is kept. "Learn more"
 links are only kept if they are `https` (`WallpaperClient.webLink`).
 
@@ -226,8 +229,8 @@ sequenceDiagram
         C-->>C: fallback GET HD (only if sizes differ, not after cancellation)
         C-->>S: data, gotUHD
         S->>FS: write .partial (off the main actor)
-        S->>S: record path + file identity (dev:inode) of the .partial in owned-files.json (flushed to disk)
-        S->>FS: renamex_np(RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity)
+        S->>S: record path + file identity (volume UUID, file number, creation time) of the .partial in owned-files.json (flushed to disk)
+        S->>FS: rename without replacing (RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity); on exFAT/FAT a copy into a new O_EXCL file, recorded once flushed
     end
     S->>S: automatic: same feed & auto-change still on? · still the latest apply?
     opt Dim in Dark Mode
@@ -328,7 +331,22 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   `Library` writes its JSON files on a serial background queue; reads wait for pending writes.
   `OwnedFiles` flushes its record on a queue of its own, in the order of the changes, so library reads
   never wait for a flush. The UI reads no files while drawing (e.g. whether a Spotlight preview needs a download
-  is found when the preview is loaded).
+  is found when the preview is loaded). The file checks that could hang on a network drive whose server
+  is gone are made off the main actor, too: re-applying on a Space switch or display change (whether the
+  stored images are still Wallglobe's and what the screens show may be replaced), looking for a preview's
+  file when the menu opens, finding favorites to download and the file for Shortcuts, whether an image is
+  downloaded already (`ensureDownloaded`, also for the HD fallback), what is at an image's name before and
+  after downloading it (`startDownload`: missing, usable – then it is used without the network, e.g. when
+  another request published it meanwhile – or blocking) and the files copied to a new folder. All of them
+  go through `WallpaperStore.fileStates`. Before it runs, `reserve` waits for a deletion that is running
+  and then reserves the files (`checking`) with no suspension in between, so no deletion runs while they
+  are looked at and the cleanup leaves them alone until they are released (for copying to a new folder:
+  until the source is read). If the folder changed meanwhile (`folderRevision`, advanced on every
+  effective change: chosen, reset, recovered or lost), the result is `stale`: a cache lookup counts it as
+  not downloaded, and a finished download looks at its name in the current folder again before writing.
+  A download given up meanwhile (sleep, a preview whose menu closed) reports and writes nothing.
+  Still on the main actor: switching *Dim in Dark Mode* (which images on screen are Wallglobe's) and, when
+  publishing finds its name taken, whether that file is the one Wallglobe recorded.
 - **Parsers and the client** are `nonisolated` value types (`Sendable`); pure helpers in `Desktop`
   are `nonisolated`.
 
@@ -363,8 +381,8 @@ flowchart TB
 | Data | Where | Notes |
 |---|---|---|
 | Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch (without UI and without mounting volumes) and refreshed when stale; if it fails the app falls back to the default, says so and tries again when a volume is mounted or the Mac wakes up. Each security scope that is started is stopped exactly once, never while it is the folder in use |
-| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON is set aside as `.broken-<time>` |
-| Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
+| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there (unless an identical copy exists; names are `.broken-<time>-<UUID>`, never taken). Of the copies of a file, 3 are kept: the one just made – never pruned, whatever the clock or the names say – and the most recently created others; a copy counts as made only if it is still there after pruning. If that copy can't be written, the list isn't saved for the rest of the run – like a file that can't be read – so its broken entries aren't lost. Bing histories keep at most 8 images (what the feed serves, also when an older, longer history is read), Spotlight's 12; entries this version doesn't accept stay in the file |
+| Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. Entries this version doesn't accept (e.g. an image host that is no longer allowed) stay in the file when it is saved and keep their images, without being shown. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
 | Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
 | State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `lastRotation` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests |
@@ -373,11 +391,13 @@ flowchart TB
 
 **Cleanup** (only with *Keep downloaded images* off; after applying and after the history changed)
 deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at
-that path still has the recorded identity (`dev:inode`, so a file the user put there later is never
-touched), is a regular file with Wallglobe's naming scheme (including the `_dim.heic` variants), is in
+that path still has the recorded identity (`<volume UUID>/<file number>/<creation time>`, all taken from one
+open descriptor, so a file the user put there later is never touched – also not on another drive mounted at
+the same place, where device and file numbers repeat; a volume without a readable UUID gives an "unknown"
+identity that never allows a deletion), is a regular file with Wallglobe's naming scheme (including the `_dim.heic` variants), is in
 no history of any feed and not a favorite, isn't shown on a screen now and isn't one of the last 16
 applied images (inactive Spaces may still show them). Deleting runs off the main actor: each file is
-moved (`renameatx_np` with `RENAME_EXCL`, relative to the open folder) into a private `.wallglobe-trash`
+moved (`renameatx_np` with `RENAME_EXCL`, relative to the open folder; see below for exFAT and FAT) into a private `.wallglobe-trash`
 folder next to it as `<name>.<UUID>` (created `0700` and required to be private – except on volumes
 that ignore ownership, such as exFAT and FAT drives, where any real folder is used; never followed if it is
 a link, removed again once empty or if created but unusable) and its identity is checked *there* – only
@@ -385,10 +405,47 @@ then is it removed with `unlinkat`. A file that took the name between the check 
 untouched – under `<name> (recovered <time>).<ext>` if its name is taken again. At launch, anything a
 crash left in the trash is put back the same way; nothing in it is ever deleted. Nothing is ever removed
 recursively, so a folder or link put there meanwhile is never removed. Nothing is deleted while a history or the favorites can't be read (they
-might name the file), while the record of owned files can't be read or while an image is being set.
+might name the file), while the record of owned files can't be read or while an image is being set. Lists
+read only in part, and the set-aside `.broken-*` copies, protect what they may name instead of stopping the
+cleanup: the hashes of all image ids (`"id":"…"`) and of all of Wallglobe's file names in their raw text are
+kept (a file name carries its image id's hash), as are the images of entries this version rejects – those
+entries stay in their list file when it is saved again (favorites and histories alike). A list that the
+cleanup itself has to set aside (one not read before, e.g. another region's history) isn't in the folder
+listing yet: nothing is deleted in that pass, the next one reads the copy – as when a set-aside copy can't
+be read or is larger than the scan budget (`Library.maxScanBytes`, 32 MB; read with a bound, never in full).
+A file put back by copying whose copy is there already (under its name or a "recovered" one, compared byte
+by byte) isn't copied again: it stays in the trash.
+Identities recorded before 0.4.0 (`<device>:<file number>`) never allow a deletion: device numbers are handed
+out again per mount. Such an entry is upgraded once its file is found unchanged on the startup disk (the
+volume of the app's data, which can't be swapped while the app runs) – both identities read from one open
+descriptor; elsewhere it only marks the file as Wallglobe's for using it, so images an earlier version saved
+on another drive are never deleted automatically.
+exFAT and FAT drives have no `RENAME_EXCL`, and Wallglobe never renames onto a name there: a download is
+copied into a new file created with `O_EXCL` (which fails if anything has that name), flushed, and recorded
+with the identity of that descriptor only then. If the copy fails it is removed only when it can be proven to
+be that copy; otherwise it stays, unrecorded. A file is moved into the trash with a plain rename to a fresh
+`<name>.<UUID>` that is checked to be free, and put back by copying into a new `O_EXCL` file with its
+extended attributes, dates and permissions (as far as the drive keeps them); the trash entry is removed only
+if that metadata could be copied, the name provably still is that copy and the entry still is the one
+copied – otherwise it stays and is put back under a "recovered" name (at the next launch, if the copy is
+in place). A file at an image's name only counts as downloaded if it
+is complete (a JPEG with its end marker, a HEIC with its file type box) or still the recorded file – what a
+crash left half-written is neither used nor, not being known as Wallglobe's, replaced or deleted: that
+image is not downloaded again, and the menu shows which file to delete (on each of the user's own tries;
+for background work once per run).
+Temporary files are flushed to the disk (`F_FULLFSYNC`, else `fsync`) before their identity is recorded, so a
+recorded file is complete even after a power loss.
+The volume UUID is read from the file's own descriptor (`fgetattrlist`), never from the volume's root
+folder, which the App Sandbox usually doesn't let the app open on an external drive.
+Paths are compared in one spelling (`Desktop.canonicalPath`): `/var`, `/tmp` and `/etc` always with their
+`/private` prefix, which Foundation otherwise drops only while the file exists – for the record's keys as for
+the pictures on screen and the applied images. Records of earlier versions under the other spelling are
+taken over once both spellings name the same file.
 Entries whose file is gone or another one are forgotten – unless the file is being written right now or got
-its name while the scan ran. "Gone" needs `ENOENT` in a folder that can be opened: entries in a folder that
-is unavailable (unmounted volume, no access, I/O error) are kept. The record is only written when it
+its name while the scan ran. "Gone" needs `ENOENT` in a folder that can be opened, a folder or link in the
+file's place, or a different identity on a volume with a known UUID: entries in a folder that is unavailable
+(unmounted volume, no access, I/O error), of a regular file that can't be opened, or on a volume whose UUID
+can't be read are kept. The record is only written when it
 changed.
 Temporary `.partial` files a crash left behind are removed at launch once they are older than 10 minutes
 (younger ones may belong to a download that is running).
@@ -438,7 +495,33 @@ flowchart LR
   bar level.
 - **Popover and window views get no reliable size proposal.** Anything that only has an aspect ratio or
   is a scroll view (`Form`, `List`) can collapse to zero height. The preview therefore has a fixed
-  frame (`Layout.previewWidth` × 9/16) and the settings are plain rows in a `VStack`.
+  frame (`Layout.previewWidth` × 9/16).
+- **Settings window:** the settings are not in the popover but in an ordinary window (*Wallglobe
+  Settings*, titled and closable only) that `AppDelegate` creates on first use and keeps, centered on the
+  screen in use. All entry points – the menu's *Settings…*, the right-click menu (on the next main-queue
+  turn, once the menu's tracking has ended), ⌘, in the app menu and in the gallery (popover or window –
+  without the Dock icon there is no app menu) – close the popover, activate the app
+  and bring the window to the front. It is not SwiftUI's `Settings` scene, which opens behind other apps
+  for an app without a Dock icon. Unlike the menu it stays open when another window becomes key; Esc and
+  ⌘W close it (⌘W only while it is the key window, so it never takes the shortcut from the gallery). `SettingsView` is a grouped `Form` (Images, Wallpaper, Storage, General, version and link
+  in the footer) at a fixed width. The window sizes itself: the form reports the height of its rows
+  (`onScrollGeometryChange`) and the window takes it, up to the screen's height, then the form scrolls.
+  The hosting controller doesn't size the window (`sizingOptions = []`) – a scroll view takes the height
+  it is given, and letting it size the window ended in an endless layout loop. The window keeps the last
+  reported height and fits itself again when it is reopened, moves to another screen or the screens change;
+  the whole window stays within the screen's visible frame (below the menu bar, 20 pt from the edges). On
+  its first opening it stays transparent until the first height arrives (at most 0.5 s) and is then
+  centered at that height, so it doesn't visibly grow. Opening it and the app becoming active (e.g. back
+  from System Settings) read the login item's state again, so *Allow in System Settings* disappears once
+  approved. The open and save panels stay non-modal (`present`).
+- **No pop-up menus.** A pop-up button puts the selected item over the control, so its menu can reach up
+  over the menu bar – menu bar managers like Bartender took that window for another Wallglobe item and
+  remembered it for good. Choices are radio groups (source, rotation pool), segmented controls (menu bar
+  symbol, recent/favorites) or pull-down `Menu`s with an inline `Picker` (region, rotation), which open
+  below their button; choosing the current value again changes nothing. Keep it that way: no `Picker`
+  with the default (menu) style. This is a deliberate trade-off against the HIG, which suggests a pop-up
+  button for choosing one of several options (Region, Rotate): a pull-down menu there looks slightly less
+  standard, but a pop-up's menu over the menu bar made Bartender record a phantom Wallglobe item.
 - The pager buttons have a large transparent hit area. ← / → browse: the preview is the focusable paging
   target (without the system focus ring – it isn't a control; with Keyboard navigation on it shows a
   tinted border while focused) and takes the focus when the gallery appears and once when the popover or
@@ -452,23 +535,31 @@ flowchart LR
   sit close together and the title may shrink slightly rather than be cut off.
 - *Set Image of the Day* (the sun) is in the gallery's actions as well as in the right-click menu.
 - Switching the Dock icon keeps the popover or window open until the app is active again (at the latest
-  after 2 s).
-- **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` in a normal window –
-  for menu bars where the icon is hidden behind the notch or by a menu bar manager. Like the popover it
+  after 2 s); the window that was key – the settings window, where the switch is – is brought to the
+  front and made key again then, in both directions.
+- **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` (the gallery) in a normal window –
+  for menu bars where the icon is hidden behind the notch or by a menu bar manager; while the settings
+  window is open, it brings that to the front instead. Like the popover it
   closes when another window becomes key (not while its own save or open panel is in front) and is
   released when closed.
-- **Keyboard:** ↩ sets the image, ⌘D toggles the favorite, ⌘R refreshes, ⌘S saves a copy, ← / → browse.
+- **Keyboard:** ↩ sets the image, ⌘D toggles the favorite, ⌘R refreshes, ⌘S saves a copy, ⌘, opens the
+  settings, ← / → browse.
 - **Desktop state** (`shownWallpapers`, the "Current wallpaper" checkmark) is read when the menu opens
   and after changes – not on every redraw. A screen whose wallpaper can't be read counts as "not ours".
 - **Spotlight previews** need the 4K original (there is no small variant); they are loaded on
   *Show Preview*, not while browsing. A preview that arrives after the menu closed or the user browsed
   on is dropped; loading is cancelled when the menu closes, and so is the download unless something
   else needs the image.
-- **Accessibility:** settings rows use `LabeledContent`, the pager buttons have labels and are hidden
+- **Accessibility:** settings use standard controls with labels (`LabeledContent` where the control has
+  none of its own; the pull-down menus carry their label and current value) and their help text as
+  tooltip and VoiceOver hint, the pager buttons have labels and are hidden
   from VoiceOver when disabled, the preview offers an *Open full size* action.
 - `Snapshot` shows the views in real windows and captures them with ScreenCaptureKit (offscreen rendering
   leaves out Liquid Glass and accent colors); it runs with `dryRun` (the wallpaper is never changed) on
-  temporary settings and folders, and shows the default folder and the version from `Info.plist`.
+  temporary settings and folders, and shows the default folder and the version from `Info.plist`. The
+  windows are centered on the screen, away from the menu bar, and snapshot mode returns before the status
+  item is created. `--sample <jpeg>` (with `--title`, `--caption`, `--credit`) replaces the feed with local
+  files served by a stand-in for the network, so screenshots can show images without third-party rights.
 
 ## Build and release
 
@@ -514,11 +605,21 @@ file that takes the name meanwhile is put back, leftovers are recovered, volumes
 record of owned files (on disk before publishing, taken over from UserDefaults, never overwritten while
 unreadable, shared writes, entries in unavailable folders), overlapping favorites changes after a failed
 read, shared, replaced (both completion orders) and cancelled downloads, rotation and random picks, daily images per display and the light/dark HEIC; the store runs there against a stub `WallpaperService`, its own UserDefaults suite
-and temporary folders (`TestSandbox`), never the real desktop or `~/Pictures`.
+and temporary folders (`TestSandbox`), never the real desktop or `~/Pictures`. `StoreTests` drives the
+store end to end: wallpapers per display and failing screens, supersession (the user's choice, a feed
+switch, switched-off automatic changes, changed rotation settings), refresh failures with and without a
+network, sleep, wake and network changes, re-applying on new Spaces and displays, rotation, random picks
+offline, folder changes, dimming, previews, cleanup and the Shortcuts actions. The store reaches the
+screens through `DesktopEnvironment` (`SystemDesktop` in the app, `FakeDesktop` in tests) and system
+notifications, network changes and background schedulers through `SystemHooks` (`TestSystem` in tests).
+`ClientTests` checks `WallpaperClient` against a `URLProtocol` stub: allowlist and redirects, status,
+size limits while receiving, the HD fallback and cancellation. CI fails when the line coverage of the
+logic drops below a minimum (see [CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 
 The UI is checked with `swift run Wallglobe --snapshot <dir> [--source spotlight] [--market en-US]`
-(debug builds), which renders the menu and settings in light and dark mode on temporary settings and
-folders, without changing the wallpaper. Invalid snapshot arguments print the usage and exit.
+(debug builds), which renders the menu and the settings window in light and dark mode on temporary
+settings and folders, without changing the wallpaper (`--sample <jpeg>` shows local images instead of the
+feed). Invalid snapshot arguments print the usage and exit.
 
 ## Localization
 

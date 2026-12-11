@@ -45,7 +45,7 @@ nonisolated enum Dimming {
             let options = [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary
             CGImageDestinationAddImageAndMetadata(output, light, try appearanceMetadata(), options)
             CGImageDestinationAddImage(output, dark, options)
-            guard CGImageDestinationFinalize(output), let identity = Desktop.fileIdentity(partial) else {
+            guard CGImageDestinationFinalize(output), let identity = Desktop.syncedIdentity(partial) else {
                 throw CocoaError(.fileWriteUnknown)
             }
             return (partial, identity)

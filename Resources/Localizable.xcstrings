@@ -21,6 +21,16 @@
         }
       }
     },
+    "A damaged or unknown file blocks this image. Delete it to download the image again: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine beschädigte oder unbekannte Datei blockiert dieses Bild. Lösche sie, um das Bild erneut zu laden: %@"
+          }
+        }
+      }
+    },
     "Add Wallpaper to Favorites": {
       "localizations": {
         "de": {
@@ -56,7 +66,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ergänzt jedes Bild um eine dunklere Fassung, die macOS im dunklen Modus zeigt – es wechselt von selbst, wie bei Apples hellen und dunklen Hintergrundbildern."
+            "value": "Ergänzt jedes Bild um eine dunklere Fassung, die macOS im dunklen Modus zeigt – macOS wechselt von selbst, wie bei Apples hellen und dunklen Hintergrundbildern."
           }
         }
       }
@@ -71,12 +81,12 @@
         }
       }
     },
-    "Allow in System Settings → Login Items…": {
+    "Allow in System Settings → Login Items & Extensions…": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "In Systemeinstellungen → Anmeldeobjekte erlauben …"
+            "value": "In den Systemeinstellungen unter „Anmeldeobjekte & Erweiterungen“ erlauben …"
           }
         }
       }
@@ -96,7 +106,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bing zeigt je Land andere Bilder, Title und Beschreibungen."
+            "value": "Bing zeigt je Land andere Bilder, Titel und Beschreibungen."
           }
         }
       }
@@ -146,7 +156,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Order auswählen"
+            "value": "Ordner auswählen"
           }
         }
       }
@@ -187,16 +197,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bildschirm"
-          }
-        }
-      }
-    },
-    "Done": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Fertig"
           }
         }
       }
@@ -296,7 +296,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Order"
+            "value": "Ordner"
           }
         }
       }
@@ -307,6 +307,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Rahmen"
+          }
+        }
+      }
+    },
+    "General": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allgemein"
           }
         }
       }
@@ -331,6 +341,16 @@
         }
       }
     },
+    "Images": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilder"
+          }
+        }
+      }
+    },
     "Keep downloaded images": {
       "localizations": {
         "de": {
@@ -346,7 +366,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Behält jedes Bild im Order. Wenn aus, werden alte Bilder gelöscht – nie Favoriten, die neuesten Bilder oder was gerade angezeigt wird."
+            "value": "Behält jedes Bild im Ordner. Wenn deaktiviert, werden alte Bilder gelöscht – nie Favoriten, die neuesten Bilder oder was gerade angezeigt wird."
           }
         }
       }
@@ -506,7 +526,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Photo"
+            "value": "Foto"
           }
         }
       }
@@ -656,7 +676,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gibt das Wallglobe-Bild auf dem Hauptbildschirm zurück, mit seinem Title also Dateiname."
+            "value": "Gibt das Wallglobe-Bild auf dem Hauptbildschirm zurück, mit seinem Titel als Dateiname."
           }
         }
       }
@@ -676,7 +696,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bilder aus"
+            "value": "Wechseln zwischen"
           }
         }
       }
@@ -731,6 +751,16 @@
         }
       }
     },
+    "Set as wallpaper": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Als Hintergrundbild festlegen"
+          }
+        }
+      }
+    },
     "Set on all displays (↩)": {
       "localizations": {
         "de": {
@@ -766,7 +796,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Setzt in zufälliges geladenes Bild also Hintergrundbild – auch offline."
+            "value": "Setzt ein zufälliges geladenes Bild als Hintergrundbild – auch offline."
           }
         }
       }
@@ -776,7 +806,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Setzt jedes neue Bild also Hintergrundbild, sobald es erscheint. In selbst gewähltes Bild bleibt bis zum nächsten neuen."
+            "value": "Setzt jedes neue Bild als Hintergrundbild, sobald es erscheint. Ein selbst gewähltes Bild bleibt bis zum nächsten neuen."
           }
         }
       }
@@ -786,7 +816,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Setzt das neueste Bild also Hintergrundbild."
+            "value": "Setzt das neueste Bild als Hintergrundbild."
           }
         }
       }
@@ -836,7 +866,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vorschau laden (4K, ~4 MB)"
+            "value": "Vorschau laden (4K, ca. 4 MB)"
           }
         }
       }
@@ -846,7 +876,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Im Finder zeigen"
+            "value": "Im Finder anzeigen"
           }
         }
       }
@@ -886,7 +916,17 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Started Wallglobe bei der Anmeldung, damit neue Bilder ohne Öffnen ankommen."
+            "value": "Startet Wallglobe bei der Anmeldung, damit neue Bilder ankommen, ohne dass du Wallglobe öffnen musst."
+          }
+        }
+      }
+    },
+    "Storage": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speicherort"
           }
         }
       }
@@ -906,7 +946,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Auf den gewählten Order kann nicht zugegriffen werden – ~/Bilder/Wallglobe wird verwendet. Wähle ihn erneut aus oder setze ihn zurück."
+            "value": "Auf den gewählten Ordner kann nicht zugegriffen werden – ~/Bilder/Wallglobe wird verwendet. Wähle ihn erneut aus oder setze ihn zurück."
           }
         }
       }
@@ -926,7 +966,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Woraus gewechselt wird: die neuesten Bilder, define Favoriten oder alle geladenen Bilder."
+            "value": "Woraus gewechselt wird: die neuesten Bilder, deine Favoriten oder alle geladenen Bilder."
           }
         }
       }
@@ -971,6 +1011,26 @@
         }
       }
     },
+    "Wallglobe Settings": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wallglobe-Einstellungen"
+          }
+        }
+      }
+    },
+    "Wallpaper": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hintergrundbild"
+          }
+        }
+      }
+    },
     "Where the images are saved.": {
       "localizations": {
         "de": {
@@ -996,7 +1056,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bei mehreren Bildschirmen bekommt jeder bei automatischen Wechseln in eigenes Bild: das Bild des Tages auf dem Hauptbildschirm, die Vortage auf den anderen."
+            "value": "Bei mehreren Bildschirmen bekommt jeder bei automatischen Wechseln ein eigenes Bild: das Bild des Tages auf dem Hauptbildschirm, die Vortage auf den anderen."
           }
         }
       }

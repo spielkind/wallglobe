@@ -6,9 +6,55 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+### Added
+- Settings have a window of their own, *Wallglobe Settings* (⌘,), opened from the menu's *Settings…*, the
+  right-click menu and the app menu. It groups the options into Images, Wallpaper, Storage and General,
+  fits its height to the options and the screen, and stays in front when the Dock icon is switched. The
+  link to approve *Launch at login* disappears as soon as it is approved in System Settings. Opening
+  Wallglobe again (Spotlight, Finder) brings the window to the front while it is open.
+
+### Changed
+- The menu shows only the gallery; it no longer switches to the settings.
+- Source and *Rotate through* are radio buttons; Region and Rotate are pull-down menus that open below
+  their button.
+
 ### Fixed
+- Menu bar managers like Bartender could record an extra Wallglobe item when a settings menu opened over
+  the menu bar.
+- *Set Image of the Day* now also shows that image in the gallery.
 - The Homebrew cask uses `postflight_steps` instead of the deprecated `postflight` block, so `brew` no longer
   warns about it.
+- With *Keep downloaded images* off, a file of yours on another drive mounted where Wallglobe's folder had
+  been (e.g. a second stick with the same name) could be deleted if it had the same name and file number as
+  one of Wallglobe's images. Files are now recognised by the drive's UUID, file number and creation time.
+  Images that earlier versions saved on another drive are kept rather than cleaned up automatically;
+  delete them by hand if you no longer need them.
+- A folder on an exFAT or FAT drive (most USB sticks) works: no image could be saved there before. Images
+  are copied into new files there, so nothing is ever replaced; a file left half-written (e.g. when the
+  stick was pulled) is not used – the menu says which file to delete.
+- A damaged favorites or history file, or entries a newer version doesn't accept, no longer get their
+  images deleted: the cleanup skips every image they (or the newest 3 set-aside copies) name, and entries
+  that aren't accepted stay in their file.
+- A Bing entry dated far in the future – also one an earlier version stored – no longer stops the automatic
+  checks until that date.
+- Feed texts are also limited in bytes, and Bing histories to 8 images (also ones stored before), so the
+  stored lists can't grow too large to be read; only the newest 3 set-aside copies of a damaged list are
+  kept.
+- Re-applying the wallpaper on another Space or display no longer undoes an image chosen at that moment.
+- German: clearer wording for *Rotate through*, *Show in Finder*, the login item, dimming and cleanup
+  texts; VoiceOver reads the whole "Set as Wallpaper" action.
+- The link to approve *Launch at login* names System Settings' current section, *Login Items &
+  Extensions*.
+- ⌘, opens the settings from the menu also without the Dock icon; ⌘W closes them also with Caps Lock on.
+- VoiceOver reads the names of the menu bar symbols in Settings; Voice Control also accepts the full
+  "Set as Wallpaper" label.
+- Switching Spaces, loading the menu's previews and looking for or downloading an image check their files
+  in the background, so a folder on a network drive that stopped responding no longer freezes the menu
+  there.
+- German: corrected thirteen translations with wrong words (such as the folder setting and several
+  help texts).
 
 ## [0.3.3] - 2026-12-10
 
@@ -175,7 +221,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/spielkind/wallglobe/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/spielkind/wallglobe/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/spielkind/wallglobe/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/spielkind/wallglobe/compare/v0.3.0...v0.3.1

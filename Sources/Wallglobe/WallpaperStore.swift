@@ -67,7 +67,7 @@ final class WallpaperStore {
             Task { await updateDimming(revision: revision) }
         }
     }
-    /// The login item waits for approval in System Settings → General → Login Items.
+    /// The login item waits for approval in System Settings → General → Login Items & Extensions.
     var launchAtLoginNeedsApproval: Bool {
         _ = loginItemCheck
         return SMAppService.mainApp.status == .requiresApproval
@@ -155,6 +155,9 @@ final class WallpaperStore {
     /// The files Wallglobe wrote – the only ones cleanup may delete.
     @ObservationIgnored let ownedFiles: OwnedFiles
     @ObservationIgnored private let client: any WallpaperService
+    /// The screens and their wallpapers (a stand-in in tests).
+    @ObservationIgnored let desktop: any DesktopEnvironment
+    @ObservationIgnored private let system: SystemHooks
     /// `~/Pictures/Wallglobe`, unless the user chose another folder.
     @ObservationIgnored private let defaultFolder: URL
     /// No automatic work while the Mac sleeps, the screens sleep or another user is active. Each is
@@ -207,6 +210,8 @@ final class WallpaperStore {
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     /// Files being deleted by the cleanup (off the main actor); downloads and writes wait for it.
     @ObservationIgnored private var deletion: Task<Set<String>, Never>?
+    /// Files being checked off the main actor (`reservedCachedFile`), with how many checks: never deleted meanwhile.
+    @ObservationIgnored private var checking: [String: Int] = [:]
     /// Files that got their name since the cleanup's last scan started (see `runCleanUp`).
     @ObservationIgnored private var publishedSinceScan: Set<String> = []
     /// Watches for the network coming back: a background check that found none is retried then.
@@ -219,16 +224,22 @@ final class WallpaperStore {
     /// Favorites changes waiting for that read; quitting waits for them (see `AppDelegate`).
     @ObservationIgnored private(set) var waitingFavoriteChanges = 0
     /// Releases the hold of a Dock icon switch (see `applyDockPolicy`).
+    /// Files that block an image (see `reportBlocked`), logged and reported already.
+    @ObservationIgnored private var blockedFiles: Set<String> = []
     @ObservationIgnored private var dockSwitchHold: (observer: NSObjectProtocol, fallback: Task<Void, Never>)?
+    /// The window that was key when the Dock icon was switched (the settings window): key again afterwards.
+    @ObservationIgnored private weak var dockSwitchWindow: NSWindow?
 
     init(
         preferences: Preferences = Preferences(), library: Library = Library(), client: any WallpaperService = WallpaperClient(),
-        folder: URL = Desktop.defaultFolder
+        folder: URL = Desktop.defaultFolder, desktop: any DesktopEnvironment = SystemDesktop(), system: SystemHooks = .live
     ) {
         prefs = preferences
         self.library = library
         ownedFiles = OwnedFiles(directory: library.directory, migrating: preferences)
         self.client = client
+        self.desktop = desktop
+        self.system = system
         defaultFolder = folder
         self.folder = folder
         source = Source(rawValue: preferences.string(.source) ?? "") ?? .bing
@@ -244,15 +255,20 @@ final class WallpaperStore {
         rotationPool = RotationPool(rawValue: preferences.string(.rotationPool) ?? "") ?? .recent
         perDisplay = preferences.bool(.perDisplay, default: false)
         dimInDarkMode = preferences.bool(.dimInDarkMode, default: false)
-        history = library.history(source: source, market: market)
+        history = Array(library.history(source: source, market: market).prefix(Self.historyLimit(source)))
         favorites = library.favorites
-        displays = Self.currentDisplays()
+        displays = Self.displays(of: desktop.screens)
     }
 
     // MARK: Lifecycle
 
     func start() {
         applyDockPolicy(activate: false)
+        startWork()
+    }
+
+    /// Everything `start` does but the Dock icon (tests run without an app).
+    func startWork() {
         resolveFolder()
         let folder = folder
         Task {
@@ -294,7 +310,7 @@ final class WallpaperStore {
         _ name: String, every interval: TimeInterval, rotation: Bool,
         _ work: @escaping @MainActor (WallpaperStore) async -> Void
     ) -> NSBackgroundActivityScheduler {
-        let s = NSBackgroundActivityScheduler(identifier: "io.github.spielkind.wallglobe.\(name)")
+        let s = system.makeScheduler("io.github.spielkind.wallglobe.\(name)")
         s.repeats = true
         s.interval = interval
         s.tolerance = interval / 10
@@ -313,7 +329,7 @@ final class WallpaperStore {
     }
 
     private func observeSystem() {
-        let ws = NSWorkspace.shared.notificationCenter
+        let ws = system.workspaceNotifications
         func on(_ center: NotificationCenter, _ name: Notification.Name, _ action: @escaping @MainActor (WallpaperStore) -> Void) {
             observers.append(
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -340,18 +356,19 @@ final class WallpaperStore {
         // A custom folder on a volume that wasn't mounted at launch
         on(ws, NSWorkspace.didMountNotification) { $0.retryFolder() }
         on(ws, NSWorkspace.activeSpaceDidChangeNotification) { $0.scheduleReapply() }
-        on(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { store in
+        // Back from System Settings, where the login item may have been approved
+        on(system.appNotifications, NSApplication.didBecomeActiveNotification) { $0.checkLoginItem() }
+        on(system.appNotifications, NSApplication.didChangeScreenParametersNotification) { store in
             store.updateDisplays()
             store.scheduleReapply()
         }
         // Background checks don't wait for a network: when one comes back, a due check runs (feeds may use
         // any network); when one comes back that background downloads may use (not in Low Data Mode, not
         // expensive), missing images are fetched, too
+        let network = system.network()
         networkTask = Task { [weak self] in
             var wasSatisfied = true, wasUsable = true
-            for await path in NWPathMonitor() {
-                let satisfied = path.status == .satisfied
-                let usable = satisfied && !path.isConstrained && !path.isExpensive
+            for await (satisfied, usable) in network {
                 if (satisfied && !wasSatisfied) || (usable && !wasUsable) { self?.networkCameBack(usable: usable) }
                 (wasSatisfied, wasUsable) = (satisfied, usable)
             }
@@ -471,7 +488,7 @@ final class WallpaperStore {
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
             if collection == .recent { index = selectedID.flatMap { id in history.firstIndex { $0.id == id } } ?? 0 }
             if autoChange, let newest = history.first, applyNewest || newest.id != prefs.string(.autoAppliedID) {
-                let images = perDisplay ? Plan.daily(history, count: NSScreen.screens.count) : [newest]
+                let images = perDisplay ? Plan.daily(history, count: desktop.screens.count) : [newest]
                 let outcome = await apply(images, reason: .daily, generation: generation)
                 guard generation == self.generation, !Task.isCancelled else { return }
                 switch outcome {
@@ -529,10 +546,12 @@ final class WallpaperStore {
         }
     }
 
-    /// When Bing will publish the next image: 24 hours after the newest one.
+    /// When Bing will publish the next image: 24 hours after the newest one. Starts too far in the future
+    /// (stored before such feed entries were skipped, see `Bing.maxFutureStart`) don't count.
     var nextPublication: Date? {
         guard source == .bing else { return nil }
-        return history.compactMap(\.published).max()?.addingTimeInterval(24 * 60 * 60)
+        let latest = Date.now.addingTimeInterval(Bing.maxFutureStart)
+        return history.compactMap(\.published).filter { $0 <= latest }.max()?.addingTimeInterval(24 * 60 * 60)
     }
 
     private func feedChanged() {
@@ -543,16 +562,23 @@ final class WallpaperStore {
         refreshing = false
         prefs.remove(.lastCheck)
         prefs.remove(.lastAttempt)
-        history = library.history(source: source, market: market)
+        history = Array(library.history(source: source, market: market).prefix(Self.historyLimit(source)))
         if collection == .recent { index = 0 }
         prunePreviews()
         refresh(force: true, applyNewest: true)
     }
 
+    /// Spotlight images kept in the history (merged from several fetches).
+    nonisolated static let spotlightHistoryLimit = 12
+    /// Bing images kept: the feed's (it serves 8), an oversized feed doesn't make a huge history file.
+    nonisolated static let bingHistoryLimit = 8
+
+    nonisolated static func historyLimit(_ source: Source) -> Int { source == .spotlight ? spotlightHistoryLimit : bingHistoryLimit }
+
     nonisolated static func merge(_ fetched: [Wallpaper], into old: [Wallpaper], source: Source) -> [Wallpaper] {
-        guard source == .spotlight else { return fetched.sorted { $0.day > $1.day } }
+        guard source == .spotlight else { return Array(fetched.sorted { $0.day > $1.day }.prefix(bingHistoryLimit)) }
         let known = Set(old.map(\.id))
-        return Array((fetched.filter { !known.contains($0.id) } + old).prefix(12))
+        return Array((fetched.filter { !known.contains($0.id) } + old).prefix(spotlightHistoryLimit))
     }
 
     // MARK: Gallery
@@ -603,7 +629,7 @@ final class WallpaperStore {
 
     /// Re-reads what the screens show (on opening the menu and after changes).
     func updateShownWallpapers() {
-        let shown = NSScreen.screens.map { NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL }
+        let shown = Desktop.shownWallpapers(on: desktop)
         if shown != shownWallpapers { shownWallpapers = shown }  // no redraw when nothing changed
         // What the main display shows now – it may have been changed in System Settings or on another Space,
         // or its metadata may only have arrived with the last refresh
@@ -630,11 +656,14 @@ final class WallpaperStore {
 
     func menuOpened() {
         menuOpenCount += 1
-        loginItemCheck += 1
+        checkLoginItem()
         updateDisplays()
         updateShownWallpapers()
         if collection == .favorites && favorites.isEmpty { collection = .recent }
     }
+
+    /// The login item may have been approved or removed in System Settings: read it again.
+    func checkLoginItem() { loginItemCheck += 1 }
 
     /// Called when the menu closes: decoded previews are the app's biggest memory use.
     /// Keeps the current image's preview (re-creating it on every open costs more than its ~1.4 MB).
@@ -650,7 +679,7 @@ final class WallpaperStore {
 
     func preview(for wallpaper: Wallpaper, download: Bool = false) async {
         guard previews[wallpaper.id] == nil else { return }
-        var file = cachedFile(for: wallpaper, uhd: false)
+        var file = await cachedFileInBackground(for: wallpaper, uhd: false)
         var data: Data?
         if file == nil {
             if let thumbnail = wallpaper.thumbnailURL {
@@ -796,23 +825,20 @@ final class WallpaperStore {
     }
 
     func updateDisplays() {
-        let current = Self.currentDisplays()
+        let current = Self.displays(of: desktop.screens)
         if current != displays { displays = current }
     }
 
-    static func currentDisplays() -> [Display] {
-        let screens = NSScreen.screens
-        return screens.enumerated().map { index, screen in
-            Display(
-                id: Desktop.key(of: screen), number: Desktop.number(of: screen), name: displayName(screen, index: index, screens: screens))
+    static func displays(of screens: [DesktopScreen]) -> [Display] {
+        screens.enumerated().map { index, screen in
+            Display(id: screen.key, number: screen.number, name: displayName(screen.name, index: index, names: screens.map(\.name)))
         }
     }
 
     /// Two monitors of the same model have the same name; the main one is marked, others numbered.
-    static func displayName(_ screen: NSScreen, index: Int, screens: [NSScreen]) -> String {
-        let name = screen.localizedName
+    static func displayName(_ name: String, index: Int, names: [String]) -> String {
         if index == 0 { return String(localized: "\(name) (main display)") }
-        return screens.filter({ $0.localizedName == name }).count > 1 ? "\(name) \(index + 1)" : name
+        return names.filter({ $0 == name }).count > 1 ? "\(name) \(index + 1)" : name
     }
 
     /// The newest image of the day, on every display (or the days before on the others, see `perDisplay`).
@@ -820,8 +846,10 @@ final class WallpaperStore {
     func applyNewest() async -> Bool {
         if history.isEmpty { await refreshAndWait(force: true) }
         guard !history.isEmpty else { return false }
-        let images = perDisplay ? Plan.daily(history, count: NSScreen.screens.count) : [history[0]]
-        return await apply(images, reason: .user) == .applied
+        let images = perDisplay ? Plan.daily(history, count: desktop.screens.count) : [history[0]]
+        guard await apply(images, reason: .user) == .applied else { return false }
+        focus(images[0])  // the preview follows
+        return true
     }
 
     /// A random image that is already downloaded – works offline. Falls back to the recent images.
@@ -870,7 +898,7 @@ final class WallpaperStore {
             generation == self.generation, prefs.date(.lastRotation) == last,
             Plan.isRotationDue(last: last, interval: TimeInterval(rotation * 60), now: .now)
         else { return }
-        let count = perDisplay ? NSScreen.screens.count : 1
+        let count = perDisplay ? desktop.screens.count : 1
         let onScreen = Set(pool.filter(isShown).map(\.id))
         let downloaded = pool.filter { downloadedIDs.contains($0.id) }
         // Enough downloaded images that aren't on screen: use those; otherwise the whole pool (downloads)
@@ -889,7 +917,7 @@ final class WallpaperStore {
         let onScreen = Set(pool.filter(isShown).map(\.id))
         var generator = SystemRandomNumberGenerator()
         return Plan.randomPick(
-            from: pool, count: perDisplay ? NSScreen.screens.count : 1, avoiding: onScreen, preferring: preferred,
+            from: pool, count: perDisplay ? desktop.screens.count : 1, avoiding: onScreen, preferring: preferred,
             using: &generator)
     }
 
@@ -951,10 +979,13 @@ final class WallpaperStore {
         // The picture on the main display (the JPEG behind a dimmed variant), else a copy in the folder
         if let shown = shownWallpapers.first ?? nil {
             let jpeg = shown.deletingLastPathComponent().appending(path: Desktop.undimmedName(shown.lastPathComponent))
-            if FileManager.default.isReadableFile(atPath: jpeg.path) { return jpeg }
+            if await Self.isReadableFile(jpeg) { return jpeg }
         }
         return await ensureDownloaded(applied, anySize: true)
     }
+
+    @concurrent
+    nonisolated private static func isReadableFile(_ url: URL) async -> Bool { FileManager.default.isReadableFile(atPath: url.path) }
 
     /// Adds a favorite and waits until it is downloaded (for Shortcuts).
     func addFavorite(_ wallpaper: Wallpaper) async -> Bool {
@@ -1052,18 +1083,18 @@ final class WallpaperStore {
         if let outcome = stillWanted() { return outcome }
         if !dimInDarkMode { shown = files }  // switched off while the variants were being made
 
-        let screens = NSScreen.screens
+        let screens = desktop.screens
         var assignment: [String: URL] = [:]
         switch target {
         case .screen(let number):
             // The display may have been unplugged while the image was loading
-            guard let screen = screens.first(where: { Desktop.number(of: $0) == number }) else { return .failed }
-            assignment[Desktop.key(of: screen)] = shown[0]
+            guard let screen = screens.first(where: { $0.number == number }) else { return .failed }
+            assignment[screen.key] = shown[0]
         case .allScreens:
-            for (i, screen) in screens.enumerated() { assignment[Desktop.key(of: screen)] = shown[i % shown.count] }
+            for (i, screen) in screens.enumerated() { assignment[screen.key] = shown[i % shown.count] }
         }
         let mainFile = shown[0]!
-        let (succeeded, error) = Desktop.applyEach { assignment[Desktop.key(of: $0)] }
+        let (succeeded, error) = Desktop.applyEach({ assignment[$0.key] }, on: desktop)
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
             record(assignment.filter { succeeded.contains($0.key) }, target: target, main: first, mainFile: mainFile, screens: screens)
@@ -1076,12 +1107,12 @@ final class WallpaperStore {
         log.notice("Applied \(wallpapers.count) image(s) for \(String(describing: reason), privacy: .public)")
         // The main display decides: done once it shows the image, even if another display failed (no
         // endless retries of the daily image for one display that keeps failing)
-        return screens.first.map { succeeded.contains(Desktop.key(of: $0)) } == true ? .applied : .failed
+        return screens.first.map { succeeded.contains($0.key) } == true ? .applied : .failed
     }
 
     /// Remembers what is where, for new Spaces and displays and to keep the files from being cleaned up.
-    private func record(_ assignment: [String: URL], target: Target, main: Wallpaper, mainFile: URL, screens: [NSScreen]) {
-        let mainKey = screens.first.map(Desktop.key(of:))
+    private func record(_ assignment: [String: URL], target: Target, main: Wallpaper, mainFile: URL, screens: [DesktopScreen]) {
+        let mainKey = screens.first?.key
         let paths = assignment.mapValues(\.path)
         switch target {
         case .allScreens:
@@ -1135,7 +1166,7 @@ final class WallpaperStore {
         }
         var replacements: [URL: URL] = [:]
         // What the screens show now – the Space may have changed since the menu was opened
-        for case let shown? in Desktop.shownWallpapers where Desktop.isReplaceable(shown, ownFolders: ownFolders) {
+        for case let shown? in Desktop.shownWallpapers(on: desktop) where Desktop.isReplaceable(shown, ownFolders: ownFolders) {
             if let path = await counterpart(shown.path) { replacements[shown] = URL(filePath: path) }
         }
         var appliedPath: String?
@@ -1150,9 +1181,8 @@ final class WallpaperStore {
             prefs.screenFiles = screenFiles
         }
         do {
-            try Desktop.apply { screen in
-                NSWorkspace.shared.desktopImageURL(for: screen).flatMap { replacements[$0.standardizedFileURL] }
-            }
+            try Desktop.apply(
+                { [desktop] screen in desktop.imageURL(for: screen).flatMap { replacements[$0.standardizedFileURL] } }, on: desktop)
         } catch { report(error, String(localized: "Set wallpaper")) }
         // Remembered like any other applied image (inactive Spaces may keep showing them)
         let recent = replacements.values.map(\.path) + prefs.strings(.appliedFiles)
@@ -1170,27 +1200,52 @@ final class WallpaperStore {
         reapplyTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            reapply()
+            await reapply()
             updateShownWallpapers()
         }
     }
 
-    private func reapply() {
+    private func reapply() async {
         if dryRun { return }
         guard autoChange || rotation > 0, sessionActive else { return }
-        let screenFiles = prefs.screenFiles, fallback = prefs.string(.appliedPath)
-        let ownFolders = ownFolders
+        let screenFiles = prefs.screenFiles, fallback = prefs.string(.appliedPath), sequence = applySequence
+        let wanted = Dictionary(
+            desktop.screens.compactMap { screen in (screenFiles[screen.key] ?? fallback).map { (screen.key, URL(filePath: $0)) } },
+            uniquingKeysWith: { first, _ in first })
+        let shown = Dictionary(
+            desktop.screens.compactMap { screen in desktop.imageURL(for: screen).map { (screen.key, $0) } },
+            uniquingKeysWith: { first, _ in first })
+        // The file checks off the main thread: the folder or a picture shown may be on a network drive
+        let (managed, replaceable) = await Self.reapplyChecks(
+            wanted: Set(wanted.values), shown: Set(shown.values), folders: [folder, defaultFolder], ownFolders: ownFolders)
+        // Meanwhile an image may have been set, or the screens changed: that newer state wins
+        guard !Task.isCancelled, autoChange || rotation > 0, sessionActive, sequence == applySequence,
+            prefs.screenFiles == screenFiles, prefs.string(.appliedPath) == fallback
+        else { return }
+        // Only Wallglobe's own images in its folders – the stored paths could have been edited – and only on
+        // a screen that still shows the picture checked here for it
         try? Desktop.apply(
-            { [self] screen in
-                // Only Wallglobe's own images in its folders – the stored paths could have been edited
-                (screenFiles[Desktop.key(of: screen)] ?? fallback).map { URL(filePath: $0) }.flatMap { isManaged($0) ? $0 : nil }
-            }, onlyReplacing: { Desktop.isReplaceable($0, ownFolders: ownFolders) })
+            { [desktop] screen in
+                guard let current = desktop.imageURL(for: screen), current == shown[screen.key], replaceable.contains(current) else {
+                    return nil
+                }
+                return wanted[screen.key].flatMap { managed.contains($0) ? $0 : nil }
+            }, on: desktop)
+    }
+
+    @concurrent
+    nonisolated private static func reapplyChecks(wanted: Set<URL>, shown: Set<URL>, folders: [URL], ownFolders: [URL]) async -> (
+        managed: Set<URL>, replaceable: Set<URL>
+    ) {
+        (wanted.filter { isManaged($0, folders: folders) }, shown.filter { Desktop.isReplaceable($0, ownFolders: ownFolders) })
     }
 
     /// One of Wallglobe's images (or dimmed variants) in its current or default folder, as a regular file.
-    private func isManaged(_ url: URL) -> Bool {
+    private func isManaged(_ url: URL) -> Bool { Self.isManaged(url, folders: [folder, defaultFolder]) }
+
+    nonisolated private static func isManaged(_ url: URL, folders: [URL]) -> Bool {
         let parent = url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
-        let folders = [folder, defaultFolder].map { $0.standardizedFileURL.path(percentEncoded: false) }
+        let folders = folders.map { $0.standardizedFileURL.path(percentEncoded: false) }
         return folders.contains { $0 == parent || $0 == parent + "/" || $0 + "/" == parent } && Desktop.isOwnFile(url)
     }
 
@@ -1200,32 +1255,100 @@ final class WallpaperStore {
 
     // MARK: Files
 
-    /// `anySize`: an HD copy is good enough (offline features), otherwise UHD is preferred when enabled.
-    private func cachedFile(for wallpaper: Wallpaper, uhd: Bool) -> URL? {
-        // UHD satisfies an HD request, not the other way round
-        let names = uhd ? [wallpaper.fileName(uhd: true)] : wallpaper.fileNames.reversed()
-        // Only regular files, never a link or folder someone put there under that name
-        return names.map { folder.appending(path: $0) }.first(where: Desktop.isOwnFile)
+    /// Where a downloaded image may be. `uhd: false`: an HD copy is good enough (offline features), and UHD
+    /// satisfies an HD request, not the other way round.
+    private func cachedFileCandidates(for wallpaper: Wallpaper, uhd: Bool) -> [URL] {
+        (uhd ? [wallpaper.fileName(uhd: true)] : wallpaper.fileNames.reversed()).map { folder.appending(path: $0) }
+    }
+
+    /// The downloaded image – only a complete regular file, never a link or folder someone put there under
+    /// that name – checked off the main thread (the folder may be on a network drive).
+    private func cachedFileInBackground(for wallpaper: Wallpaper, uhd: Bool) async -> URL? {
+        await Self.firstCachedImage(cachedFileCandidates(for: wallpaper, uhd: uhd), owned: ownedFiles.files)
+    }
+
+    @concurrent
+    nonisolated private static func firstCachedImage(_ candidates: [URL], owned: [String: String]) async -> URL? {
+        let states = await fileStates(candidates, owned: owned)
+        return zip(candidates, states).first { $0.1 == .usable }?.0
+    }
+
+    /// What is at an image's name: nothing, a usable image (`Desktop.isCachedImage`), or something that
+    /// blocks it (see `reportBlocked`).
+    /// `stale`: the folder changed while it was looked at – the result is about the old one.
+    nonisolated enum FileState: Sendable { case missing, usable, blocked, stale }
+
+    /// The file checks off the main actor: on a network drive that stopped responding they can hang.
+    @concurrent
+    nonisolated private static func fileStates(_ urls: [URL], owned: [String: String]) async -> [FileState] {
+        await FileTestSeams.beforeCachedImageCheck?()
+        FileTestSeams.duringCachedImageCheck?()
+        let states = urls.map { url -> FileState in
+            if Desktop.isMissing(url) { return .missing }
+            return Desktop.isCachedImage(url, recorded: owned[ownedKey(url)]) ? .usable : .blocked
+        }
+        await FileTestSeams.afterCachedImageCheck?()
+        return states
+    }
+
+    /// `fileStates` with the files reserved meanwhile (see `reserve`). A folder changed meanwhile: `stale`.
+    private func reservedFileStates(_ urls: [URL]) async -> [FileState] {
+        let keys = await reserve(urls), revision = folderRevision
+        defer { release(keys) }
+        let states = await Self.fileStates(urls, owned: ownedFiles.files)
+        return revision == folderRevision ? states : urls.map { _ in .stale }
+    }
+
+    /// Reserves files, so the cleanup leaves them alone until `release` (see `checking`): once a deletion
+    /// that is running has ended, and with no suspension in between – a deletion can't start before.
+    private func reserve(_ urls: [URL]) async -> [String] {
+        await waitForDeletion()
+        let keys = urls.map(Self.ownedKey)
+        for key in keys { checking[key, default: 0] += 1 }
+        return keys
+    }
+
+    private func release(_ keys: [String]) {
+        for key in keys {
+            checking[key, default: 1] -= 1
+            if checking[key] == 0 { checking[key] = nil }
+        }
+    }
+
+    /// `cachedFileInBackground` with the candidates reserved meanwhile, so the cleanup leaves them alone (see `checking`).
+    private func reservedCachedFile(for wallpaper: Wallpaper, uhd: Bool) async -> URL? {
+        let candidates = cachedFileCandidates(for: wallpaper, uhd: uhd)
+        return zip(candidates, await reservedFileStates(candidates)).first { $0.1 == .usable }?.0
+    }
+
+    @concurrent
+    nonisolated private static func missingFiles(_ candidates: [String: [URL]], owned: [String: String]) async -> Set<String> {
+        Set(candidates.filter { !$0.value.contains { Desktop.isCachedImage($0, recorded: owned[ownedKey($0)]) } }.keys)
     }
 
     /// Favorites whose download failed earlier (offline, quit, a gone image) are fetched again –
     /// quietly, as background work.
     private func downloadMissingFavorites() async {
         let generation = generation
-        for favorite in favorites where cachedFile(for: favorite, uhd: false) == nil {
+        let missing = await Self.missingFiles(
+            Dictionary(favorites.map { ($0.id, cachedFileCandidates(for: $0, uhd: false)) }, uniquingKeysWith: { first, _ in first }),
+            owned: ownedFiles.files)
+        for favorite in favorites where missing.contains(favorite.id) {
             guard generation == self.generation, sessionActive, !Task.isCancelled else { return }
             _ = await ensureDownloaded(favorite, automatic: true, quiet: true)
         }
     }
 
     /// `forPreview`: stops when the waiting preview is cancelled (the menu closed) and nothing else needs it.
-    private func ensureDownloaded(
+    func ensureDownloaded(
         _ wallpaper: Wallpaper, automatic: Bool = false, anySize: Bool = false, quiet: Bool = false, forPreview: Bool = false
     ) async -> URL? {
-        await waitForDeletion()
+        // Checked off the main actor, reserved meanwhile (see `reservedFileStates`)
         let uhd = uhd
-        if anySize, let file = cachedFile(for: wallpaper, uhd: false) { return file }
-        if let file = cachedFile(for: wallpaper, uhd: uhd) { return file }
+        if anySize, let file = await reservedCachedFile(for: wallpaper, uhd: false) { return file }
+        if let file = await reservedCachedFile(for: wallpaper, uhd: uhd) { return file }
+        // Given up meanwhile (a preview whose menu closed): no download is started or joined
+        guard !Task.isCancelled else { return nil }
         let key = "\(wallpaper.id)-\(uhd)"
         var download: Download
         // A cancelled download that hasn't ended yet is not joined
@@ -1260,7 +1383,8 @@ final class WallpaperStore {
             download = successor
         }
         // 4K wanted but not available (offline): an HD copy on disk is better than nothing
-        return cachedFile(for: wallpaper, uhd: false)
+        guard !Task.isCancelled else { return nil }
+        return await reservedCachedFile(for: wallpaper, uhd: false)
     }
 
     /// A preview stopped waiting for a download: the last one cancels it, unless something else needs it.
@@ -1276,17 +1400,56 @@ final class WallpaperStore {
         }
     }
 
+    /// Something at an image's name that isn't a usable image – a file left half-written (e.g. by a drive
+    /// pulled while copying), someone else's file, a folder – blocks the image: it is never replaced or
+    /// deleted, and the user is told to remove it – on each of their own requests, for background work once
+    /// per run.
+    private func reportBlocked(_ file: URL, user: Bool) {
+        let first = blockedFiles.insert(Self.ownedKey(file)).inserted
+        if first { log.error("Something at an image's name blocks it") }
+        if user || first {
+            errorMessage = String(
+                localized:
+                    "A damaged or unknown file blocks this image. Delete it to download the image again: \(Desktop.displayPath(file))")
+        }
+    }
+
     private func startDownload(_ wallpaper: Wallpaper, key: String, uhd: Bool, automatic: Bool, quiet: Bool) -> Download {
         let generation = generation
         let token = UUID()
         let task = Task<URL?, Never> {
             defer { if downloads[key]?.token == token { downloads[key] = nil } }
             do {
+                // Already there (another request published it meanwhile): no network. Not downloaded again
+                // and again only to find the name taken.
+                let planned = folder.appending(path: wallpaper.fileName(uhd: uhd))
+                let before = await reservedFileStates([planned])[0]
+                // Given up meanwhile (sleep, a preview whose menu closed): nothing is reported or written
+                if Task.isCancelled { return nil }
+                switch before {
+                case .usable: return planned
+                case .blocked:
+                    reportBlocked(planned, user: !automatic)
+                    return nil
+                case .missing, .stale: break  // stale: looked at again once downloaded
+                }
                 let (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic)
-                // The folder may have changed while downloading; write to the current one
-                let file = folder.appending(path: wallpaper.fileName(uhd: gotUHD))
-                // Someone else's file, folder or link under that name is neither used nor overwritten
-                if !Desktop.isMissing(file) { return Desktop.isOwnFile(file) ? file : nil }
+                // Written to the current folder – it may change while downloading, or while it is looked at.
+                // Someone else's file, folder or link under that name is neither used nor overwritten.
+                var file: URL
+                var state: FileState
+                repeat {
+                    file = folder.appending(path: wallpaper.fileName(uhd: gotUHD))
+                    state = await reservedFileStates([file])[0]
+                    if Task.isCancelled { return nil }
+                } while state == .stale
+                switch state {
+                case .usable: return file
+                case .blocked:
+                    reportBlocked(file, user: !automatic)
+                    return nil
+                case .missing, .stale: break
+                }
                 guard try await writeOwned(file, { try await Desktop.writePartial(data, for: file) }) else { return nil }
                 log.notice("Downloaded \(wallpaper.source.rawValue, privacy: .public) image (\(data.count) bytes)")
                 return file
@@ -1301,8 +1464,8 @@ final class WallpaperStore {
         return Download(token: token, task: task, automatic: automatic, pinned: false)
     }
 
-    /// The key of a file in `ownedFiles`.
-    private static func ownedKey(_ url: URL) -> String { url.standardizedFileURL.path(percentEncoded: false) }
+    /// The key of a file in `ownedFiles` (see `Desktop.canonicalPath`).
+    nonisolated private static func ownedKey(_ url: URL) -> String { Desktop.canonicalPath(url) }
 
     /// Writes a file and records it as Wallglobe's – before it appears under its name, so a crash in
     /// between leaves no file of ours unrecorded: the record is on disk first (see `OwnedFiles.update`); if
@@ -1326,7 +1489,8 @@ final class WallpaperStore {
         let previous = ownedFiles.files[path]
         do {
             try await ownedFiles.update { $0[path] = identity }
-            try await Desktop.publish(partial, to: file)
+            // A copy instead of the temporary file itself (exFAT, FAT): recorded once it is complete on disk
+            if let copied = try await Desktop.publish(partial, to: file) { try? await ownedFiles.update { $0[path] = copied } }
             publishedSinceScan.insert(path)
             return true
         } catch {
@@ -1346,10 +1510,13 @@ final class WallpaperStore {
         }
     }
 
-    /// A regular file with our naming scheme that is still the file Wallglobe recorded at that path.
+    /// A regular file with our naming scheme that is still the file Wallglobe recorded at that path (as far
+    /// as an identity recorded by an earlier version can tell – enough to use the file, never to delete it).
     private func isRecordedOwnFile(_ file: URL) -> Bool {
-        guard Desktop.isOwnFile(file), let identity = Desktop.fileIdentity(file) else { return false }
-        return ownedFiles.files[Self.ownedKey(file)] == identity
+        guard Desktop.isOwnFileName(file.lastPathComponent), let recorded = ownedFiles.files[Self.ownedKey(file)],
+            let ids = Desktop.identities(file)
+        else { return false }
+        return Desktop.isLegacyIdentity(recorded) ? ids.legacy == recorded : ids.current == recorded
     }
 
     /// Without archive mode, deletes images Wallglobe downloaded itself – recorded with their file identity
@@ -1380,15 +1547,15 @@ final class WallpaperStore {
         publishedSinceScan.removeAll()
         // Off the main thread: a file check per recorded file and the stored histories (the folder may
         // be on a network drive)
-        let scan = await Self.scan(owned: ownedFiles.files, historiesIn: keepArchive ? nil : library.directory)
+        let scan = await Self.scan(owned: ownedFiles.files, historiesIn: keepArchive ? nil : library.directory, dataIn: library.directory)
         // Rechecked here: files may have been written, applied or recorded meanwhile
         var removable: [String: String] = [:]
-        // Nothing is deleted on an incomplete picture: a history or the favorites that can't be read
-        // might name the file, an image being set might be one of them, and the record of what is
-        // Wallglobe's may be incomplete
-        if !keepArchive, let histories = scan.histories, !library.hasUnreadableLists, !isApplying, !ownedFiles.isUnreadable {
-            let keepNames = Set((histories + history + favorites).flatMap(\.allFileNames))
-            let shown = Desktop.shownWallpapers.compactMap { $0?.path(percentEncoded: false) }
+        // Nothing is deleted on an incomplete picture: a history or the favorites that can't be read might
+        // name the file, an image being set might be one of them, and the record of what is Wallglobe's may
+        // be incomplete. Images that lists only partly read or set aside may name are kept (`protection`)
+        if !keepArchive, let protection = scan.protection, !library.hasUnreadableLists, !isApplying, !ownedFiles.isUnreadable {
+            let keepNames = Set((protection.images + history + favorites).flatMap(\.allFileNames)).union(library.retainedFileNames)
+            let shown = Desktop.shownWallpapers(on: desktop).compactMap { $0?.path(percentEncoded: false) }
             let inUse =
                 shown + prefs.strings(.appliedFiles) + prefs.screenFiles.values + [prefs.string(.appliedPath)].compactMap { $0 }
             // Both variants of an image in use: dimming may have been switched on another Space meanwhile, and
@@ -1397,10 +1564,15 @@ final class WallpaperStore {
                 let url = URL(filePath: path)
                 return url.deletingLastPathComponent().appending(path: name(url.lastPathComponent)).path(percentEncoded: false)
             }
-            let keepPaths = Set(inUse + inUse.map { variant($0, Desktop.dimmedName) } + inUse.map { variant($0, Desktop.undimmedName) })
-            let candidates = ownedFiles.files.filter { writers[$0.key] == nil && !publishedSinceScan.contains($0.key) }
+            // In the record's spelling: the screens and settings may spell a path differently (`/var` – `/private/var`)
+            let keepPaths = Set(
+                (inUse + inUse.map { variant($0, Desktop.dimmedName) } + inUse.map { variant($0, Desktop.undimmedName) })
+                    .map { Desktop.canonicalPath(URL(filePath: $0)) })
+            let candidates = ownedFiles.files.filter {
+                writers[$0.key] == nil && checking[$0.key] == nil && !publishedSinceScan.contains($0.key)
+            }
             for path in Plan.removableFiles(
-                owned: candidates, keepNames: keepNames, keepPaths: keepPaths,
+                owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths,
                 identity: { scan.identities[$0.path(percentEncoded: false)] }, isOwnFile: { Desktop.isOwnFileName($0.lastPathComponent) })
             {
                 removable[path] = candidates[path]
@@ -1421,7 +1593,14 @@ final class WallpaperStore {
             for (path, identity) in scan.gone where owned[path] == identity && writers[path] == nil && !publishedSinceScan.contains(path) {
                 owned[path] = nil
             }
+            for (path, upgrade) in scan.upgrades where owned[path] == upgrade.legacy { owned[path] = upgrade.identity }
             for path in removed where owned[path] == removable[path] { owned[path] = nil }
+            // Last: an entry forgotten above (its file deleted or gone) isn't moved to its key
+            for (path, key) in scan.rekeys where owned[key] == nil && !removed.contains(path) {
+                guard let identity = owned[path] else { continue }
+                owned[key] = identity
+                owned[path] = nil
+            }
         }
     }
 
@@ -1430,26 +1609,49 @@ final class WallpaperStore {
         var identities: [String: String] = [:]
         /// Recorded entries (path → identity) whose file is gone or another one, in a folder that can be read.
         var gone: [String: String] = [:]
-        /// All stored histories; `nil` if not asked for or not readable.
-        var histories: [Wallpaper]?
+        /// Entries recorded by an earlier version (see `Desktop.isLegacyIdentity`) whose file is still there,
+        /// on the volume of the app's own data: path → their identity now. Elsewhere they stay as they are –
+        /// the device number may belong to another drive by now – and never allow deleting the file.
+        var upgrades: [String: (legacy: String, identity: String)] = [:]
+        /// What the stored lists protect; `nil` if not asked for or not readable.
+        var protection: Library.Protection?
+        /// Entries under another spelling of their path (recorded by earlier versions, see
+        /// `Desktop.canonicalPath`) whose file both spellings name: path → its key.
+        var rekeys: [String: String] = [:]
     }
 
+    /// `dataIn`: the app's data folder, whose volume (the startup disk's) can't be replaced while it runs.
     @concurrent
-    nonisolated static func scan(owned: [String: String], historiesIn directory: URL?) async -> OwnedFilesScan {
+    nonisolated static func scan(owned: [String: String], historiesIn directory: URL?, dataIn data: URL) async -> OwnedFilesScan {
         var scan = OwnedFilesScan()
         var readable: [String: Bool] = [:]
+        let dataVolume = Desktop.volumeUUID(of: data)
         for (path, recorded) in owned {
             let url = URL(filePath: path)
-            if let identity = Desktop.fileIdentity(url) {
-                scan.identities[url.path(percentEncoded: false)] = identity
-                if identity != recorded { scan.gone[path] = recorded }
+            let key = Desktop.canonicalPath(url)
+            if key != path, Desktop.isSameFile(path, key) { scan.rekeys[path] = key }
+            // Both identities from one descriptor: they describe the same file
+            if let ids = Desktop.identities(url) {
+                // A volume whose UUID can't be read: unknown – neither ours nor another file
+                guard Desktop.allowsDeletion(ids.current) else { continue }
+                scan.identities[url.path(percentEncoded: false)] = ids.current
+                if Desktop.isLegacyIdentity(recorded) {
+                    if ids.legacy != recorded {
+                        scan.gone[path] = recorded
+                    } else if let dataVolume, ids.current.hasPrefix(dataVolume + "/") {
+                        scan.upgrades[path] = (recorded, ids.current)
+                    }
+                } else if Desktop.allowsDeletion(recorded), ids.current != recorded {
+                    scan.gone[path] = recorded
+                }
                 continue
             }
             // A folder or link in its place, or gone – the latter only if the folder can be read and says so,
-            // not on an unmounted volume, without access or on an I/O error
+            // not on an unmounted volume, without access or on an I/O error. A regular file that can't be
+            // opened (no access, I/O error) is unknown, not gone.
             var info = stat()
             guard lstat(url.path(percentEncoded: false), &info) != 0 else {
-                scan.gone[path] = recorded
+                if (info.st_mode & S_IFMT) != S_IFREG { scan.gone[path] = recorded }
                 continue
             }
             guard errno == ENOENT else { continue }
@@ -1458,7 +1660,7 @@ final class WallpaperStore {
             readable[folder] = isReadable
             if isReadable { scan.gone[path] = recorded }
         }
-        scan.histories = directory.flatMap(Library.readHistories(in:))
+        scan.protection = directory.flatMap(Library.protection(in:))
         return scan
     }
 
@@ -1471,8 +1673,8 @@ final class WallpaperStore {
 
     private func folderChanged() {
         // What each screen shows now, if it is a Wallglobe image (resolved while the old folder is still in use)
-        let screens = NSScreen.screens
-        let shown = screens.map { wallpaper(showing: NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL) }
+        let screens = desktop.screens
+        let shown = Desktop.shownWallpapers(on: desktop).map(wallpaper(showing:))
         let oldFolder = folder
         let oldScope = resolveFolder(keepingPrevious: true)
         folderRevision += 1
@@ -1496,7 +1698,7 @@ final class WallpaperStore {
             for (screen, wallpaper) in zip(screens, shown) {
                 guard let wallpaper else { continue }
                 let before = applySequence
-                await apply([wallpaper], target: .screen(Desktop.number(of: screen)), reason: .user, anySize: true)
+                await apply([wallpaper], target: .screen(screen.number), reason: .user, anySize: true)
                 guard applySequence == before + 1, revision == folderRevision else { return }
             }
         }
@@ -1508,7 +1710,13 @@ final class WallpaperStore {
         guard oldFolder.standardizedFileURL != folder.standardizedFileURL else { return }
         for name in Set(wallpapers.flatMap(\.fileNames)) {
             let source = oldFolder.appending(path: name), target = folder.appending(path: name)
-            guard Desktop.isOwnFile(source), Desktop.isMissing(target), let data = try? await Desktop.read(source) else { continue }
+            // Checked and read off the main actor (either folder may be on a network drive), reserved meanwhile
+            let keys = await reserve([source, target])
+            let data =
+                await Self.fileStates([source, target], owned: ownedFiles.files) == [.usable, .missing]
+                ? try? await Desktop.read(source) : nil
+            release(keys)
+            guard let data else { continue }
             do {
                 _ = try await writeOwned(target) { try await Desktop.writePartial(data, for: target) }
             } catch { log.error("Copying to the new folder failed: \((error as NSError).code, privacy: .public)") }
@@ -1546,7 +1754,10 @@ final class WallpaperStore {
     /// folder in use resolved again keeps its access instead of starting (and later losing) another.
     @discardableResult
     private func resolveFolder(keepingPrevious: Bool = false) -> URL? {
-        let previous = scopedFolder
+        let previous = scopedFolder, before = folder
+        // Every effective change counts (a chosen folder, reset, recovered or lost again): work that looked
+        // at the old folder meanwhile knows (see `reservedFileStates`)
+        defer { if !Self.isSameFolder(before, folder) { folderRevision += 1 } }
         scopedFolder = nil
         folder = defaultFolder
         folderWarning = nil
@@ -1612,6 +1823,7 @@ final class WallpaperStore {
         // they stay until the app is active again (at the latest after 2 seconds)
         if dockSwitchHold == nil {
             holdingUI += 1
+            dockSwitchWindow = NSApp.keyWindow
             let observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
             ) { [weak self] _ in
@@ -1633,6 +1845,11 @@ final class WallpaperStore {
         NotificationCenter.default.removeObserver(hold.observer)
         hold.fallback.cancel()
         holdingUI -= 1
+        if let window = dockSwitchWindow, window.isVisible {
+            NSApp.activate()
+            window.makeKeyAndOrderFront(nil)
+        }
+        dockSwitchWindow = nil
     }
 
     private func report(_ error: Error, _ context: String) {
@@ -1649,7 +1866,9 @@ extension WallpaperStore {
     /// Each run has its own settings suite and folder, so runs at the same time don't share them; what
     /// earlier runs left behind (quit with Ctrl-C) is removed after a day – unless that run is still going
     /// (it holds a lock in its folder as long as it runs).
-    static func temporary(name: String, defaults values: [String: Any] = [:]) -> WallpaperStore {
+    static func temporary(
+        name: String, defaults values: [String: Any] = [:], client: any WallpaperService = WallpaperClient()
+    ) -> WallpaperStore {
         let prefix = "wallglobe-\(name)-"
         let dayAgo = Date.now.addingTimeInterval(-24 * 60 * 60)
         let runs = FileManager.default.temporaryDirectory
@@ -1663,7 +1882,7 @@ extension WallpaperStore {
         let directory = runs.appending(path: prefix + run)
         lockRun(directory)
         let store = WallpaperStore(
-            preferences: Preferences(defaults), library: Library(directory: directory.appending(path: "support")),
+            preferences: Preferences(defaults), library: Library(directory: directory.appending(path: "support")), client: client,
             folder: directory.appending(path: "Pictures", directoryHint: .isDirectory))
         store.dryRun = true
         store.temporaryData = (suite, directory)
@@ -1672,18 +1891,19 @@ extension WallpaperStore {
 
     nonisolated static let runLockName = ".lock"
 
-    /// Creates the run's folder and locks it for the rest of the process (the descriptor stays open).
+    /// Creates the run's folder and locks it as long as the returned descriptor stays open – here for the
+    /// rest of the process.
     @discardableResult
-    nonisolated static func lockRun(_ directory: URL) -> Bool {
+    nonisolated static func lockRun(_ directory: URL) -> Int32? {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let lock = open(
             directory.appending(path: runLockName).path(percentEncoded: false), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard lock >= 0 else { return false }
+        guard lock >= 0 else { return nil }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
             close(lock)
-            return false
+            return nil
         }
-        return true
+        return lock
     }
 
     /// Whether a running process holds the lock of a run's folder.
@@ -1719,6 +1939,29 @@ extension WallpaperStore {
         UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: URL.libraryDirectory.appending(path: "Preferences/\(suite).plist"))
         try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+/// What the store observes and schedules with: the system's, or stand-ins in tests.
+struct SystemHooks {
+    /// Sleep and wake, screens, sessions, mounts, Spaces (`NSWorkspace`'s center).
+    var workspaceNotifications: NotificationCenter
+    /// Display changes (`NSApplication`'s, posted to the default center).
+    var appNotifications: NotificationCenter
+    /// Network changes: whether there is one, and whether background downloads may use it.
+    var network: () -> any AsyncSequence<(satisfied: Bool, usable: Bool), Never>
+    var makeScheduler: (_ identifier: String) -> NSBackgroundActivityScheduler
+
+    static var live: SystemHooks {
+        SystemHooks(
+            workspaceNotifications: NSWorkspace.shared.notificationCenter, appNotifications: .default,
+            network: {
+                NWPathMonitor().map { path in
+                    let satisfied = path.status == .satisfied
+                    return (satisfied, satisfied && !path.isConstrained && !path.isExpensive)
+                }
+            },
+            makeScheduler: NSBackgroundActivityScheduler.init(identifier:))
     }
 }
 

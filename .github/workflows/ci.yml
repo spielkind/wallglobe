@@ -77,7 +77,49 @@ jobs:
       - name: plutil
         run: plutil -lint Resources/Info.plist Resources/Wallglobe.entitlements
       - name: Tests
-        run: xcrun swift test
+        run: xcrun swift test --enable-code-coverage
+      # Line coverage of the logic per file and in total, in the job summary (no third-party service). The
+      # UI-only files (SwiftUI views, the menu bar item, the app delegate, snapshots) are checked with
+      # --snapshot, not tests, and left out. The job fails below the minimum (see CONTRIBUTING.md).
+      - name: Coverage
+        id: coverage
+        env:
+          MIN: "89"
+          IGNORE: '(\.build|Tests)/|(MenuView|StatusItem|WallglobeApp|Snapshot)\.swift$'
+        run: |
+          # The test bundle's executable: .build/debug/WallglobePackageTests.xctest/… with the native build
+          # system, .build/out/Products/Debug/WallglobeTests.xctest/… with Swift Build
+          bin=$(find .build -path '*.xctest/Contents/MacOS/*' -type f -perm -u+x | head -1)
+          prof=$(xcrun swift test --show-codecov-path | sed 's/\.json$/.profdata/')
+          [[ -f "$prof" ]] || prof=$(find .build -name default.profdata | head -1)
+          if [[ -z "$bin" || ! -f "$prof" ]]; then
+            echo "::error::Test binary (*.xctest/Contents/MacOS/*) or coverage data (default.profdata) not found in .build"
+            exit 1
+          fi
+          report=$(xcrun llvm-cov report "$bin" -instr-profile "$prof" -ignore-filename-regex="$IGNORE")
+          total=$(awk '$1 == "TOTAL" { sub(/%$/, "", $10); print $10 }' <<< "$report")
+          {
+            echo '### Line coverage (logic)'
+            echo '```'
+            echo "$report"
+            echo '```'
+            echo "TOTAL line coverage: ${total:-unknown}% (minimum ${MIN}%)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/coverage"
+          xcrun llvm-cov show "$bin" -instr-profile "$prof" -ignore-filename-regex="$IGNORE" -show-line-counts-or-regions \
+            > "$RUNNER_TEMP/coverage/lines.txt"
+          if ! awk -v total="$total" -v min="$MIN" 'BEGIN { exit !(total != "" && total + 0 >= min + 0) }'; then
+            echo "::error::Line coverage of the logic is ${total:-unknown}%, below the minimum of ${MIN}%"
+            exit 1
+          fi
+      # Which lines are covered, also when the minimum isn't reached
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.coverage.conclusion != 'skipped' }}
+        with:
+          name: coverage-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/coverage/lines.txt
+          if-no-files-found: error
+          retention-days: 7
       - name: Build app (universal)
         run: scripts/build.sh dist
         env:

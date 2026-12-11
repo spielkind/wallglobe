@@ -7,38 +7,22 @@ enum Layout {
     static var previewWidth: CGFloat { width - 2 * padding }
 }
 
+/// The popover's (and the reopen window's) content: the gallery and a footer. The settings have a window
+/// of their own (`SettingsWindow`).
 struct MenuView: View {
     @Environment(WallpaperStore.self) private var store
-    @State private var showSettings: Bool
-
-    init(showSettings: Bool = false) {
-        _showSettings = State(initialValue: showSettings)
-    }
+    /// Opens the settings window; the popover or reopen window closes.
+    let openSettings: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if showSettings {
-                SettingsView()
-            } else {
-                Gallery()
-            }
-            if let warning = store.folderWarning {
-                Label(warning, systemImage: "folder.badge.questionmark")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .lineLimit(3)
-            }
-            if let error = store.errorMessage {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .lineLimit(3)
-            }
+            Gallery()
+            Messages()
             Divider()
             HStack {
-                Button(showSettings ? "Done" : "Settings…", systemImage: showSettings ? "chevron.left" : "gearshape") {
-                    withAnimation(.snappy) { showSettings.toggle() }
-                }
+                Button("Settings…", systemImage: "gearshape", action: openSettings)
+                    // Also without the Dock icon, when there is no app menu with ⌘,
+                    .keyboardShortcut(",")
                 Spacer()
                 Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")
@@ -51,6 +35,26 @@ struct MenuView: View {
         .onAppear { store.menuOpened() }
         // Decoded previews are the largest memory use; they're cheap to recreate from the cache
         .onDisappear { store.releasePreviews() }
+    }
+}
+
+/// The folder warning and the last error, in the menu and in the settings.
+private struct Messages: View {
+    @Environment(WallpaperStore.self) private var store
+
+    var body: some View {
+        if let warning = store.folderWarning {
+            Label(warning, systemImage: "folder.badge.questionmark")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .lineLimit(3)
+        }
+        if let error = store.errorMessage {
+            Label(error, systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .lineLimit(3)
+        }
     }
 }
 
@@ -233,6 +237,12 @@ private struct Gallery: View {
                     .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
             } else {
                 Button("Set as Wallpaper") { store.applyCurrent() }
+                    // The visible title is short (German drops the verb); VoiceOver reads the whole action. A key of
+                    // its own that is its English text: an "en" translation would add an en.lproj to the app,
+                    // which then lacks the Siri phrases
+                    .accessibilityLabel(Text("Set as wallpaper"))
+                    // Voice Control: the visible title as well as the full one
+                    .accessibilityInputLabels([Text("Set as Wallpaper"), Text("Set as wallpaper")])
                     .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                     .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
@@ -283,99 +293,121 @@ private struct Gallery: View {
     }
 }
 
-private struct SettingsView: View {
+/// The settings window's content. Only controls that open downward or not at all: a pop-up menu puts the
+/// selected item over its button and so can reach up over the menu bar, where menu bar managers like
+/// Bartender take any Wallglobe window for another menu bar item.
+struct SettingsView: View {
+    static let width: CGFloat = 480
     @Environment(WallpaperStore.self) private var store
+    /// Reports the height of the rows, which the window takes as its own (see `SettingsWindow`).
+    var contentHeight: (CGFloat) -> Void = { _ in }
 
-    // Plain rows instead of a grouped Form: a Form is a scroll view, which has no reliable
-    // intrinsic height inside a MenuBarExtra window.
     var body: some View {
         @Bindable var store = store
-        VStack(spacing: 0) {
-            row("Source", help: "Where the images come from: Bing's image of the day (with the last 8 days) or Windows Spotlight (4K).") {
+        Form {
+            if store.folderWarning != nil || store.errorMessage != nil {
+                Section { Messages() }
+            }
+            Section("Images") {
                 Picker("Source", selection: $store.source) {
                     ForEach(Source.allCases) { Text($0.label).tag($0) }
                 }
+                .pickerStyle(.radioGroup)
+                .explained("Where the images come from: Bing's image of the day (with the last 8 days) or Windows Spotlight (4K).")
+                pullDown("Region", selection: $store.market, options: WallpaperClient.markets) { Text(verbatim: Self.marketName($0)) }
+                    .explained("Bing shows different images, titles and descriptions per country.")
+                Toggle("Download in 4K (UHD)", isOn: $store.uhd)
+                    .explained("Sharper on large and Retina displays; about 3–5 MB per image instead of 0.5 MB.")
             }
-            row("Region", help: "Bing shows different images, titles and descriptions per country.") {
-                Picker("Region", selection: $store.market) {
-                    ForEach(WallpaperClient.markets, id: \.self) { market in
-                        Text(Locale.current.localizedString(forIdentifier: market) ?? market).tag(market)
-                    }
-                }
-            }
-            row("Menu bar icon", help: "The symbol Wallglobe shows in the menu bar.") {
-                Picker("Menu bar icon", selection: $store.menuBarSymbol) {
-                    ForEach(MenuBarSymbol.all) { symbol in
-                        Image(systemName: symbol.name).help(Text(symbol.label)).accessibilityLabel(Text(symbol.label)).tag(symbol.name)
-                    }
-                }
-                .pickerStyle(.segmented)
-            }
-            toggle(
-                "New image of the day", $store.autoChange,
-                help: "Sets each new image as wallpaper as soon as it is published. An image you pick stays until the next one appears.")
-            row("Rotate", help: "Changes the wallpaper regularly to another image. Works offline with favorites or downloaded images.") {
-                Picker("Rotate", selection: $store.rotation) {
-                    ForEach(WallpaperStore.rotationIntervals, id: \.self) { Text(Self.rotationLabel($0)).tag($0) }
-                }
-            }
-            if store.rotation > 0 {
-                row("Rotate through", help: "The images rotation picks from: the recent images, your favorites or all downloaded images.") {
+            Section("Wallpaper") {
+                Toggle("New image of the day", isOn: $store.autoChange)
+                    .explained(
+                        "Sets each new image as wallpaper as soon as it is published. An image you pick stays until the next one appears.")
+                pullDown("Rotate", selection: $store.rotation, options: WallpaperStore.rotationIntervals) { Text(Self.rotationLabel($0)) }
+                    .explained("Changes the wallpaper regularly to another image. Works offline with favorites or downloaded images.")
+                if store.rotation > 0 {
                     Picker("Rotate through", selection: $store.rotationPool) {
                         Text("Recent images").tag(WallpaperStore.RotationPool.recent)
                         Text("Favorites").tag(WallpaperStore.RotationPool.favorites)
                         Text("Downloaded images").tag(WallpaperStore.RotationPool.downloaded)
                     }
+                    .pickerStyle(.radioGroup)
+                    .explained("The images rotation picks from: the recent images, your favorites or all downloaded images.")
                 }
+                Toggle("Different image on each display", isOn: $store.perDisplay)
+                    .explained(
+                        "With several displays, automatic changes put a different image on each: the image of the day on the main display, the days before on the others."
+                    )
+                Toggle("Dim in Dark Mode", isOn: $store.dimInDarkMode)
+                    .explained(
+                        "Adds a darker version of each image that macOS shows in Dark Mode – it switches by itself, like Apple's light and dark wallpapers."
+                    )
             }
-            toggle(
-                "Different image on each display", $store.perDisplay,
-                help:
-                    "With several displays, automatic changes put a different image on each: the image of the day on the main display, the days before on the others."
-            )
-            toggle(
-                "Dim in Dark Mode", $store.dimInDarkMode,
-                help:
-                    "Adds a darker version of each image that macOS shows in Dark Mode – it switches by itself, like Apple's light and dark wallpapers."
-            )
-            toggle(
-                "Download in 4K (UHD)", $store.uhd, help: "Sharper on large and Retina displays; about 3–5 MB per image instead of 0.5 MB.")
-            toggle(
-                "Launch at login", $store.launchAtLogin, help: "Starts Wallglobe when you log in, so new images arrive without opening it.")
-            if store.launchAtLoginNeedsApproval {
-                Button("Allow in System Settings → Login Items…", systemImage: "exclamationmark.circle") {
-                    SMAppService.openSystemSettingsLoginItems()
-                }
-                .buttonStyle(.link)
-                .font(.caption)
-                .padding(.vertical, 6)
-            }
-            toggle("Show Dock icon", $store.showDockIcon, help: "Also shows Wallglobe in the Dock and the app switcher.")
-            toggle(
-                "Keep downloaded images", $store.keepArchive,
-                help:
-                    "Keeps every image in the folder. When off, old images are deleted – never favorites, the recent images or what is on screen."
-            )
-            row("Folder", help: "Where the images are saved.", divider: false, fixedSize: false) {
-                HStack(spacing: 4) {
-                    Text(folderLabel)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .help(store.folder.path(percentEncoded: false))
-                    Button("Change…") { Task { await store.chooseFolder() } }.fixedSize()
-                    if store.hasCustomFolder {
-                        Button("Reset", systemImage: "arrow.uturn.backward") { store.resetFolder() }
-                            .labelStyle(.iconOnly)
-                            .help("Use ~/Pictures/Wallglobe")
+            Section("Storage") {
+                LabeledContent("Folder") {
+                    HStack(spacing: 4) {
+                        Text(folderLabel)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                            .help(store.folder.path(percentEncoded: false))
+                        Button("Change…") { Task { await store.chooseFolder() } }.fixedSize()
+                        if store.hasCustomFolder {
+                            Button("Reset", systemImage: "arrow.uturn.backward") { store.resetFolder() }
+                                .labelStyle(.iconOnly)
+                                .help("Use ~/Pictures/Wallglobe")
+                        }
                     }
                 }
+                .explained("Where the images are saved.")
+                Toggle("Keep downloaded images", isOn: $store.keepArchive)
+                    .explained(
+                        "Keeps every image in the folder. When off, old images are deleted – never favorites, the recent images or what is on screen."
+                    )
+            }
+            Section {
+                LabeledContent("Menu bar icon") {
+                    Picker("Menu bar icon", selection: $store.menuBarSymbol) {
+                        ForEach(MenuBarSymbol.all) { symbol in
+                            // A label per segment, shown as the icon: VoiceOver reads its name
+                            Label {
+                                Text(symbol.label)
+                            } icon: {
+                                Image(systemName: symbol.name)
+                            }
+                            .labelStyle(.iconOnly).help(Text(symbol.label)).tag(symbol.name)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                .explained("The symbol Wallglobe shows in the menu bar.")
+                Toggle("Show Dock icon", isOn: $store.showDockIcon)
+                    .explained("Also shows Wallglobe in the Dock and the app switcher.")
+                Toggle("Launch at login", isOn: $store.launchAtLogin)
+                    .explained("Starts Wallglobe when you log in, so new images arrive without opening it.")
+                if store.launchAtLoginNeedsApproval {
+                    Button("Allow in System Settings → Login Items & Extensions…", systemImage: "exclamationmark.circle") {
+                        SMAppService.openSystemSettingsLoginItems()
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                }
+            } header: {
+                Text("General")
+            } footer: {
+                about
             }
         }
-        .padding(.horizontal, 12)
-        .labeledContentStyle(SettingsRowStyle())
-        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 12))
-        about
+        .formStyle(.grouped)
+        .toggleStyle(.switch)
+        // Depends on the width only, never on the window's height – so resizing the window can't feed back
+        .onScrollGeometryChange(for: CGFloat.self) {
+            $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom
+        } action: {
+            contentHeight($1)
+        }
+        .frame(width: Self.width)
     }
 
     private var folderLabel: String {
@@ -383,6 +415,10 @@ private struct SettingsView: View {
             if Snapshot.isRequested { return Snapshot.folderLabel }
         #endif
         return Desktop.displayPath(store.folder)
+    }
+
+    static func marketName(_ market: String) -> String {
+        Locale.current.localizedString(forIdentifier: market) ?? market
     }
 
     static func rotationLabel(_ minutes: Int) -> LocalizedStringKey {
@@ -408,43 +444,39 @@ private struct SettingsView: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 4)
     }
 
-    /// LabeledContent ties the title to its control for VoiceOver.
-    /// `help`: a short description, shown as tooltip over the whole row and read by VoiceOver.
-    private func row(
-        _ title: LocalizedStringKey, help: LocalizedStringKey, divider: Bool = true, fixedSize: Bool = true,
-        @ViewBuilder content: () -> some View
+    /// A pull-down menu with the choices as checkmarked items: unlike a pop-up menu it opens below its
+    /// button. Choosing the current value again changes nothing (a new region would reload the feed).
+    private func pullDown<Value: Hashable>(
+        _ title: LocalizedStringKey, selection: Binding<Value>, options: [Value], text: @escaping (Value) -> Text
     ) -> some View {
-        VStack(spacing: 0) {
-            LabeledContent {
-                if fixedSize { content().labelsHidden().fixedSize() } else { content().labelsHidden() }
+        let choice = Binding(
+            get: { selection.wrappedValue },
+            set: { if $0 != selection.wrappedValue { selection.wrappedValue = $0 } })
+        return LabeledContent(title) {
+            Menu {
+                Picker(title, selection: choice) {
+                    ForEach(options, id: \.self) { text($0).tag($0) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
             } label: {
-                Text(title).fixedSize()
+                text(selection.wrappedValue)
             }
-            .frame(minHeight: 36)
-            .contentShape(.rect)
-            .help(help)
-            .accessibilityHint(help)
-            if divider { Divider() }
-        }
-    }
-
-    private func toggle(_ title: LocalizedStringKey, _ isOn: Binding<Bool>, help: LocalizedStringKey) -> some View {
-        row(title, help: help) {
-            Toggle(title, isOn: isOn).toggleStyle(.switch).controlSize(.small)
+            .menuStyle(.button)
+            .fixedSize()
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(text(selection.wrappedValue))
+            // Voice Control: the row's title as well as the choice shown on the button
+            .accessibilityInputLabels([Text(title), text(selection.wrappedValue)])
         }
     }
 }
 
-/// Title on the left, control on the right – LabeledContent keeps them together for VoiceOver.
-private struct SettingsRowStyle: LabeledContentStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack {
-            configuration.label
-            Spacer(minLength: 12)
-            configuration.content
-        }
+extension View {
+    /// A short description: the tooltip over the row, read by VoiceOver as its hint.
+    fileprivate func explained(_ help: LocalizedStringKey) -> some View {
+        self.help(help).accessibilityHint(help)
     }
 }

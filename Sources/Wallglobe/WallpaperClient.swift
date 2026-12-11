@@ -51,14 +51,26 @@ nonisolated struct WallpaperClient: WallpaperService {
     }
 
     /// User actions: wait for the network (e.g. right after wake) for up to 5 minutes.
-    let session = makeSession(waitForNetwork: true, timeout: 300)
+    let session: URLSession
     /// Background checks and downloads don't wait: without a usable network (none yet after wake, or only
     /// Low Data Mode or an expensive one for images) they fail at once with an offline error, which doesn't
     /// count as an attempt; the store checks again when the network comes back. At most a minute each.
-    let backgroundSession = makeSession(waitForNetwork: false, timeout: 60)
+    let backgroundSession: URLSession
 
-    private static func makeSession(waitForNetwork: Bool, timeout: TimeInterval) -> URLSession {
+    /// The clock feeds are dated by (Spotlight's day, Bing's plausible start times).
+    let now: @Sendable () -> Date
+
+    /// `protocolClasses`: tests answer the requests themselves (`URLProtocol`), nothing goes to the network;
+    /// `now`: and set the clock.
+    init(protocolClasses: [AnyClass]? = nil, now: @escaping @Sendable () -> Date = { .now }) {
+        self.now = now
+        session = Self.makeSession(waitForNetwork: true, timeout: 300, protocolClasses: protocolClasses)
+        backgroundSession = Self.makeSession(waitForNetwork: false, timeout: 60, protocolClasses: protocolClasses)
+    }
+
+    private static func makeSession(waitForNetwork: Bool, timeout: TimeInterval, protocolClasses: [AnyClass]?) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
+        if let protocolClasses { config.protocolClasses = protocolClasses }
         config.httpCookieAcceptPolicy = .never
         config.httpShouldSetCookies = false
         config.urlCache = nil
@@ -94,11 +106,12 @@ nonisolated struct WallpaperClient: WallpaperService {
     func fetch(_ source: Source, market: String, automatic: Bool = false) async throws -> [Wallpaper] {
         let images =
             switch source {
-            case .bing: Bing.parse(try await get(Bing.feedURL(market: market), limit: Self.maxFeedBytes, automatic: automatic))
+            case .bing:
+                Bing.parse(try await get(Bing.feedURL(market: market), limit: Self.maxFeedBytes, automatic: automatic), now: now())
             case .spotlight:
                 Spotlight.parse(
                     try await get(Spotlight.feedURL(market: market), limit: Self.maxFeedBytes, automatic: automatic),
-                    day: Self.today())
+                    day: Self.today(now()))
             }
         guard !images.isEmpty else { throw URLError(.cannotParseResponse) }
         return images
@@ -171,11 +184,11 @@ nonisolated struct WallpaperClient: WallpaperService {
         return zip(tail, tail.dropFirst()).contains { $0 == 0xFF && $1 == 0xD9 }
     }
 
-    static func today() -> String {
+    static func today(_ now: Date = .now) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: .now)
+        return f.string(from: now)
     }
 }
 
@@ -322,11 +335,20 @@ nonisolated enum Bing {
         return f
     }()
 
-    /// Returns the usable images (possibly none); malformed or duplicate entries are skipped.
-    static func parse(_ data: Data) -> [Wallpaper] {
+    /// Entries starting later than this are dropped: the next check is planned after the newest start, so
+    /// one misdated entry would stop the automatic checks until then.
+    static let maxFutureStart: TimeInterval = 36 * 60 * 60
+
+    /// Returns the usable images (possibly none); malformed, duplicate or future entries are skipped.
+    static func parse(_ data: Data, now: Date = .now) -> [Wallpaper] {
         guard let feed = try? JSONDecoder().decode(Feed.self, from: data) else { return [] }
         var seen = Set<String>()
         return feed.images.compactMap(\.value).compactMap { img -> Wallpaper? in
+            let start = start(fullStartDate: img.fullstartdate, startDate: img.startdate)
+            if let start, start > now.addingTimeInterval(maxFutureStart) {
+                log.notice("Skipped a Bing entry dated in the future: \(start, privacy: .public)")
+                return nil
+            }
             // urlbase: "/th?id=OHR.TempleApollo_DE-DE5931597426"
             guard let day = day(fullStartDate: img.fullstartdate, startDate: img.startdate),
                 let imageID = URLComponents(string: img.urlbase)?.queryItems?.first(where: { $0.name == "id" })?.value
@@ -340,7 +362,7 @@ nonisolated enum Bing {
                 source: .bing, id: "bing-\(imageID)", name: Wallpaper.slug(String(name)),
                 title: Wallpaper.cleanText(img.title ?? caption), caption: caption, credit: credit,
                 infoURL: WallpaperClient.webLink(img.copyrightlink), day: day,
-                published: start(fullStartDate: img.fullstartdate, startDate: img.startdate),
+                published: start,
                 uhdURL: image("_UHD.jpg"), hdURL: image("_1920x1080.jpg"), thumbnailURL: image("_1280x768.jpg")
             )
             return wallpaper.isValid && seen.insert(wallpaper.id).inserted ? wallpaper : nil

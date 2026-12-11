@@ -1,4 +1,7 @@
-<p align="center"><img src="docs/images/icon.png" width="128" alt="Wallglobe icon"></p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.jpg">
+  <img src="docs/images/banner-light.jpg" width="100%" alt="Wallglobe – the image of the day on your Mac's desktop">
+</picture>
 
 # Wallglobe
 
@@ -15,13 +18,6 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
   analytics, no accounts. Runs in the macOS App Sandbox. Details in [SECURITY.md](SECURITY.md).
 - **Verifiable:** every release is built by GitHub Actions from this repository and carries a
   signed build provenance.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.png">
-    <img src="docs/images/menu-light.png" width="420" alt="Wallglobe menu showing today's Bing image with title, description, credit and actions">
-  </picture>
-</p>
 
 ## Features
 
@@ -52,24 +48,26 @@ Requires macOS 26 (Tahoe) or later, Apple Silicon or Intel.
 
 <table>
   <tr>
-    <th>Windows Spotlight</th>
+    <th>Gallery</th>
     <th>Settings</th>
   </tr>
   <tr>
     <td>
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/spotlight-dark.png">
-        <img src="docs/images/spotlight-light.png" width="420" alt="Wallglobe showing a Windows Spotlight image of Budapest">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.png">
+        <img src="docs/images/menu-light.png" width="420" alt="Wallglobe menu showing the Eye of the Sahara seen from the International Space Station, with title, description, credit and actions">
       </picture>
     </td>
     <td>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
-        <img src="docs/images/settings-light.png" width="420" alt="Settings: source, region, menu bar icon, new image of the day, rotation, an image per display, dim in Dark Mode, 4K, launch at login, Dock icon, keep images, folder">
+        <img src="docs/images/settings-light.png" width="420" alt="The Wallglobe Settings window: Images (source, region, 4K), Wallpaper (new image of the day, rotation, an image per display, dim in Dark Mode), Storage (folder, keep images) and General (menu bar icon, Dock icon, launch at login)">
       </picture>
     </td>
   </tr>
 </table>
+
+The banner and screenshots show a public-domain image by NASA.
 
 The app icon adapts to macOS 26's light, dark, tinted and clear styles:
 
@@ -125,14 +123,16 @@ Click the Wallglobe icon in the menu bar (a picture; you can pick another symbol
 Use ‹ › or the arrow keys to browse earlier images, double-click the preview (or use ⤢) to open it
 full size and **Set as Wallpaper** (↩) to use one – with several displays, the display button next
 to it sets it on just one. ☆ (⌘D) adds an image to the favorites, ⤨ sets a random one, ⌘R checks
-for new images and ⌘S saves a copy. Everything else is under **Settings…**.
+for new images and ⌘S saves a copy. Everything else is under **Settings…** (⌘,), which opens the
+settings window.
 
 **Right-click** the icon for a short menu: add the current wallpaper to the favorites, the image of
 the day, a random wallpaper, refresh, settings and quit.
 
 Don't see the icon? On Macs with a notch, icons that don't fit are hidden behind it, and macOS 26
 can hide apps under *System Settings → Menu Bar*. Open Wallglobe again (Spotlight, Launchpad or
-Finder) to get the same menu in a window.
+Finder) to get the same menu in a window – or, while the settings window is open, to bring it to the
+front.
 
 The Shortcuts actions are in the Shortcuts app under *Apps → Wallglobe* and can run on a schedule
 with personal automations.

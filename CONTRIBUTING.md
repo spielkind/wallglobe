@@ -17,10 +17,18 @@ Xcode, or use the command line:
 ```sh
 swift build && swift test                # Xcode 26+ required
 swift run Wallglobe                      # run without bundling (no sandbox, no menu bar item: UI in a window)
-swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu as PNG files and quit (shows a few
-                                         # windows briefly; the terminal needs Screen Recording permission)
+swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu and the settings window as PNG
+                                         # files and quit (shows a few windows briefly; the terminal needs
+                                         # Screen Recording permission)
   [--source spotlight] [--market en-US]  # (fetches the feed into temporary folders, never changes
                                          #  the wallpaper or the app's settings)
+  [--sample <jpeg> [--title <text>]      # local images instead of the feed, no network; each further
+    [--caption <text>] [--credit <text>]]…  # sample adds a gallery shot (menu-2-*.png, …; at most 8
+                                         #  samples with Bing, 12 with Spotlight)
+  -AppleLanguages '(en)' -AppleLocale en_US  # English texts and dates for the README screenshots
+# e.g. the README screenshots, in one command:
+#   mkdir -p snapshots && swift run Wallglobe --snapshot snapshots --source bing --market en-US --sample photo.jpg --title "A title" --caption "A caption" --credit "© Someone" -AppleLanguages '(en)' -AppleLocale en_US
+swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
 scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
 scripts/verify-app.sh <app or zip>       # check a built app or release zip (build.sh runs it too)
@@ -28,9 +36,7 @@ uvx pre-commit@4.7.0 install             # gitleaks, typos, swift-format, action
 ```
 
 Code style is checked with `swift format lint --strict --recursive Sources Tests`
-(`swift format --in-place --recursive Sources Tests` fixes most issues). The tests cover feed
-parsing, hostile input, URL and file rules, the check schedule, favorites, rotation and dimming; they
-must not use the network, the real desktop or `~/Pictures` (use `TestSandbox` and `StubService`).
+(`swift format --in-place --recursive Sources Tests` fixes most issues).
 
 Texts are in English in the code and translated in `Resources/Localizable.xcstrings` (English,
 German). After adding or changing UI texts, run `scripts/strings.sh` and add the German translation
@@ -39,6 +45,51 @@ German). After adding or changing UI texts, run `scripts/strings.sh` and add the
 The app icon is an Icon Composer document (`Resources/AppIcon.icon`, editable in Xcode's Icon
 Composer); `scripts/build.sh` compiles it with `actool`, `scripts/make-icon.sh` renders
 `docs/images/icon.png` for the README.
+
+## Tests
+
+The tests (Swift Testing, `Tests/WallglobeTests`) cover the app's logic: feed parsing and hostile input,
+the network client (allowlist, redirects, size limits, HD fallback, cancellation – answered by a
+`URLProtocol` stub), URL and file rules, deleting only Wallglobe's own files, the check schedule, and
+the store end to end – setting wallpapers per display, the daily image and a user's choice or a feed
+switch superseding it, refresh failures with and without a network, sleep and wake, network changes,
+re-applying on new Spaces and displays, rotation, random picks offline, favorites, folder changes,
+dimming, previews, cleanup, data of earlier versions and the Shortcuts actions.
+
+They must not change anything outside temporary folders and settings: no network, never the real
+desktop (`TemporaryStoreTests` only reads the screens, as `WallpaperStore.temporary` does), no
+`~/Pictures`, no `UserDefaults.standard`, no login items, no windows or menu bar items. Use
+`TestSandbox` – its store runs on its own settings suite and folders, against made-up screens
+(`FakeDesktop`) and system events and schedulers of its own (`TestSystem`) – with `StubService` or
+`ScriptedService` for the network. The store gets these through `WallpaperStore.init` (`desktop`,
+`system`); the Shortcuts actions do their work in a static `run(_:)` that tests call with such a store.
+Tests that need real volumes (exFAT and FAT drives, another drive mounted in the same place) are opt-in:
+`WALLGLOBE_VOLUME_TESTS=<folder> swift test --filter VolumeTests` creates and mounts disk images of their
+own in that folder (not browsable, removed afterwards); normal runs and CI skip them.
+The exFAT/FAT code path (no `RENAME_EXCL`) is also tested without volumes: `FileTestSeams.withoutExclusiveRename`
+(a task-local) makes the code take it on any drive.
+A sandbox holds a lock on its folder until it is removed (like `WallpaperStore.temporary`), so a test run
+only clears away the leftovers of runs that have ended.
+
+CI measures line coverage and shows it per file and in total in the job summary; the covered lines
+are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
+`StatusItem`, `WallglobeApp` and `Snapshot`, SwiftUI views and AppKit glue checked with `--snapshot`
+instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
+in `.github/workflows/ci.yml` (`MIN`, currently 89 %). Keep it one to two points below the measured total
+(90.28 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
+when coverage goes up. What stays uncovered is mostly what only works in the running app: the login
+item, open and save panels, the Dock icon, opening Finder or the browser, the system's network monitor
+and setting the real desktop.
+
+Locally, with either build system (the test bundle is `.build/debug/WallglobePackageTests.xctest` with the
+native one, `.build/out/Products/Debug/WallglobeTests.xctest` with Swift Build):
+
+```sh
+swift test --enable-code-coverage
+xcrun llvm-cov report "$(find .build -path '*.xctest/Contents/MacOS/*' -type f -perm -u+x | head -1)" \
+  -instr-profile "$(find .build -name default.profdata | head -1)" \
+  -ignore-filename-regex='(\.build|Tests)/|(MenuView|StatusItem|WallglobeApp|Snapshot)\.swift$'
+```
 
 ## Pull requests
 
@@ -78,6 +129,12 @@ git switch main && git pull
 git tag -s vX.Y.Z -m "vX.Y.Z" origin/main
 git push origin vX.Y.Z
 ```
+
+Before tagging, check by hand on a Mac what the tests can't (the App Sandbox and real drives): with the
+release build installed (`scripts/build.sh install`), choose a folder on an external drive – an APFS one and
+an exFAT or FAT USB stick – with *Keep downloaded images* off. Set a few images, switch back to the newest
+and check that the older ones are cleaned up there, and that a file of your own with one of Wallglobe's
+names next to them stays untouched.
 
 The tag must be signed (`git tag -s`) and point to the merged commit on `main`; GitHub has to show
 it as *Verified*. Release tags are protected by a ruleset: only the maintainer can create them, and

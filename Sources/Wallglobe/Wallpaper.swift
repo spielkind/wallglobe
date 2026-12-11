@@ -51,7 +51,7 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
     /// up in file names, the URLs are fetched or opened.
     var isValid: Bool {
         Self.isValidDay(day) && !name.isEmpty && name == Self.slug(name) && !id.isEmpty && id.utf8.count <= Self.maxIDBytes
-            && [title, caption, credit ?? ""].allSatisfy { $0.count <= Self.maxTextLength }
+            && [title, caption, credit ?? ""].allSatisfy { $0.count <= Self.maxTextLength && $0.utf8.count <= Self.maxTextBytes }
             && WallpaperClient.isAllowed(uhdURL) && WallpaperClient.isAllowed(hdURL)
             && (thumbnailURL.map(WallpaperClient.isAllowed) ?? true)
             && (infoURL.map { WallpaperClient.webLink($0.absoluteString) != nil } ?? true)
@@ -59,6 +59,8 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
 
     static let maxIDBytes = 300
     static let maxTextLength = 500
+    /// Also in bytes: one character can carry any number of combining marks (megabytes of them).
+    static let maxTextBytes = 2000
 
     /// `yyyy-MM-dd`, a real calendar day between 2000 and 2199. Plain byte checks: this runs for every
     /// entry of the archive (thousands) when it is read.
@@ -99,7 +101,15 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
                 scalars.append(scalar)
             }
         }
-        return String(String(scalars).trimmingCharacters(in: .whitespaces).prefix(maxTextLength))
+        // Whole scalars up to the byte limit (a character piled up with marks loses the rest of them)
+        var limited = String.UnicodeScalarView()
+        var bytes = 0
+        for scalar in String(scalars).trimmingCharacters(in: .whitespaces).unicodeScalars {
+            bytes += UTF8.width(scalar)
+            guard bytes <= maxTextBytes else { break }
+            limited.append(scalar)
+        }
+        return String(String(limited).prefix(maxTextLength))
     }
 
     /// The same image with another day (Spotlight repeats keep the day they were first seen).

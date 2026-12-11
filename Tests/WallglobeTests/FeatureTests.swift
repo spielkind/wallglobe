@@ -100,17 +100,30 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
 }
 
 @MainActor struct TestSandbox {
-    let suite = "wallglobe-tests-\(UUID().uuidString)"
+    private static let prefix = "wallglobe-tests-"
+    /// Settings suite and folder share the run's UUID, so the folder's lock also protects the suite.
+    let suite: String
     let defaults: UserDefaults
-    let directory = FileManager.default.temporaryDirectory.appending(path: "wallglobe-tests-\(UUID().uuidString)")
+    let directory: URL
+    /// Held until `remove`: other test runs leave the sandbox alone, however long this one takes.
+    private let lock: Int32?
 
     init(defaults values: [String: Any] = [:]) {
-        Self.removeStalePreferenceFiles()
+        Self.removeLeftoversOfEarlierRuns()
+        let run = Self.prefix + UUID().uuidString
+        suite = run
+        directory = FileManager.default.temporaryDirectory.appending(path: run)
+        lock = WallpaperStore.lockRun(directory)
         defaults = UserDefaults(suiteName: suite)!
         // Set in the suite, not registered: registered defaults are shared by the whole test process.
         // Never touch the real desktop: no automatic changes unless a test asks for them.
         for (key, value) in ["autoChange": false].merging(values, uniquingKeysWith: { $1 }) { defaults.set(value, forKey: key) }
     }
+
+    /// Screens that exist only in the test: the real desktop is never read or changed.
+    let desktop = FakeDesktop()
+    /// Notifications, network changes and schedulers of the test's own.
+    let system = TestSystem()
 
     var library: Library { Library(directory: directory.appending(path: "support")) }
     var folder: URL { directory.appending(path: "Pictures", directoryHint: .isDirectory) }
@@ -120,18 +133,18 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
     }
 
     func store(client: any WallpaperService) -> WallpaperStore {
-        WallpaperStore(preferences: Preferences(defaults), library: library, client: client, folder: folder)
+        WallpaperStore(
+            preferences: Preferences(defaults), library: library, client: client, folder: folder, desktop: desktop, system: system.hooks)
     }
 
-    /// macOS sometimes writes an empty plist for a suite after it was removed; earlier runs' are deleted here.
-    private static func removeStalePreferenceFiles() {
-        let folder = URL.libraryDirectory.appending(path: "Preferences")
-        let files =
-            (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for file in files where file.lastPathComponent.hasPrefix("wallglobe-tests-") {
-            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-            if modified < Date.now.addingTimeInterval(-60) { try? FileManager.default.removeItem(at: file) }
-        }
+    /// macOS sometimes writes an empty plist for a suite after it was removed, and background work of a
+    /// store (a download, a cleanup) may write into a sandbox after it was removed; earlier runs' leftovers
+    /// are deleted here – like `WallpaperStore.temporary`'s, never a sandbox whose run still holds its lock.
+    private static func removeLeftoversOfEarlierRuns() {
+        let runs = FileManager.default.temporaryDirectory, tenMinutesAgo = Date.now.addingTimeInterval(-10 * 60)
+        WallpaperStore.removeStaleTemporaryData(prefix: prefix, suffix: "", in: runs, olderThan: tenMinutesAgo)
+        WallpaperStore.removeStaleTemporaryData(
+            prefix: prefix, suffix: ".plist", in: URL.libraryDirectory.appending(path: "Preferences"), olderThan: tenMinutesAgo, runs: runs)
     }
 
     func remove() {
@@ -139,7 +152,131 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: URL.libraryDirectory.appending(path: "Preferences/\(suite).plist"))
+        if let lock { close(lock) }
     }
+}
+
+/// A desktop of made-up screens: what the store sets is only remembered here.
+@MainActor final class FakeDesktop: DesktopEnvironment {
+    var screens: [DesktopScreen]
+    /// Display key → the picture shown.
+    var images: [String: URL] = [:]
+    /// Screens whose picture can't be set.
+    var failing: Set<String> = []
+    private(set) var changes = 0
+
+    init(names: [String] = ["Built-in Display"]) {
+        screens = []
+        setScreens(names)
+    }
+
+    func setScreens(_ names: [String]) {
+        screens = names.enumerated().map {
+            DesktopScreen(key: "display-\($0.offset)", number: CGDirectDisplayID($0.offset + 1), name: $0.element)
+        }
+    }
+
+    func imageURL(for screen: DesktopScreen) -> URL? { images[screen.key] }
+
+    func setImageURL(_ url: URL, for screen: DesktopScreen) throws {
+        if failing.contains(screen.key) { throw CocoaError(.fileWriteNoPermission) }
+        images[screen.key] = url
+        changes += 1
+    }
+
+    /// The file names on the screens, in screen order.
+    var shown: [String?] { screens.map { images[$0.key]?.lastPathComponent } }
+}
+
+/// A background activity the test runs by hand instead of the OS.
+final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable {
+    private var work: ((@escaping NSBackgroundActivityScheduler.CompletionHandler) -> Void)?
+    var deferring = false
+    private(set) var invalidated = false
+
+    override func schedule(_ block: @escaping (@escaping NSBackgroundActivityScheduler.CompletionHandler) -> Void) { work = block }
+    override var shouldDefer: Bool { deferring }
+    override func invalidate() { invalidated = true }
+
+    /// Runs the work once, like the OS would, and returns how it ended.
+    @MainActor func run() async -> NSBackgroundActivityScheduler.Result {
+        guard let work else { return .finished }
+        return await withCheckedContinuation { continuation in work { continuation.resume(returning: $0) } }
+    }
+}
+
+/// System events of a test's own: notifications on private centers, network changes it sends, schedulers
+/// it runs.
+@MainActor final class TestSystem {
+    let workspace = NotificationCenter()
+    let app = NotificationCenter()
+    private let network: AsyncStream<(satisfied: Bool, usable: Bool)>
+    private let networkInput: AsyncStream<(satisfied: Bool, usable: Bool)>.Continuation
+    private(set) var schedulers: [String: ManualScheduler] = [:]
+    private var networkSent = 0
+    /// Network changes the store has handled: it asked for the next one.
+    private(set) var networkHandled = 0
+    /// Runs right after the store handled a network change, before anything else on the main actor.
+    var afterNetworkChange: (() -> Void)?
+
+    init() { (network, networkInput) = AsyncStream.makeStream() }
+
+    var hooks: SystemHooks {
+        SystemHooks(
+            workspaceNotifications: workspace, appNotifications: app,
+            network: { [weak self, network] in
+                AcknowledgedNetwork(base: network) { [weak self] in
+                    guard let self else { return }
+                    networkHandled += 1
+                    afterNetworkChange?()
+                }
+            },
+            makeScheduler: { [weak self] identifier in
+                let scheduler = ManualScheduler(identifier: identifier)
+                self?.schedulers[identifier.components(separatedBy: ".").last ?? identifier] = scheduler
+                return scheduler
+            })
+    }
+
+    func post(_ name: Notification.Name) { workspace.post(name: name, object: nil) }
+    func network(satisfied: Bool, usable: Bool) {
+        networkSent += 1
+        networkInput.yield((satisfied, usable))
+    }
+
+    /// Waits until the store has handled every network change sent so far.
+    func networkChangesHandled() async -> Bool { await eventually { networkHandled == networkSent } }
+}
+
+/// The network changes, telling the test when the store has handled one: the store's loop asks for the
+/// next change on the main actor right after it handled the previous one.
+struct AcknowledgedNetwork: AsyncSequence {
+    typealias Element = (satisfied: Bool, usable: Bool)
+    typealias Failure = Never
+    let base: AsyncStream<Element>
+    let handled: @MainActor () -> Void
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var base: AsyncStream<Element>.Iterator
+        let handled: @MainActor () -> Void
+        var started = false
+
+        mutating func next(isolation actor: isolated (any Actor)?) async -> Element? {
+            if started { acknowledge() }
+            started = true
+            return await base.next(isolation: actor)
+        }
+
+        /// Synchronously, on the store's main actor.
+        private func acknowledge() {
+            let handled = handled
+            MainActor.assumeIsolated { handled() }
+        }
+
+        mutating func next() async -> Element? { await next(isolation: nil) }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator { AsyncIterator(base: base.makeAsyncIterator(), handled: handled) }
 }
 
 nonisolated func sample(_ name: String, day: String = "2026-12-09") -> Wallpaper {
@@ -204,12 +341,15 @@ nonisolated final class Gate: @unchecked Sendable {
 
 @Suite struct PlanTests {
     @Test func cleanupKeepsFavoritesShownAndReplacedFiles() {
-        let owned = ["/p/fav.jpg": "1:1", "/p/old.jpg": "1:2", "/p/replaced.jpg": "1:3", "/p/shown.jpg": "1:4", "/p/link.jpg": "1:5"]
+        let owned = [
+            "/p/fav.jpg": "V/1/0.0", "/p/old.jpg": "V/2/0.0", "/p/replaced.jpg": "V/3/0.0", "/p/shown.jpg": "V/4/0.0",
+            "/p/link.jpg": "V/5/0.0", "/p/legacy.jpg": "1:6", "/p/unknown.jpg": "-/7/0.0",
+        ]
         let removable = Plan.removableFiles(
             owned: owned, keepNames: ["fav.jpg"], keepPaths: ["/p/shown.jpg"],
-            identity: { $0.lastPathComponent == "replaced.jpg" ? "9:9" : owned[$0.path] },
+            identity: { $0.lastPathComponent == "replaced.jpg" ? "V/9/0.0" : owned[$0.path] },
             isOwnFile: { $0.lastPathComponent != "link.jpg" })
-        #expect(removable == ["/p/old.jpg"])
+        #expect(removable == ["/p/old.jpg"], "never on an earlier version's record or one of a volume without a UUID")
     }
 
     @Test func randomPicksAvoidWhatIsShownAndDifferPerDisplay() {
@@ -406,7 +546,7 @@ nonisolated final class Gate: @unchecked Sendable {
         store.toggleFavorite(old)
         await store.cleanUpAndWait()
         #expect(FileManager.default.fileExists(atPath: file.path), "kept while the picture is incomplete")
-        #expect(store.ownedFiles.files[file.standardizedFileURL.path(percentEncoded: false)] != nil)
+        #expect(store.ownedFiles.files[Desktop.canonicalPath(file)] != nil)
     }
 }
 
@@ -530,6 +670,20 @@ extension DownloadTests {
         #expect(store.current?.name == "archived" && store.canShowOlder && !store.canShowNewer)
         store.select(offset: 1)
         #expect(store.current?.name == "fav")
+    }
+
+    @Test func thePreviewFollowsTheImageOfTheDay() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store(feed: [sample("a", day: "2026-12-11"), sample("b", day: "2026-12-10")])
+        store.dryRun = true  // never the real desktop
+        await store.refreshAndWait(force: true)
+        store.toggleFavorite(sample("fav"))
+        store.show(.favorites)
+        try #require(store.current?.name == "fav")
+
+        #expect(await store.applyNewest())
+        #expect(store.collection == .recent && store.current?.id == store.history.first?.id && store.current?.name == "a")
     }
 }
 
@@ -814,7 +968,7 @@ extension DownloadTests {
         let locked = "wallglobe-unbundled-\(UUID().uuidString)"
         let kept = [running, locked, "wallglobe-unbundled-mine", "wallglobe-snapshot-\(UUID().uuidString)"]
         let twoDaysAgo = Date.now.addingTimeInterval(-2 * 24 * 60 * 60)
-        #expect(WallpaperStore.lockRun(dir.appending(path: locked)))
+        #expect(WallpaperStore.lockRun(dir.appending(path: locked)) != nil)
         for name in [stale] + kept {
             try? FileManager.default.createDirectory(at: dir.appending(path: name), withIntermediateDirectories: false)
             guard name != running else { continue }
@@ -846,7 +1000,7 @@ extension DownloadTests {
 }
 
 @Suite @MainActor struct OwnedFilesTests {
-    func key(_ url: URL) -> String { url.standardizedFileURL.path(percentEncoded: false) }
+    func key(_ url: URL) -> String { Desktop.canonicalPath(url) }
 
     @Test func theRecordIsOnDiskWhenTheFileHasItsName() async throws {
         let sandbox = TestSandbox()
