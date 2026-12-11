@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let store: WallpaperStore = {
         #if DEBUG
             if let request = Snapshot.request { return Snapshot.makeStore(request) }
+            if UICheck.isRequested { return .temporary(name: "ui-check") }
         #endif
         // A bare executable (`swift run`) has no bundle identifier and isn't the installed app: it runs on
         // temporary settings and folders and never changes the desktop or the login item
@@ -39,6 +40,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
             if Snapshot.runIfRequested(store) { return }
+            if UICheck.isRequested {
+                UICheck.run(store) { [weak self] in
+                    self?.showSettings()
+                    return self?.settingsWindow
+                }
+                return
+            }
         #endif
         if Bundle.main.bundleIdentifier != nil {
             statusItem = StatusItemController(store: store) { [weak self] in self?.showSettings() }
