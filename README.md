@@ -131,7 +131,8 @@ the day, a random wallpaper, refresh, settings and quit.
 
 Don't see the icon? On Macs with a notch, icons that don't fit are hidden behind it, and macOS 26
 can hide apps under *System Settings → Menu Bar*. Open Wallglobe again (Spotlight, Launchpad or
-Finder) to get the same menu in a window.
+Finder) to get the same menu in a window – or, while the settings window is open, to bring it to the
+front.
 
 The Shortcuts actions are in the Shortcuts app under *Apps → Wallglobe* and can run on a schedule
 with personal automations.

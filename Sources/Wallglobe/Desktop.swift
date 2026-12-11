@@ -12,6 +12,8 @@ nonisolated enum FileTestSeams {
     @TaskLocal static var failMetadataCopy = false
     /// Tests act here: right after a file was put back by copying (`putBack`), before its original goes.
     @TaskLocal static var afterExclusiveCopy: (@Sendable () -> Void)?
+    /// Tests hold the check of downloaded images here (off the main actor, see `WallpaperStore.reservedCachedFile`).
+    @TaskLocal static var beforeCachedImageCheck: (@Sendable () async -> Void)?
 }
 
 /// Where downloaded images live and how they're put on the desktop.

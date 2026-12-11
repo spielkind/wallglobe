@@ -499,6 +499,31 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path))
     }
 
+    /// Whether an image is downloaded already is checked off the main actor (a network drive may hang):
+    /// the menu keeps working meanwhile, and a cleanup that runs then leaves the files being checked alone.
+    @Test func checkingForADownloadedImageDoesntBlockTheMainActor() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        try await favoriteDownloaded(sandbox, old)
+        let store = sandbox.store(feed: [sample("a")])
+        store.toggleFavorite(old)  // no longer needed: the cleanup would delete it
+        let gate = Gate()
+        let check = Task {
+            await FileTestSeams.$beforeCachedImageCheck.withValue({ await gate.wait() }) {
+                await store.ensureDownloaded(old, anySize: true)
+            }
+        }
+        // The main actor goes on while the check is held
+        try #require(await eventually { gate.isWaiting })
+        await store.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path), "being checked: not deleted")
+        gate.open()
+        #expect(await check.value == sandbox.file(old))
+        await store.cleanUpAndWait()
+        #expect(Desktop.isMissing(sandbox.file(old)), "then cleaned up as usual")
+    }
+
     /// A file that can't be looked at right now (no access, an I/O error) is unknown: its record stays.
     @Test func aRecordIsntForgottenWhenItsFileCantBeOpened() async throws {
         let sandbox = TestSandbox(defaults: ["keepArchive": false])
@@ -688,6 +713,18 @@ nonisolated final class Once: @unchecked Sendable {
         #expect(try Data(contentsOf: dir.appending(path: "notes.txt")) == Data("the user's notes".utf8))
         #expect(try Data(contentsOf: staged) == Data("the user's notes".utf8), "the original is kept")
         #expect(try names() == ["notes.txt", Desktop.trashName])
+    }
+
+    /// A "recovered" copy with the same content counts as a copy that is there already.
+    @Test func anIdenticalRecoveredCopyIsntMadeAgain() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let trash = dir.appending(path: Desktop.trashName)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data("theirs".utf8).write(to: dir.appending(path: "notes.txt"))
+        try Data("the user's notes".utf8).write(to: dir.appending(path: "notes (recovered 2026-12-01 10.00.00).txt"))
+        try Data("the user's notes".utf8).write(to: trash.appending(path: "notes.txt.\(UUID().uuidString)"))
+        await FileTestSeams.$withoutExclusiveRename.withValue(true) { await Desktop.recoverTrash(in: dir) }
+        #expect(try names() == ["notes.txt", "notes (recovered 2026-12-01 10.00.00).txt", Desktop.trashName])
     }
 
     @Test func leftoversInTheTrashArePutBackByCopying() async throws {

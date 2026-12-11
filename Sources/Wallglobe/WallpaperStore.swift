@@ -210,6 +210,8 @@ final class WallpaperStore {
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     /// Files being deleted by the cleanup (off the main actor); downloads and writes wait for it.
     @ObservationIgnored private var deletion: Task<Set<String>, Never>?
+    /// Files being checked off the main actor (`reservedCachedFile`), with how many checks: never deleted meanwhile.
+    @ObservationIgnored private var checking: [String: Int] = [:]
     /// Files that got their name since the cleanup's last scan started (see `runCleanUp`).
     @ObservationIgnored private var publishedSinceScan: Set<String> = []
     /// Watches for the network coming back: a background check that found none is retried then.
@@ -1253,28 +1255,36 @@ final class WallpaperStore {
 
     // MARK: Files
 
-    /// `anySize`: an HD copy is good enough (offline features), otherwise UHD is preferred when enabled.
-    /// On the main actor where it must not interleave with the cleanup's deletion (`ensureDownloaded`);
-    /// elsewhere `cachedFileInBackground`.
-    private func cachedFile(for wallpaper: Wallpaper, uhd: Bool) -> URL? {
-        // Only complete regular files, never a link or folder someone put there under that name
-        let owned = ownedFiles.files
-        return cachedFileCandidates(for: wallpaper, uhd: uhd).first { Desktop.isCachedImage($0, recorded: owned[Self.ownedKey($0)]) }
-    }
-
+    /// Where a downloaded image may be. `uhd: false`: an HD copy is good enough (offline features), and UHD
+    /// satisfies an HD request, not the other way round.
     private func cachedFileCandidates(for wallpaper: Wallpaper, uhd: Bool) -> [URL] {
-        // UHD satisfies an HD request, not the other way round
         (uhd ? [wallpaper.fileName(uhd: true)] : wallpaper.fileNames.reversed()).map { folder.appending(path: $0) }
     }
 
-    /// `cachedFile`, checked off the main thread (the folder may be on a network drive).
+    /// The downloaded image – only a complete regular file, never a link or folder someone put there under
+    /// that name – checked off the main thread (the folder may be on a network drive).
     private func cachedFileInBackground(for wallpaper: Wallpaper, uhd: Bool) async -> URL? {
         await Self.firstCachedImage(cachedFileCandidates(for: wallpaper, uhd: uhd), owned: ownedFiles.files)
     }
 
     @concurrent
     nonisolated private static func firstCachedImage(_ candidates: [URL], owned: [String: String]) async -> URL? {
-        candidates.first { Desktop.isCachedImage($0, recorded: owned[ownedKey($0)]) }
+        await FileTestSeams.beforeCachedImageCheck?()
+        return candidates.first { Desktop.isCachedImage($0, recorded: owned[ownedKey($0)]) }
+    }
+
+    /// `cachedFileInBackground` with the candidates reserved meanwhile, so the cleanup leaves them alone (see `checking`).
+    private func reservedCachedFile(for wallpaper: Wallpaper, uhd: Bool) async -> URL? {
+        let candidates = cachedFileCandidates(for: wallpaper, uhd: uhd)
+        let keys = candidates.map(Self.ownedKey)
+        for key in keys { checking[key, default: 0] += 1 }
+        defer {
+            for key in keys {
+                checking[key, default: 1] -= 1
+                if checking[key] == 0 { checking[key] = nil }
+            }
+        }
+        return await Self.firstCachedImage(candidates, owned: ownedFiles.files)
     }
 
     @concurrent
@@ -1296,13 +1306,14 @@ final class WallpaperStore {
     }
 
     /// `forPreview`: stops when the waiting preview is cancelled (the menu closed) and nothing else needs it.
-    private func ensureDownloaded(
+    func ensureDownloaded(
         _ wallpaper: Wallpaper, automatic: Bool = false, anySize: Bool = false, quiet: Bool = false, forPreview: Bool = false
     ) async -> URL? {
+        // Reserved before any deletion can start (right after waiting for one), then checked off the main actor
         await waitForDeletion()
         let uhd = uhd
-        if anySize, let file = cachedFile(for: wallpaper, uhd: false) { return file }
-        if let file = cachedFile(for: wallpaper, uhd: uhd) { return file }
+        if anySize, let file = await reservedCachedFile(for: wallpaper, uhd: false) { return file }
+        if let file = await reservedCachedFile(for: wallpaper, uhd: uhd) { return file }
         let key = "\(wallpaper.id)-\(uhd)"
         var download: Download
         // A cancelled download that hasn't ended yet is not joined
@@ -1337,7 +1348,8 @@ final class WallpaperStore {
             download = successor
         }
         // 4K wanted but not available (offline): an HD copy on disk is better than nothing
-        return cachedFile(for: wallpaper, uhd: false)
+        await waitForDeletion()
+        return await reservedCachedFile(for: wallpaper, uhd: false)
     }
 
     /// A preview stopped waiting for a download: the last one cancels it, unless something else needs it.
@@ -1502,7 +1514,9 @@ final class WallpaperStore {
             let keepPaths = Set(
                 (inUse + inUse.map { variant($0, Desktop.dimmedName) } + inUse.map { variant($0, Desktop.undimmedName) })
                     .map { Desktop.canonicalPath(URL(filePath: $0)) })
-            let candidates = ownedFiles.files.filter { writers[$0.key] == nil && !publishedSinceScan.contains($0.key) }
+            let candidates = ownedFiles.files.filter {
+                writers[$0.key] == nil && checking[$0.key] == nil && !publishedSinceScan.contains($0.key)
+            }
             for path in Plan.removableFiles(
                 owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths,
                 identity: { scan.identities[$0.path(percentEncoded: false)] }, isOwnFile: { Desktop.isOwnFileName($0.lastPathComponent) })

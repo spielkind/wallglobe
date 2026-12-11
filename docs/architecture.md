@@ -334,9 +334,10 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   is found when the preview is loaded). The file checks that could hang on a network drive whose server
   is gone are made off the main actor, too: re-applying on a Space switch or display change (whether the
   stored images are still Wallglobe's and what the screens show may be replaced), looking for a preview's
-  file when the menu opens, finding favorites to download and the file for Shortcuts. Only
-  `ensureDownloaded` still checks its (at most two) files on the main actor, right after waiting for the
-  cleanup: a suspension there would let a deletion start in between.
+  file when the menu opens, finding favorites to download and the file for Shortcuts, and whether an
+  image is downloaded already (`ensureDownloaded`, also for the HD fallback). For that last one, right after
+  waiting for a running deletion, the candidate files are reserved (`checking`), so a cleanup starting
+  while the check is suspended leaves them alone.
 - **Parsers and the client** are `nonisolated` value types (`Sendable`); pure helpers in `Desktop`
   are `nonisolated`.
 

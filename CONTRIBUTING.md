@@ -76,7 +76,7 @@ are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only
 `StatusItem`, `WallglobeApp` and `Snapshot`, SwiftUI views and AppKit glue checked with `--snapshot`
 instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 89 %). Keep it one to two points below the measured total
-(90.08 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
+(90.07 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: the login
 item, open and save panels, the Dock icon, opening Finder or the browser, the system's network monitor
 and setting the real desktop.
