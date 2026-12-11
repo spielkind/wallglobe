@@ -237,13 +237,12 @@ private struct Gallery: View {
                     .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
             } else {
                 Button("Set as Wallpaper") { store.applyCurrent() }
-                    // The visible title is short (German drops the verb); VoiceOver reads the whole action
-                    .accessibilityLabel(String(localized: "Set as Wallpaper (accessibility)", defaultValue: "Set as Wallpaper"))
+                    // The visible title is short (German drops the verb); VoiceOver reads the whole action. A key of
+                    // its own that is its English text: an "en" translation would add an en.lproj to the app,
+                    // which then lacks the Siri phrases
+                    .accessibilityLabel(Text("Set as wallpaper"))
                     // Voice Control: the visible title as well as the full one
-                    .accessibilityInputLabels([
-                        Text("Set as Wallpaper"),
-                        Text(String(localized: "Set as Wallpaper (accessibility)", defaultValue: "Set as Wallpaper")),
-                    ])
+                    .accessibilityInputLabels([Text("Set as Wallpaper"), Text("Set as wallpaper")])
                     .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                     .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)

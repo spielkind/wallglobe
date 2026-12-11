@@ -751,18 +751,12 @@
         }
       }
     },
-    "Set as Wallpaper (accessibility)": {
+    "Set as wallpaper": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
             "value": "Als Hintergrundbild festlegen"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Set as Wallpaper"
           }
         }
       }
