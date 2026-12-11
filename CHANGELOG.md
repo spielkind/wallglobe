@@ -25,6 +25,18 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - *Set Image of the Day* now also shows that image in the gallery.
 - The Homebrew cask uses `postflight_steps` instead of the deprecated `postflight` block, so `brew` no longer
   warns about it.
+- With *Keep downloaded images* off, a file of yours on another drive mounted where Wallglobe's folder had
+  been (e.g. a second stick with the same name) could be deleted if it had the same name and file number as
+  one of Wallglobe's images. Files are now recognised by the drive's UUID, file number and creation time.
+- A folder on an exFAT or FAT drive (most USB sticks) works: no image could be saved there before.
+- A damaged favorites or history file, or favorites a newer version doesn't accept, no longer get their
+  images deleted: nothing is cleaned up while they can't be read completely, and favorites that aren't
+  accepted stay in the file.
+- A Bing entry dated far in the future no longer stops the automatic checks until that date.
+- Feed texts are also limited in bytes, and Bing histories to 8 images, so the stored lists can't grow
+  too large to be read; only the newest 3 set-aside copies of a damaged list are kept.
+- Switching Spaces and loading the menu's previews check files in the background, so a folder on a
+  network drive that stopped responding no longer freezes them.
 - German: corrected thirteen translations with wrong words (such as the folder setting and several
   help texts).
 

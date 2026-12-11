@@ -72,8 +72,10 @@ left alone.
 
 Downloads are written to a temporary file and moved into place only if no file of that name exists
 – Wallglobe never overwrites a file. It only deletes files it downloaded itself: it records each one
-with its file identity in a record that is on disk before the file gets its name (if that fails, the
-file isn't written), so a file you put at the same path later is never deleted. While that record can't
+with its file identity (the drive's UUID, the file number and its creation time) in a record that is on
+disk before the file gets its name (if that fails, the file isn't written), so a file you put at the same
+path later is never deleted – also not on another drive mounted in the same place. While a history or
+the favorites can't be read completely, nothing is deleted either. While that record can't
 be read, nothing is deleted. Before deleting, it moves the
 file into a private folder next to it and checks it there; a file that took its place meanwhile is
 put back untouched (under a "recovered" name if its name is taken again), and anything a crash left

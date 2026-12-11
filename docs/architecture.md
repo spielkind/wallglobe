@@ -111,12 +111,15 @@ classDiagram
 |---|---|---|
 | Endpoint | `www.bing.com/HPImageArchive.aspx?format=js&n=8&mkt=<market>` | `fd.api.iris.microsoft.com/v4/api/selection?placement=88000820&bcnt=4&country=<CC>&locale=<market>` |
 | Images | `www.bing.com/th?id=<asset>_UHD.jpg` / `_1920x1080.jpg` / `_1280x768.jpg` (preview) | `res.public.onecdn.static.microsoft/…_3840x2160.jpg` |
-| History | the last 8 days, replaced on each fetch | 4 random images per fetch, merged, newest first, capped at 12 |
+| History | the last 8 days, replaced on each fetch (capped at 8) | 4 random images per fetch, merged, newest first, capped at 12 |
 | New images | once a day at the market's midnight | whenever fetched (Wallglobe fetches once a day) |
 | Parsing | `Bing.parse` | `Spotlight.parse`: each item is a JSON document *inside a string*, decoded twice |
 
 Both parsers decode each entry on its own and drop the ones they can't use (wrong types, missing fields,
-implausible dates, non-HTTPS or foreign image hosts, duplicates) instead of failing the whole feed. A
+implausible dates, Bing entries starting more than 36 hours from now – one would postpone the next check
+until then –, non-HTTPS or foreign image hosts, duplicates) instead of failing the whole feed. Texts are
+made one line without control characters or direction overrides and limited to 500 characters *and*
+2,000 bytes (one character can carry any number of combining marks). A
 feed with no usable entry at all counts as a failed check, so the stored history is kept. "Learn more"
 links are only kept if they are `https` (`WallpaperClient.webLink`).
 
@@ -226,8 +229,8 @@ sequenceDiagram
         C-->>C: fallback GET HD (only if sizes differ, not after cancellation)
         C-->>S: data, gotUHD
         S->>FS: write .partial (off the main actor)
-        S->>S: record path + file identity (dev:inode) of the .partial in owned-files.json (flushed to disk)
-        S->>FS: renamex_np(RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity)
+        S->>S: record path + file identity (volume UUID, file number, creation time) of the .partial in owned-files.json (flushed to disk)
+        S->>FS: rename without replacing (RENAME_EXCL; on exFAT/FAT over an O_EXCL placeholder) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity)
     end
     S->>S: automatic: same feed & auto-change still on? · still the latest apply?
     opt Dim in Dark Mode
@@ -328,7 +331,12 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   `Library` writes its JSON files on a serial background queue; reads wait for pending writes.
   `OwnedFiles` flushes its record on a queue of its own, in the order of the changes, so library reads
   never wait for a flush. The UI reads no files while drawing (e.g. whether a Spotlight preview needs a download
-  is found when the preview is loaded).
+  is found when the preview is loaded). The file checks that could hang on a network drive whose server
+  is gone are made off the main actor, too: re-applying on a Space switch or display change (whether the
+  stored images are still Wallglobe's and what the screens show may be replaced), looking for a preview's
+  file when the menu opens, finding favorites to download and the file for Shortcuts. Only
+  `ensureDownloaded` still checks its (at most two) files on the main actor, right after waiting for the
+  cleanup: a suspension there would let a deletion start in between.
 - **Parsers and the client** are `nonisolated` value types (`Sendable`); pure helpers in `Desktop`
   are `nonisolated`.
 
@@ -363,8 +371,8 @@ flowchart TB
 | Data | Where | Notes |
 |---|---|---|
 | Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch (without UI and without mounting volumes) and refreshed when stale; if it fails the app falls back to the default, says so and tries again when a volume is mounted or the Mac wakes up. Each security scope that is started is stopped exactly once, never while it is the folder in use |
-| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON is set aside as `.broken-<time>` |
-| Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
+| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there once (the newest 3 copies per file are kept). Bing histories keep at most 8 images (what the feed serves), Spotlight's 12 |
+| Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. Entries this version doesn't accept (e.g. an image host that is no longer allowed) stay in the file when it is saved and keep their images, without being shown. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
 | Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
 | State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `lastRotation` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests |
@@ -373,11 +381,12 @@ flowchart TB
 
 **Cleanup** (only with *Keep downloaded images* off; after applying and after the history changed)
 deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at
-that path still has the recorded identity (`dev:inode`, so a file the user put there later is never
-touched), is a regular file with Wallglobe's naming scheme (including the `_dim.heic` variants), is in
+that path still has the recorded identity (`<volume UUID>/<file number>/<creation time>`, so a file the user
+put there later is never touched – also not on another drive mounted at the same place, where device and
+file numbers repeat), is a regular file with Wallglobe's naming scheme (including the `_dim.heic` variants), is in
 no history of any feed and not a favorite, isn't shown on a screen now and isn't one of the last 16
 applied images (inactive Spaces may still show them). Deleting runs off the main actor: each file is
-moved (`renameatx_np` with `RENAME_EXCL`, relative to the open folder) into a private `.wallglobe-trash`
+moved (`renameatx_np` with `RENAME_EXCL`, relative to the open folder; see below for exFAT and FAT) into a private `.wallglobe-trash`
 folder next to it as `<name>.<UUID>` (created `0700` and required to be private – except on volumes
 that ignore ownership, such as exFAT and FAT drives, where any real folder is used; never followed if it is
 a link, removed again once empty or if created but unusable) and its identity is checked *there* – only
@@ -385,7 +394,16 @@ then is it removed with `unlinkat`. A file that took the name between the check 
 untouched – under `<name> (recovered <time>).<ext>` if its name is taken again. At launch, anything a
 crash left in the trash is put back the same way; nothing in it is ever deleted. Nothing is ever removed
 recursively, so a folder or link put there meanwhile is never removed. Nothing is deleted while a history or the favorites can't be read (they
-might name the file), while the record of owned files can't be read or while an image is being set.
+might name the file) – or could only be read in part this session, or were set aside and their `.broken-*`
+copy is still there – while the record of owned files can't be read or while an image is being set.
+Identities recorded before 0.4.0 (`<device>:<file number>`) never allow a deletion: device numbers are handed
+out again per mount. Such an entry is upgraded once its file is found unchanged on the startup disk (the
+volume of the app's data, which can't be swapped while the app runs); elsewhere it only marks the file as
+Wallglobe's for using it.
+exFAT and FAT drives have no `RENAME_EXCL`: there the new name is first reserved with an empty file
+(`O_EXCL`, which fails if anything has that name), and the file is renamed over it only while it is still
+that placeholder. These drives keep no owners or permissions, so any process could change their files
+anyway; the placeholder keeps the user's files and Wallglobe's other writers from being replaced.
 Entries whose file is gone or another one are forgotten – unless the file is being written right now or got
 its name while the scan ran. "Gone" needs `ENOENT` in a folder that can be opened: entries in a folder that
 is unavailable (unmounted volume, no access, I/O error) are kept. The record is only written when it

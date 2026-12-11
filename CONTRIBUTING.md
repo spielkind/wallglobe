@@ -23,8 +23,8 @@ swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu and th
   [--source spotlight] [--market en-US]  # (fetches the feed into temporary folders, never changes
                                          #  the wallpaper or the app's settings)
   [--sample <jpeg> [--title <text>]      # local images instead of the feed, no network; each further
-    [--caption <text>] [--credit <text>]]…  # sample adds a gallery shot (menu-2-*.png, …; at most 12
-                                         #  samples with Spotlight)
+    [--caption <text>] [--credit <text>]]…  # sample adds a gallery shot (menu-2-*.png, …; at most 8
+                                         #  samples with Bing, 12 with Spotlight)
   -AppleLanguages '(en)' -AppleLocale en_US  # English texts and dates for the README screenshots
 swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
@@ -61,6 +61,9 @@ desktop (`TemporaryStoreTests` only reads the screens, as `WallpaperStore.tempor
 (`FakeDesktop`) and system events and schedulers of its own (`TestSystem`) – with `StubService` or
 `ScriptedService` for the network. The store gets these through `WallpaperStore.init` (`desktop`,
 `system`); the Shortcuts actions do their work in a static `run(_:)` that tests call with such a store.
+Tests that need real volumes (exFAT and FAT drives, another drive mounted in the same place) are opt-in:
+`WALLGLOBE_VOLUME_TESTS=<folder> swift test --filter VolumeTests` creates and mounts disk images of their
+own in that folder (not browsable, removed afterwards); normal runs and CI skip them.
 A sandbox holds a lock on its folder until it is removed (like `WallpaperStore.temporary`), so a test run
 only clears away the leftovers of runs that have ended.
 
@@ -69,7 +72,7 @@ are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only
 `StatusItem`, `WallglobeApp` and `Snapshot`, SwiftUI views and AppKit glue checked with `--snapshot`
 instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 87 %). Keep it one to two points below the measured total
-(88.98 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
+(88.35 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: the login
 item, open and save panels, the Dock icon, opening Finder or the browser, the system's network monitor
 and setting the real desktop.

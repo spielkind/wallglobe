@@ -6,8 +6,8 @@
     /// [--sample <jpeg> [--title <text>] [--caption <text>] [--credit <text>]]…` renders the menu (gallery)
     /// and the settings window to PNG files and quits. With `--sample` the gallery shows the given local
     /// images instead of the feed (no network); each further sample gets a gallery shot of its own (at most
-    /// 12 with Spotlight, as many as its gallery keeps). Runs on temporary settings and folders – nothing of
-    /// the real app is touched, and the desktop isn't changed.
+    /// 8 with Bing, 12 with Spotlight, as many as the gallery keeps). Runs on temporary settings and folders
+    /// – nothing of the real app is touched, and the desktop isn't changed.
     enum Snapshot {
         struct Request {
             let directory: URL
@@ -61,15 +61,15 @@
             guard valid, let directory = value("--snapshot"), !directory.isEmpty,
                 let source = Source(rawValue: value("--source") ?? "bing"),
                 WallpaperClient.markets.contains(market),
-                // The gallery keeps only that many Spotlight images: further shots would repeat
-                source != .spotlight || samples.count <= WallpaperStore.spotlightHistoryLimit
+                // The gallery keeps only that many images: further shots would repeat
+                samples.count <= WallpaperStore.historyLimit(source)
             else {
                 FileHandle.standardError.write(
                     Data(
                         """
                         usage: Wallglobe --snapshot <dir> [--source bing|spotlight] [--market \(WallpaperClient.markets.joined(separator: "|"))]
                                          [--sample <jpeg> [--title <text>] [--caption <text>] [--credit <text>]]…
-                               (at most \(WallpaperStore.spotlightHistoryLimit) samples with --source spotlight)
+                               (at most \(WallpaperStore.historyLimit(.bing)) samples with Bing, \(WallpaperStore.historyLimit(.spotlight)) with Spotlight)
 
                         """.utf8))
                 exit(64)  // EX_USAGE

@@ -329,11 +329,20 @@ nonisolated enum Bing {
         return f
     }()
 
-    /// Returns the usable images (possibly none); malformed or duplicate entries are skipped.
-    static func parse(_ data: Data) -> [Wallpaper] {
+    /// Entries starting later than this are dropped: the next check is planned after the newest start, so
+    /// one misdated entry would stop the automatic checks until then.
+    static let maxFutureStart: TimeInterval = 36 * 60 * 60
+
+    /// Returns the usable images (possibly none); malformed, duplicate or future entries are skipped.
+    static func parse(_ data: Data, now: Date = .now) -> [Wallpaper] {
         guard let feed = try? JSONDecoder().decode(Feed.self, from: data) else { return [] }
         var seen = Set<String>()
         return feed.images.compactMap(\.value).compactMap { img -> Wallpaper? in
+            let start = start(fullStartDate: img.fullstartdate, startDate: img.startdate)
+            if let start, start > now.addingTimeInterval(maxFutureStart) {
+                log.notice("Skipped a Bing entry dated in the future: \(start, privacy: .public)")
+                return nil
+            }
             // urlbase: "/th?id=OHR.TempleApollo_DE-DE5931597426"
             guard let day = day(fullStartDate: img.fullstartdate, startDate: img.startdate),
                 let imageID = URLComponents(string: img.urlbase)?.queryItems?.first(where: { $0.name == "id" })?.value
@@ -347,7 +356,7 @@ nonisolated enum Bing {
                 source: .bing, id: "bing-\(imageID)", name: Wallpaper.slug(String(name)),
                 title: Wallpaper.cleanText(img.title ?? caption), caption: caption, credit: credit,
                 infoURL: WallpaperClient.webLink(img.copyrightlink), day: day,
-                published: start(fullStartDate: img.fullstartdate, startDate: img.startdate),
+                published: start,
                 uhdURL: image("_UHD.jpg"), hdURL: image("_1920x1080.jpg"), thumbnailURL: image("_1280x768.jpg")
             )
             return wallpaper.isValid && seen.insert(wallpaper.id).inserted ? wallpaper : nil

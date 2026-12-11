@@ -29,12 +29,19 @@ final class Library {
     private var archiveCache: [Wallpaper]?
     /// Names of the files whose last read failed although they exist.
     private var unreadable: Set<String> = []
+    /// Names of the files read this session that had entries that couldn't be decoded, or were set aside.
+    private var incomplete: Set<String> = []
+    /// Favorites this version doesn't accept: kept in the file, never shown (see `StoredList.retained`).
+    private var retainedFavorites: [Wallpaper] = []
 
     init(directory: URL = Library.defaultDirectory) { self.directory = directory }
 
-    /// The favorites or a history could not be read: what is in memory may be incomplete, so nothing
-    /// may be deleted because it seems to be in none of them.
-    var hasUnreadableLists: Bool { unreadable.contains { $0 != Self.archiveName } }
+    /// The favorites or a history could not be read, or not completely: what is in memory may be
+    /// incomplete, so nothing may be deleted because it seems to be in none of them.
+    var hasUnreadableLists: Bool { unreadable.union(incomplete).contains { $0 != Self.archiveName } }
+
+    /// The files of favorites this version doesn't accept – kept, like those of any favorite.
+    var retainedFileNames: Set<String> { Set(retainedFavorites.flatMap(\.allFileNames)) }
 
     func history(source: Source, market: String) -> [Wallpaper] { read(historyFile(source, market)) ?? [] }
 
@@ -46,20 +53,30 @@ final class Library {
     /// `nil` if the folder or one of them can't be read.
     func allHistories() -> [Wallpaper]? { Self.readHistories(in: directory) }
 
-    /// `allHistories` for any thread.
-    nonisolated static func readHistories(in directory: URL) -> [Wallpaper]? {
+    /// `allHistories` for any thread. `forCleanup`: also `nil` if a history isn't complete, or the
+    /// favorites or a history were ever set aside (`.broken-*` is still there) – the images they named are
+    /// unknown, so nothing may be deleted.
+    nonisolated static func readHistories(in directory: URL, forCleanup: Bool = false) -> [Wallpaper]? {
         io.sync {
             let names: [String]
             do { names = try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false)) } catch {
                 return Desktop.isMissing(directory) ? [] : nil
             }
+            if forCleanup, names.contains(where: isSetAsideList) { return nil }
             var all: [Wallpaper] = []
             for name in names.sorted() where isHistoryFile(name) {
-                guard let items = load(directory.appending(path: name)) else { return nil }
-                all += items
+                guard let list = load(directory.appending(path: name)), list.complete || !forCleanup else { return nil }
+                all += list.items
             }
             return all
         }
+    }
+
+    /// `favorites.json.broken-<time>`, `bing-de-DE.json.broken-<time>`
+    nonisolated static func isSetAsideList(_ name: String) -> Bool {
+        guard let mark = name.range(of: brokenMark) else { return false }
+        let list = String(name[..<mark.lowerBound])
+        return list == favoritesName || isHistoryFile(list)
     }
 
     var favorites: [Wallpaper] {
@@ -76,17 +93,12 @@ final class Library {
     /// Reads the favorites again, off the main thread (after a failed read). `nil`: still unreadable.
     func reloadFavorites() async -> [Wallpaper]? {
         await beforeReload?()
-        let items = await Self.loadInBackground(directory.appending(path: Self.favoritesName))
-        if items == nil {
-            unreadable.insert(Self.favoritesName)
-        } else {
-            unreadable.remove(Self.favoritesName)
-        }
-        return items
+        let list = await Self.loadInBackground(directory.appending(path: Self.favoritesName))
+        return took(list, from: Self.favoritesName)
     }
 
     @concurrent
-    nonisolated private static func loadInBackground(_ url: URL) async -> [Wallpaper]? { io.sync { load(url) } }
+    nonisolated private static func loadInBackground(_ url: URL) async -> StoredList? { io.sync { load(url) } }
 
     var archive: [Wallpaper] {
         get {
@@ -123,6 +135,9 @@ final class Library {
 
     nonisolated private static let archiveName = "archive.json"
     nonisolated private static let favoritesName = "favorites.json"
+    nonisolated private static let brokenMark = ".broken-"
+    /// Set-aside copies kept per file, the newest.
+    nonisolated static let brokenCopiesKept = 3
 
     private func historyFile(_ source: Source, _ market: String) -> URL {
         directory.appending(path: "\(source.rawValue)-\(market).json")
@@ -130,35 +145,84 @@ final class Library {
 
     /// `nil` if the file exists but couldn't be read right now; remembered, so it isn't overwritten.
     private func read(_ url: URL) -> [Wallpaper]? {
-        let items = Self.io.sync { Self.load(url) }
-        if items == nil {
-            unreadable.insert(url.lastPathComponent)
-        } else {
-            unreadable.remove(url.lastPathComponent)
+        took(Self.io.sync { Self.load(url) }, from: url.lastPathComponent)
+    }
+
+    /// Remembers how reading a file went: unreadable (not overwritten), incomplete (for the rest of the
+    /// session), the favorites this version doesn't accept.
+    private func took(_ list: StoredList?, from name: String) -> [Wallpaper]? {
+        guard let list else {
+            unreadable.insert(name)
+            return nil
         }
-        return items
+        unreadable.remove(name)
+        if !list.complete { incomplete.insert(name) }
+        if name == Self.favoritesName { retainedFavorites = list.retained }
+        return list.items
+    }
+
+    /// A stored list as read.
+    nonisolated struct StoredList: Sendable {
+        var items: [Wallpaper] = []
+        /// Entries that decode but this version doesn't accept (`isValid`, e.g. an image host that is no
+        /// longer allowed). Favorites keep them in their file and their images (see `write`).
+        var retained: [Wallpaper] = []
+        /// `false`: entries couldn't be decoded at all, or the file was set aside – what it named is unknown.
+        var complete = true
     }
 
     /// Stored lists are validated like feed data – the files could have been edited. A broken entry is
-    /// skipped, not the whole list; a file that isn't a list at all is set aside (`.broken`) instead of
-    /// being overwritten by the next save. No file: an empty list. `nil`: the file couldn't be read.
-    nonisolated private static func load(_ url: URL) -> [Wallpaper]? {
+    /// skipped, not the whole list (the file is kept as it was, `.broken-<time>`); a file that isn't a list
+    /// at all is set aside (`.broken-<time>`) instead of being overwritten by the next save. No file: an
+    /// empty list. `nil`: the file couldn't be read.
+    nonisolated private static func load(_ url: URL) -> StoredList? {
         var info = stat()
-        guard stat(url.path(percentEncoded: false), &info) == 0 else { return errno == ENOENT ? [] : nil }
+        guard stat(url.path(percentEncoded: false), &info) == 0 else { return errno == ENOENT ? StoredList() : nil }
         if info.st_size <= maxFileBytes {
             guard let data = try? Data(contentsOf: url) else { return nil }
-            if let items = try? JSONDecoder().decode([Lossy<Wallpaper>].self, from: data) {
-                return items.compactMap(\.value).filter(\.isValid)
+            if let entries = try? JSONDecoder().decode([Lossy<Wallpaper>].self, from: data) {
+                let decoded = entries.compactMap(\.value)
+                var list = StoredList(items: decoded.filter(\.isValid), retained: decoded.filter { !$0.isValid })
+                if decoded.count < entries.count {
+                    list.complete = false
+                    keepCopy(url)
+                }
+                return list
             }
         }
-        return setAside(url) ? [] : nil  // still there: not overwritten either
+        return setAside(url) ? StoredList(complete: false) : nil  // still there: not overwritten either
     }
 
     /// Read, but not what it should be (or far too large): kept for inspection under a unique name.
     nonisolated static func setAside(_ url: URL) -> Bool {
         log.error("Unusable \(url.lastPathComponent, privacy: .public), set aside")
-        let stamp = Int(Date.now.timeIntervalSince1970)
-        return (try? FileManager.default.moveItem(at: url, to: url.appendingPathExtension("broken-\(stamp)"))) != nil
+        let moved = (try? FileManager.default.moveItem(at: url, to: brokenURL(for: url))) != nil
+        pruneBrokenCopies(of: url)
+        return moved
+    }
+
+    /// A list with entries that can't be decoded: a copy of the file as it is (once), since the next save
+    /// leaves them out.
+    nonisolated private static func keepCopy(_ url: URL) {
+        let folder = url.deletingLastPathComponent().path(percentEncoded: false)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        guard !names.contains(where: { $0.hasPrefix(url.lastPathComponent + brokenMark) }) else { return }
+        log.error("Entries of \(url.lastPathComponent, privacy: .public) can't be read, a copy is kept")
+        try? FileManager.default.copyItem(at: url, to: brokenURL(for: url))
+    }
+
+    nonisolated private static func brokenURL(for url: URL) -> URL {
+        url.deletingLastPathComponent().appending(path: url.lastPathComponent + brokenMark + "\(Int(Date.now.timeIntervalSince1970))")
+    }
+
+    /// Only the newest set-aside copies of a file are kept (`brokenCopiesKept`).
+    nonisolated static func pruneBrokenCopies(of url: URL) {
+        let folder = url.deletingLastPathComponent()
+        let prefix = url.lastPathComponent + brokenMark
+        let copies = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? [])
+            .compactMap { name in Int(name.dropFirst(prefix.count)).flatMap { name.hasPrefix(prefix) ? (name, $0) : nil } }
+            .sorted { $0.1 > $1.1 }
+        for (name, _) in copies.dropFirst(brokenCopiesKept) { Desktop.unlinkFile(folder.appending(path: name)) }
     }
 
     /// Encoded here, written in the background. Refused while the file's last read failed.
@@ -167,6 +231,12 @@ final class Library {
         guard !unreadable.contains(url.lastPathComponent) else {
             log.error("Not saving \(url.lastPathComponent, privacy: .public): it could not be read")
             return false
+        }
+        // Favorites this version doesn't accept stay in the file (a later version may again)
+        var items = items
+        if url.lastPathComponent == Self.favoritesName {
+            let ids = Set(items.map(\.id))
+            items += retainedFavorites.filter { !ids.contains($0.id) }
         }
         let data: Data
         do { data = try JSONEncoder().encode(items) } catch {

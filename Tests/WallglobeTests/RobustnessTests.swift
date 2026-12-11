@@ -137,6 +137,166 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let items = try JSONDecoder().decode([Wallpaper].self, from: Data(json.utf8))
         #expect(items.filter(\.isValid).map(\.id) == ["bing-ok"])
     }
+
+    /// The next check is planned after the newest start: one entry dated a year ahead stopped the
+    /// automatic checks for a year.
+    @Test func bingEntriesDatedInTheFutureAreSkipped() throws {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.dateFormat = "yyyyMMddHHmm"
+        let now = Date.now
+        func entry(_ offset: TimeInterval, _ id: String) -> [String: Any] {
+            let start = format.string(from: now.addingTimeInterval(offset))
+            return ["startdate": String(start.prefix(8)), "fullstartdate": start, "urlbase": "/th?id=OHR.\(id)", "title": "t"]
+        }
+        let feed = try JSONSerialization.data(withJSONObject: [
+            "images": [entry(365 * 86_400, "Typo_DE-DE1"), entry(30 * 3600, "Tomorrow_DE-DE2"), entry(-3600, "Today_DE-DE3")]
+        ])
+        let images = Bing.parse(feed, now: now)
+        #expect(images.map(\.name) == ["Tomorrow", "Today"], "an image published in the next day and a half is fine")
+
+        let next = try #require(images.compactMap(\.published).max()).addingTimeInterval(24 * 3600)
+        #expect(WallpaperStore.isDue(source: .bing, lastCheck: now, nextPublication: next, now: now + 3 * 86_400))
+    }
+
+    /// Text limits also count bytes: one character can carry a megabyte of combining marks, and five such
+    /// favorites made the favorites file too large to be read.
+    @Test func feedTextIsLimitedInBytes() throws {
+        let piledUp = "a" + String(repeating: "\u{0301}", count: 950_000)
+        let feed = try JSONSerialization.data(withJSONObject: ["images": [bingImage("20261209", "Z_DE-DE1", title: piledUp)]])
+        #expect(feed.count < WallpaperClient.maxFeedBytes)
+        let image = try #require(Bing.parse(feed).first)
+        #expect(image.title.unicodeScalars.first == "a" && image.title.utf8.count <= Wallpaper.maxTextBytes)
+
+        let stored = Wallpaper(
+            source: .bing, id: "bing-z", name: "z", title: piledUp, caption: "", credit: nil, infoURL: nil, day: "2026-12-09",
+            uhdURL: image.uhdURL, hdURL: image.hdURL, thumbnailURL: nil)
+        #expect(!stored.isValid, "an edited stored list can't bring it back")
+    }
+
+    /// Bing serves 8 images; an oversized feed made a history file larger than the read limit.
+    @Test func theBingHistoryIsCapped() throws {
+        let feed = try JSONSerialization.data(withJSONObject: [
+            "images": (0..<100).map { bingImage("20261209", "N\($0)_DE-DE\($0)") }
+        ])
+        #expect(WallpaperStore.merge(Bing.parse(feed), into: [], source: .bing).count == WallpaperStore.bingHistoryLimit)
+    }
+
+    @Test func deeplyNestedFeedsAreRejected() throws {
+        let deep = Data((String(repeating: "[", count: 1_000_000) + String(repeating: "]", count: 1_000_000)).utf8)
+        #expect(Bing.parse(deep).isEmpty && Spotlight.parse(deep, day: "2026-12-09").isEmpty)
+        let inner = String(repeating: "{\"a\":", count: 400_000) + "1" + String(repeating: "}", count: 400_000)
+        let spotlight = try JSONSerialization.data(withJSONObject: ["batchrsp": ["items": [["item": inner]]]])
+        #expect(Spotlight.parse(spotlight, day: "2026-12-09").isEmpty)
+    }
+}
+
+/// Stored lists that are damaged, or that a later version reads differently: their images are kept.
+@Suite @MainActor struct StoredListRobustnessTests {
+    private func favoriteDownloaded(_ sandbox: TestSandbox, _ wallpaper: Wallpaper) async throws {
+        let store = sandbox.store(feed: [sample("a")])
+        await store.refreshAndWait(force: true)
+        try #require(await store.addFavorite(wallpaper))
+        Library.waitForPendingWrites()
+        OwnedFiles.waitForPendingWrites()
+    }
+
+    @Test func aDamagedFavoritesFileKeepsTheFavoriteImages() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        try await favoriteDownloaded(sandbox, old)
+        // One byte missing at the end (a hand edit, a partial restore, a sync conflict)
+        let favorites = sandbox.directory.appending(path: "support/favorites.json")
+        try Data(contentsOf: favorites).dropLast().write(to: favorites)
+
+        let store = sandbox.store(feed: [sample("a")])
+        #expect(store.favorites.isEmpty, "set aside")
+        await store.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path), "the favorites are unknown: nothing is deleted")
+        // Next launch: still unknown while the set-aside copy is there
+        let later = sandbox.store(feed: [sample("a")])
+        await later.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path))
+    }
+
+    /// A favorite this version doesn't accept (e.g. an image host no longer allowed – Spotlight's changed
+    /// before) stays in the file, and so does its image.
+    @Test func aFavoriteTheCurrentVersionRejectsIsKept() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        try await favoriteDownloaded(sandbox, old)
+        let favorites = sandbox.directory.appending(path: "support/favorites.json")
+        let text = try String(contentsOf: favorites, encoding: .utf8).replacingOccurrences(of: "www.bing.com", with: "old-cdn.bing.net")
+        try text.write(to: favorites, atomically: true, encoding: .utf8)
+
+        let store = sandbox.store(feed: [sample("a")])
+        #expect(store.favorites.isEmpty)
+        store.toggleFavorite(sample("a"))  // saves the favorites
+        Library.waitForPendingWrites()
+        #expect(try String(contentsOf: favorites, encoding: .utf8).contains("old-cdn.bing.net"), "kept in the file")
+        await store.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path), "and its image")
+    }
+
+    @Test func entriesThatCantBeReadAreKeptInACopy() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        try await favoriteDownloaded(sandbox, old)
+        let favorites = sandbox.directory.appending(path: "support/favorites.json")
+        let text = try String(contentsOf: favorites, encoding: .utf8).replacingOccurrences(of: #""source":"bing""#, with: #""source":7"#)
+        try text.write(to: favorites, atomically: true, encoding: .utf8)
+
+        let store = sandbox.store(feed: [sample("a")])
+        let names = try FileManager.default.contentsOfDirectory(atPath: favorites.deletingLastPathComponent().path)
+        #expect(store.favorites.isEmpty && names.contains { $0.hasPrefix("favorites.json.broken-") })
+        await store.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path))
+    }
+
+    @Test func onlyTheNewestSetAsideCopiesAreKept() throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let support = sandbox.directory.appending(path: "support")
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        for stamp in [100, 300, 200, 400, 500] { try Data().write(to: support.appending(path: "favorites.json.broken-\(stamp)")) }
+        try Data().write(to: support.appending(path: "archive.json.broken-100"))
+        try Data("not a list".utf8).write(to: support.appending(path: "favorites.json"))
+        #expect(sandbox.library.favorites.isEmpty)
+        let names = Set(try FileManager.default.contentsOfDirectory(atPath: support.path))
+        let copies = names.filter { $0.hasPrefix("favorites.json.broken-") }
+        #expect(copies.count == Library.brokenCopiesKept && !copies.contains("favorites.json.broken-300"))
+        #expect(names.contains("archive.json.broken-100"), "other files' copies are left alone")
+    }
+
+    /// Identities recorded by earlier versions (`<device>:<file number>`) never allow a deletion: device
+    /// numbers are handed out again per mount. On the startup disk they are upgraded first.
+    @Test func earlierRecordsAreUpgradedBeforeAnythingIsDeleted() async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01"), other = sample("other", day: "2026-11-02")
+        try sandbox.download(old)
+        try sandbox.download(other)
+        var info = stat()
+        try #require(lstat(sandbox.file(old).path, &info) == 0)
+        #expect(!Desktop.removeOwnFile(sandbox.file(old), identity: "\(info.st_dev):\(info.st_ino)"), "never deletes on its own")
+        let store = sandbox.store(feed: [sample("a")])
+        try await store.ownedFiles.update {
+            $0[sandbox.file(old).path] = "\(info.st_dev):\(info.st_ino)"
+            $0[sandbox.file(other).path] = "1:1"  // another file by now
+        }
+
+        await store.cleanUpAndWait()
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(old).path), "not deleted on the old record")
+        #expect(store.ownedFiles.files[sandbox.file(old).path] == Desktop.fileIdentity(sandbox.file(old)), "upgraded")
+        #expect(FileManager.default.fileExists(atPath: sandbox.file(other).path))
+        #expect(store.ownedFiles.files[sandbox.file(other).path] == nil, "not ours: forgotten")
+        await store.cleanUpAndWait()
+        #expect(Desktop.isMissing(sandbox.file(old)), "deleted once upgraded")
+    }
 }
 
 @Suite struct NetworkRobustnessTests {
@@ -256,5 +416,144 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         store.select(offset: 5)
         store.select(offset: -99)
         #expect(store.index == 0 && store.current == nil)
+    }
+}
+
+/// Opt-in: `WALLGLOBE_VOLUME_TESTS=<folder>` runs these against disk images of their own, mounted (not
+/// browsable) in that folder with `hdiutil`. Normal runs and CI skip them: they never mount anything.
+private let volumeTests = ProcessInfo.processInfo.environment["WALLGLOBE_VOLUME_TESTS"].map {
+    URL(filePath: $0, directoryHint: .isDirectory)
+}
+
+/// A disk image of its own, mounted at a folder in `volumeTests`.
+private final class Volume {
+    let image: URL
+    let mount: URL
+    private var attached = false
+
+    init(_ format: String, name: String = "WGTEST", mount: URL? = nil) throws {
+        let base = try #require(volumeTests)
+        image = base.appending(path: "volume-\(UUID().uuidString).dmg")
+        self.mount = mount ?? base.appending(path: "mount-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try Self.hdiutil(["create", "-quiet", "-size", "20m", "-fs", format, "-volname", name, image.path])
+        try attach()
+    }
+
+    func attach() throws {
+        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
+        try Self.hdiutil(["attach", "-quiet", "-nobrowse", "-mountpoint", mount.path, image.path])
+        attached = true
+    }
+
+    func detach() {
+        if attached { try? Self.hdiutil(["detach", "-quiet", "-force", mount.path]) }
+        attached = false
+    }
+
+    func destroy() {
+        detach()
+        try? FileManager.default.removeItem(at: image)
+        try? FileManager.default.removeItem(at: mount)
+    }
+
+    private static func hdiutil(_ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/hdiutil")
+        process.arguments = arguments
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+}
+
+@Suite(.serialized, .enabled(if: volumeTests != nil, "set WALLGLOBE_VOLUME_TESTS=<folder> to run")) @MainActor
+struct VolumeTests {
+    private func store(_ sandbox: TestSandbox, folder: URL, feed: [Wallpaper]) throws -> WallpaperStore {
+        WallpaperStore(
+            preferences: Preferences(sandbox.defaults), library: sandbox.library,
+            client: StubService(feed: feed, image: try testJPEG()), folder: folder, desktop: sandbox.desktop,
+            system: sandbox.system.hooks)
+    }
+
+    /// exFAT and FAT (the usual USB stick formats) have no `RENAME_EXCL`: nothing could be saved there.
+    @Test(arguments: ["ExFAT", "MS-DOS"])
+    func aFolderOnAnExFATOrFATDriveWorks(format: String) async throws {
+        let volume = try Volume(format)
+        defer { volume.destroy() }
+        let folder = volume.mount.appending(path: "Wallglobe", directoryHint: .isDirectory)
+        let file = folder.appending(path: "2026-12-09_bing_A-12345678_uhd.jpg")
+        try await Desktop.write(Data("first".utf8), to: file)
+        await #expect(throws: (any Error).self) { try await Desktop.write(Data("second".utf8), to: file) }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "first", "never overwritten")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [file.lastPathComponent], "nothing left over")
+        let identity = try #require(Desktop.fileIdentity(file))
+        #expect(Desktop.removeOwnFile(file, identity: identity) && Desktop.isMissing(file))
+
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let a = sample("a")
+        let store = try store(sandbox, folder: folder, feed: [a])
+        try await SetImageOfTheDayIntent.run(store)
+        #expect(sandbox.desktop.shown == [a.fileName(uhd: true)] && store.errorMessage == nil)
+    }
+
+    /// A record of an earlier version on another drive is never upgraded: its device number may have been
+    /// another drive's.
+    @Test func earlierRecordsOnAnotherDriveStayUnused() async throws {
+        let volume = try Volume("APFS")
+        defer { volume.destroy() }
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let folder = volume.mount.appending(path: "Wallglobe", directoryHint: .isDirectory)
+        let old = sample("old", day: "2026-11-01")
+        let file = folder.appending(path: old.fileName(uhd: true))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("image".utf8).write(to: file)
+        var info = stat()
+        try #require(lstat(file.path, &info) == 0)
+        let store = try store(sandbox, folder: folder, feed: [sample("a")])
+        let legacy = "\(info.st_dev):\(info.st_ino)"
+        try await store.ownedFiles.update { $0[file.standardizedFileURL.path(percentEncoded: false)] = legacy }
+        await store.cleanUpAndWait()
+        await store.cleanUpAndWait()
+        #expect(!Desktop.isMissing(file) && store.ownedFiles.files.values.contains(legacy))
+    }
+
+    /// Another drive mounted where Wallglobe's folder was (two sticks named alike), with a file of the same
+    /// name that even has the same device and file number: it is the user's, never deleted.
+    @Test func aFileOnAnotherDriveWithTheSameNameIsKept() async throws {
+        let base = try #require(volumeTests)
+        let mount = base.appending(path: "mount-STICK-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: mount) }
+        let folder = mount.appending(path: "Wallglobe", directoryHint: .isDirectory)
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        let file = folder.appending(path: old.fileName(uhd: true))
+
+        let driveA = try Volume("APFS", name: "STICK", mount: mount)
+        defer { driveA.destroy() }
+        let store = try store(sandbox, folder: folder, feed: [sample("a")])
+        await store.refreshAndWait(force: true)
+        try #require(await store.addFavorite(old))
+        var ours = stat()
+        try #require(lstat(file.path, &ours) == 0)
+        driveA.detach()
+
+        let driveB = try Volume("APFS", name: "STICK", mount: mount)
+        defer { driveB.destroy() }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Volumes number their files alike: the user's copy gets the same file number as ours had
+        var theirs = stat()
+        for pad in 0..<10_000 {
+            try Data("the user's own file".utf8).write(to: file)
+            guard lstat(file.path, &theirs) == 0, theirs.st_ino < ours.st_ino else { break }
+            try FileManager.default.moveItem(at: file, to: mount.appending(path: ".pad-\(pad)"))
+        }
+        #expect(theirs.st_ino == ours.st_ino)
+
+        store.toggleFavorite(old)
+        await store.cleanUpAndWait()
+        #expect(try String(contentsOf: file, encoding: .utf8) == "the user's own file")
     }
 }
