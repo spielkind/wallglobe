@@ -1,4 +1,7 @@
-<p align="center"><img src="docs/images/icon.png" width="128" alt="Wallglobe icon"></p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.jpg">
+  <img src="docs/images/banner-light.jpg" width="100%" alt="Wallglobe – the image of the day on your Mac's desktop">
+</picture>
 
 # Wallglobe
 
@@ -15,13 +18,6 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
   analytics, no accounts. Runs in the macOS App Sandbox. Details in [SECURITY.md](SECURITY.md).
 - **Verifiable:** every release is built by GitHub Actions from this repository and carries a
   signed build provenance.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.png">
-    <img src="docs/images/menu-light.png" width="420" alt="Wallglobe menu showing the Eye of the Sahara seen from the International Space Station, with title, description, credit and actions">
-  </picture>
-</p>
 
 ## Features
 
@@ -58,8 +54,8 @@ Requires macOS 26 (Tahoe) or later, Apple Silicon or Intel.
   <tr>
     <td>
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-2-dark.png">
-        <img src="docs/images/menu-2-light.png" width="420" alt="Wallglobe menu showing city and fishing-boat lights across Southeast Asia at night, seen from the International Space Station">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.png">
+        <img src="docs/images/menu-light.png" width="420" alt="Wallglobe menu showing the Eye of the Sahara seen from the International Space Station, with title, description, credit and actions">
       </picture>
     </td>
     <td>
@@ -71,7 +67,7 @@ Requires macOS 26 (Tahoe) or later, Apple Silicon or Intel.
   </tr>
 </table>
 
-Screenshots show public-domain images by NASA.
+The banner and screenshots show a public-domain image by NASA.
 
 The app icon adapts to macOS 26's light, dark, tinted and clear styles:
 

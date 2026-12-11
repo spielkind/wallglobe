@@ -25,6 +25,7 @@ swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu and th
   [--sample <jpeg> [--title <text>]      # local images instead of the feed, no network; each further
     [--caption <text>] [--credit <text>]]…  # sample adds a gallery shot (menu-2-*.png, …)
   -AppleLanguages '(en)' -AppleLocale en_US  # English texts and dates for the README screenshots
+swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
 scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
 scripts/verify-app.sh <app or zip>       # check a built app or release zip (build.sh runs it too)
