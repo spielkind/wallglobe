@@ -21,8 +21,8 @@ cask "wallglobe" do
   # Wallglobe is ad-hoc signed but not notarized (that needs a paid Apple Developer
   # account), so Gatekeeper would block the first start. The release zip carries a
   # signed build provenance: gh attestation verify Wallglobe-<version>.zip --repo spielkind/wallglobe
-  postflight do
-    system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{appdir}/Wallglobe.app"]
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Wallglobe.app"]
   end
 
   uninstall quit: "io.github.spielkind.wallglobe"
