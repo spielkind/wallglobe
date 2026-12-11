@@ -112,6 +112,11 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
         for (key, value) in ["autoChange": false].merging(values, uniquingKeysWith: { $1 }) { defaults.set(value, forKey: key) }
     }
 
+    /// Screens that exist only in the test: the real desktop is never read or changed.
+    let desktop = FakeDesktop()
+    /// Notifications, network changes and schedulers of the test's own.
+    let system = TestSystem()
+
     var library: Library { Library(directory: directory.appending(path: "support")) }
     var folder: URL { directory.appending(path: "Pictures", directoryHint: .isDirectory) }
 
@@ -120,7 +125,8 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
     }
 
     func store(client: any WallpaperService) -> WallpaperStore {
-        WallpaperStore(preferences: Preferences(defaults), library: library, client: client, folder: folder)
+        WallpaperStore(
+            preferences: Preferences(defaults), library: library, client: client, folder: folder, desktop: desktop, system: system.hooks)
     }
 
     /// macOS sometimes writes an empty plist for a suite after it was removed; earlier runs' are deleted here.
@@ -140,6 +146,80 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.removeItem(at: URL.libraryDirectory.appending(path: "Preferences/\(suite).plist"))
     }
+}
+
+/// A desktop of made-up screens: what the store sets is only remembered here.
+@MainActor final class FakeDesktop: DesktopEnvironment {
+    var screens: [DesktopScreen]
+    /// Display key → the picture shown.
+    var images: [String: URL] = [:]
+    /// Screens whose picture can't be set.
+    var failing: Set<String> = []
+    private(set) var changes = 0
+
+    init(names: [String] = ["Built-in Display"]) {
+        screens = []
+        setScreens(names)
+    }
+
+    func setScreens(_ names: [String]) {
+        screens = names.enumerated().map {
+            DesktopScreen(key: "display-\($0.offset)", number: CGDirectDisplayID($0.offset + 1), name: $0.element)
+        }
+    }
+
+    func imageURL(for screen: DesktopScreen) -> URL? { images[screen.key] }
+
+    func setImageURL(_ url: URL, for screen: DesktopScreen) throws {
+        if failing.contains(screen.key) { throw CocoaError(.fileWriteNoPermission) }
+        images[screen.key] = url
+        changes += 1
+    }
+
+    /// The file names on the screens, in screen order.
+    var shown: [String?] { screens.map { images[$0.key]?.lastPathComponent } }
+}
+
+/// A background activity the test runs by hand instead of the OS.
+final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable {
+    private var work: ((@escaping NSBackgroundActivityScheduler.CompletionHandler) -> Void)?
+    var deferring = false
+    private(set) var invalidated = false
+
+    override func schedule(_ block: @escaping (@escaping NSBackgroundActivityScheduler.CompletionHandler) -> Void) { work = block }
+    override var shouldDefer: Bool { deferring }
+    override func invalidate() { invalidated = true }
+
+    /// Runs the work once, like the OS would, and returns how it ended.
+    @MainActor func run() async -> NSBackgroundActivityScheduler.Result {
+        guard let work else { return .finished }
+        return await withCheckedContinuation { continuation in work { continuation.resume(returning: $0) } }
+    }
+}
+
+/// System events of a test's own: notifications on private centers, network changes it sends, schedulers
+/// it runs.
+@MainActor final class TestSystem {
+    let workspace = NotificationCenter()
+    let app = NotificationCenter()
+    private let network: AsyncStream<(satisfied: Bool, usable: Bool)>
+    private let networkInput: AsyncStream<(satisfied: Bool, usable: Bool)>.Continuation
+    private(set) var schedulers: [String: ManualScheduler] = [:]
+
+    init() { (network, networkInput) = AsyncStream.makeStream() }
+
+    var hooks: SystemHooks {
+        SystemHooks(
+            workspaceNotifications: workspace, appNotifications: app, network: { [network] in network },
+            makeScheduler: { [weak self] identifier in
+                let scheduler = ManualScheduler(identifier: identifier)
+                self?.schedulers[identifier.components(separatedBy: ".").last ?? identifier] = scheduler
+                return scheduler
+            })
+    }
+
+    func post(_ name: Notification.Name) { workspace.post(name: name, object: nil) }
+    func network(satisfied: Bool, usable: Bool) { networkInput.yield((satisfied, usable)) }
 }
 
 nonisolated func sample(_ name: String, day: String = "2026-12-09") -> Wallpaper {

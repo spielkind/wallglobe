@@ -42,39 +42,33 @@ enum Desktop {
         screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? kCGNullDirectDisplay
     }
 
-    /// Sets the image on every screen. Keeps going if one screen fails and reports the first error.
-    static func apply(_ file: URL, onlyReplacing replaceable: ((URL?) -> Bool)? = nil) throws {
-        try apply({ _ in file }, onlyReplacing: replaceable)
-    }
-
-    /// Sets an image per screen (`nil`: leave the screen alone).
-    static func apply(_ files: (NSScreen) -> URL?, onlyReplacing replaceable: ((URL?) -> Bool)? = nil) throws {
-        if let error = applyEach(files, onlyReplacing: replaceable).error { throw error }
+    /// Sets an image per screen (`nil`: leave the screen alone). Keeps going if one screen fails and
+    /// reports the first error.
+    static func apply(
+        _ files: (DesktopScreen) -> URL?, on desktop: any DesktopEnvironment, onlyReplacing replaceable: ((URL?) -> Bool)? = nil
+    ) throws {
+        if let error = applyEach(files, on: desktop, onlyReplacing: replaceable).error { throw error }
     }
 
     /// Like `apply`, but reports which screens (display keys) show their image afterwards, so that a
     /// failure on one screen doesn't hide the success on the others.
     @discardableResult
-    static func applyEach(_ files: (NSScreen) -> URL?, onlyReplacing replaceable: ((URL?) -> Bool)? = nil)
-        -> (succeeded: Set<String>, error: Error?)
-    {
-        let options: [NSWorkspace.DesktopImageOptionKey: Any] = [
-            .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
-            .allowClipping: true,
-        ]
+    static func applyEach(
+        _ files: (DesktopScreen) -> URL?, on desktop: any DesktopEnvironment, onlyReplacing replaceable: ((URL?) -> Bool)? = nil
+    ) -> (succeeded: Set<String>, error: Error?) {
         var firstError: Error?
         var succeeded: Set<String> = []
-        for screen in NSScreen.screens {
+        for screen in desktop.screens {
             guard let file = files(screen) else { continue }
-            let current = NSWorkspace.shared.desktopImageURL(for: screen)
+            let current = desktop.imageURL(for: screen)
             if current == file {
-                succeeded.insert(key(of: screen))
+                succeeded.insert(screen.key)
                 continue
             }
             guard replaceable?(current) ?? true else { continue }
             do {
-                try NSWorkspace.shared.setDesktopImageURL(file, for: screen, options: options)
-                succeeded.insert(key(of: screen))
+                try desktop.setImageURL(file, for: screen)
+                succeeded.insert(screen.key)
             } catch {
                 firstError = firstError ?? error
             }
@@ -83,8 +77,8 @@ enum Desktop {
     }
 
     /// What the screens show right now (`nil` where it can't be read).
-    static var shownWallpapers: [URL?] {
-        NSScreen.screens.map { NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL }
+    static func shownWallpapers(on desktop: any DesktopEnvironment) -> [URL?] {
+        desktop.screens.map { desktop.imageURL(for: $0)?.standardizedFileURL }
     }
 
     /// What macOS shows on a new Space or display that nobody has configured: the default desktop
@@ -411,5 +405,45 @@ enum Desktop {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true,
             ] as CFDictionary)
+    }
+}
+
+/// A connected display as the store sees it: its stable key (see `Desktop.key`), its number while it is
+/// connected (see `Desktop.number`) and its name.
+struct DesktopScreen {
+    let key: String
+    let number: CGDirectDisplayID
+    let name: String
+    /// The system's screen behind it (`nil` for screens of a test desktop).
+    var screen: NSScreen? = nil
+}
+
+/// The screens and their wallpapers – the system's (`SystemDesktop`), or a stand-in in tests, which must
+/// never change the real desktop.
+protocol DesktopEnvironment: AnyObject {
+    /// Main display first.
+    var screens: [DesktopScreen] { get }
+    func imageURL(for screen: DesktopScreen) -> URL?
+    func setImageURL(_ url: URL, for screen: DesktopScreen) throws
+}
+
+final class SystemDesktop: DesktopEnvironment {
+    var screens: [DesktopScreen] {
+        NSScreen.screens.map {
+            DesktopScreen(key: Desktop.key(of: $0), number: Desktop.number(of: $0), name: $0.localizedName, screen: $0)
+        }
+    }
+
+    func imageURL(for screen: DesktopScreen) -> URL? {
+        screen.screen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
+    }
+
+    func setImageURL(_ url: URL, for screen: DesktopScreen) throws {
+        guard let nsScreen = screen.screen else { return }
+        let options: [NSWorkspace.DesktopImageOptionKey: Any] = [
+            .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
+            .allowClipping: true,
+        ]
+        try NSWorkspace.shared.setDesktopImageURL(url, for: nsScreen, options: options)
     }
 }

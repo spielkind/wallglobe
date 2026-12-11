@@ -51,14 +51,21 @@ nonisolated struct WallpaperClient: WallpaperService {
     }
 
     /// User actions: wait for the network (e.g. right after wake) for up to 5 minutes.
-    let session = makeSession(waitForNetwork: true, timeout: 300)
+    let session: URLSession
     /// Background checks and downloads don't wait: without a usable network (none yet after wake, or only
     /// Low Data Mode or an expensive one for images) they fail at once with an offline error, which doesn't
     /// count as an attempt; the store checks again when the network comes back. At most a minute each.
-    let backgroundSession = makeSession(waitForNetwork: false, timeout: 60)
+    let backgroundSession: URLSession
 
-    private static func makeSession(waitForNetwork: Bool, timeout: TimeInterval) -> URLSession {
+    /// `protocolClasses`: tests answer the requests themselves (`URLProtocol`), nothing goes to the network.
+    init(protocolClasses: [AnyClass]? = nil) {
+        session = Self.makeSession(waitForNetwork: true, timeout: 300, protocolClasses: protocolClasses)
+        backgroundSession = Self.makeSession(waitForNetwork: false, timeout: 60, protocolClasses: protocolClasses)
+    }
+
+    private static func makeSession(waitForNetwork: Bool, timeout: TimeInterval, protocolClasses: [AnyClass]?) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
+        if let protocolClasses { config.protocolClasses = protocolClasses }
         config.httpCookieAcceptPolicy = .never
         config.httpShouldSetCookies = false
         config.urlCache = nil

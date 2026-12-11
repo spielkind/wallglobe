@@ -2,7 +2,8 @@ import AppIntents
 import Foundation
 
 // Actions for the Shortcuts app, Spotlight and Siri. They run inside the running app (launching it
-// in the background if needed) and use the same store as the menu.
+// in the background if needed) and use the same store as the menu. Each does its work in `run`, which
+// tests call with a store of their own (the dependency is only available inside the perform flow).
 
 struct SetImageOfTheDayIntent: AppIntent {
     static let title: LocalizedStringResource = "Set Image of the Day"
@@ -11,8 +12,12 @@ struct SetImageOfTheDayIntent: AppIntent {
     @Dependency private var store: WallpaperStore
 
     @MainActor func perform() async throws -> some IntentResult {
-        guard await store.applyNewest() else { throw WallglobeError.failed }
+        try await Self.run(store)
         return .result()
+    }
+
+    @MainActor static func run(_ store: WallpaperStore) async throws {
+        guard await store.applyNewest() else { throw WallglobeError.failed }
     }
 }
 
@@ -23,8 +28,12 @@ struct SetRandomWallpaperIntent: AppIntent {
     @Dependency private var store: WallpaperStore
 
     @MainActor func perform() async throws -> some IntentResult {
-        guard await store.applyRandom() else { throw WallglobeError.noImages }
+        try await Self.run(store)
         return .result()
+    }
+
+    @MainActor static func run(_ store: WallpaperStore) async throws {
+        guard await store.applyRandom() else { throw WallglobeError.noImages }
     }
 }
 
@@ -35,9 +44,13 @@ struct RefreshIntent: AppIntent {
     @Dependency private var store: WallpaperStore
 
     @MainActor func perform() async throws -> some IntentResult {
+        try await Self.run(store)
+        return .result()
+    }
+
+    @MainActor static func run(_ store: WallpaperStore) async throws {
         await store.refreshAndWait(force: true)
         if let error = store.errorMessage { throw WallglobeError.message(error) }
-        return .result()
     }
 }
 
@@ -48,10 +61,14 @@ struct FavoriteCurrentWallpaperIntent: AppIntent {
     @Dependency private var store: WallpaperStore
 
     @MainActor func perform() async throws -> some IntentResult {
+        try await Self.run(store)
+        return .result()
+    }
+
+    @MainActor static func run(_ store: WallpaperStore) async throws {
         store.updateShownWallpapers()
         guard let applied = store.applied else { throw WallglobeError.noWallpaper }
         guard await store.addFavorite(applied) else { throw WallglobeError.failed }
-        return .result()
     }
 }
 
@@ -63,10 +80,16 @@ struct GetCurrentWallpaperIntent: AppIntent {
     @Dependency private var store: WallpaperStore
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> & ProvidesDialog {
-        store.updateShownWallpapers()
-        guard let applied = store.applied, let url = await store.appliedFile() else { throw WallglobeError.noWallpaper }
+        let (applied, url) = try await Self.run(store)
         let file = IntentFile(fileURL: url, filename: Self.fileName(applied, extension: url.pathExtension), type: nil)
         return .result(value: file, dialog: "\(applied.title)")
+    }
+
+    /// The image on the main display and its file.
+    @MainActor static func run(_ store: WallpaperStore) async throws -> (Wallpaper, URL) {
+        store.updateShownWallpapers()
+        guard let applied = store.applied, let url = await store.appliedFile() else { throw WallglobeError.noWallpaper }
+        return (applied, url)
     }
 
     /// "2026-12-10 Breath of the wild.jpg" – without path separators, at most ~200 bytes.

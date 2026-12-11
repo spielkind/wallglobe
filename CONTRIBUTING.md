@@ -33,9 +33,7 @@ uvx pre-commit@4.7.0 install             # gitleaks, typos, swift-format, action
 ```
 
 Code style is checked with `swift format lint --strict --recursive Sources Tests`
-(`swift format --in-place --recursive Sources Tests` fixes most issues). The tests cover feed
-parsing, hostile input, URL and file rules, the check schedule, favorites, rotation and dimming; they
-must not use the network, the real desktop or `~/Pictures` (use `TestSandbox` and `StubService`).
+(`swift format --in-place --recursive Sources Tests` fixes most issues).
 
 Texts are in English in the code and translated in `Resources/Localizable.xcstrings` (English,
 German). After adding or changing UI texts, run `scripts/strings.sh` and add the German translation
@@ -44,6 +42,32 @@ German). After adding or changing UI texts, run `scripts/strings.sh` and add the
 The app icon is an Icon Composer document (`Resources/AppIcon.icon`, editable in Xcode's Icon
 Composer); `scripts/build.sh` compiles it with `actool`, `scripts/make-icon.sh` renders
 `docs/images/icon.png` for the README.
+
+## Tests
+
+The tests (Swift Testing, `Tests/WallglobeTests`) cover the app's logic: feed parsing and hostile input,
+the network client (allowlist, redirects, size limits, HD fallback, cancellation – answered by a
+`URLProtocol` stub), URL and file rules, deleting only Wallglobe's own files, the check schedule, and
+the store end to end – setting wallpapers per display, the daily image and a user's choice or a feed
+switch superseding it, refresh failures with and without a network, sleep and wake, network changes,
+re-applying on new Spaces and displays, rotation, random picks offline, favorites, folder changes,
+dimming, previews, cleanup, data of earlier versions and the Shortcuts actions.
+
+They must not change anything outside temporary folders and settings: no network, no real desktop,
+no `~/Pictures`, no `UserDefaults.standard`, no login items, no windows or menu bar items. Use
+`TestSandbox` – its store runs on its own settings suite and folders, against made-up screens
+(`FakeDesktop`) and system events and schedulers of its own (`TestSystem`) – with `StubService` or
+`ScriptedService` for the network. The store gets these through `WallpaperStore.init` (`desktop`,
+`system`); the Shortcuts actions do their work in a static `run(_:)` that tests call with such a store.
+
+CI measures line coverage and shows it per file and in total in the job summary; the covered lines
+are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
+`StatusItem`, `WallglobeApp` and `Snapshot`, SwiftUI views and AppKit glue checked with `--snapshot`
+instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
+in `.github/workflows/ci.yml` (`MIN`, currently 89 %); raise it when coverage goes up. What stays
+uncovered is mostly what only works in the running app: the login item, open and save panels, the
+Dock icon, opening Finder or the browser, the system's network monitor and setting the real desktop.
+Locally: `swift test --enable-code-coverage`, then `xcrun llvm-cov report` as in the CI step.
 
 ## Pull requests
 

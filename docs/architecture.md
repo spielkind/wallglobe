@@ -536,7 +536,16 @@ file that takes the name meanwhile is put back, leftovers are recovered, volumes
 record of owned files (on disk before publishing, taken over from UserDefaults, never overwritten while
 unreadable, shared writes, entries in unavailable folders), overlapping favorites changes after a failed
 read, shared, replaced (both completion orders) and cancelled downloads, rotation and random picks, daily images per display and the light/dark HEIC; the store runs there against a stub `WallpaperService`, its own UserDefaults suite
-and temporary folders (`TestSandbox`), never the real desktop or `~/Pictures`.
+and temporary folders (`TestSandbox`), never the real desktop or `~/Pictures`. `StoreTests` drives the
+store end to end: wallpapers per display and failing screens, supersession (the user's choice, a feed
+switch, switched-off automatic changes, changed rotation settings), refresh failures with and without a
+network, sleep, wake and network changes, re-applying on new Spaces and displays, rotation, random picks
+offline, folder changes, dimming, previews, cleanup and the Shortcuts actions. The store reaches the
+screens through `DesktopEnvironment` (`SystemDesktop` in the app, `FakeDesktop` in tests) and system
+notifications, network changes and background schedulers through `SystemHooks` (`TestSystem` in tests).
+`ClientTests` checks `WallpaperClient` against a `URLProtocol` stub: allowlist and redirects, status,
+size limits while receiving, the HD fallback and cancellation. CI fails when the line coverage of the
+logic drops below a minimum (see [CONTRIBUTING.md](../CONTRIBUTING.md#tests)).
 
 The UI is checked with `swift run Wallglobe --snapshot <dir> [--source spotlight] [--market en-US]`
 (debug builds), which renders the menu and the settings window in light and dark mode on temporary

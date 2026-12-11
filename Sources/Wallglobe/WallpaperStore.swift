@@ -155,6 +155,9 @@ final class WallpaperStore {
     /// The files Wallglobe wrote – the only ones cleanup may delete.
     @ObservationIgnored let ownedFiles: OwnedFiles
     @ObservationIgnored private let client: any WallpaperService
+    /// The screens and their wallpapers (a stand-in in tests).
+    @ObservationIgnored let desktop: any DesktopEnvironment
+    @ObservationIgnored private let system: SystemHooks
     /// `~/Pictures/Wallglobe`, unless the user chose another folder.
     @ObservationIgnored private let defaultFolder: URL
     /// No automatic work while the Mac sleeps, the screens sleep or another user is active. Each is
@@ -223,12 +226,14 @@ final class WallpaperStore {
 
     init(
         preferences: Preferences = Preferences(), library: Library = Library(), client: any WallpaperService = WallpaperClient(),
-        folder: URL = Desktop.defaultFolder
+        folder: URL = Desktop.defaultFolder, desktop: any DesktopEnvironment = SystemDesktop(), system: SystemHooks = .live
     ) {
         prefs = preferences
         self.library = library
         ownedFiles = OwnedFiles(directory: library.directory, migrating: preferences)
         self.client = client
+        self.desktop = desktop
+        self.system = system
         defaultFolder = folder
         self.folder = folder
         source = Source(rawValue: preferences.string(.source) ?? "") ?? .bing
@@ -246,13 +251,18 @@ final class WallpaperStore {
         dimInDarkMode = preferences.bool(.dimInDarkMode, default: false)
         history = library.history(source: source, market: market)
         favorites = library.favorites
-        displays = Self.currentDisplays()
+        displays = Self.displays(of: desktop.screens)
     }
 
     // MARK: Lifecycle
 
     func start() {
         applyDockPolicy(activate: false)
+        startWork()
+    }
+
+    /// Everything `start` does but the Dock icon (tests run without an app).
+    func startWork() {
         resolveFolder()
         let folder = folder
         Task {
@@ -294,7 +304,7 @@ final class WallpaperStore {
         _ name: String, every interval: TimeInterval, rotation: Bool,
         _ work: @escaping @MainActor (WallpaperStore) async -> Void
     ) -> NSBackgroundActivityScheduler {
-        let s = NSBackgroundActivityScheduler(identifier: "io.github.spielkind.wallglobe.\(name)")
+        let s = system.makeScheduler("io.github.spielkind.wallglobe.\(name)")
         s.repeats = true
         s.interval = interval
         s.tolerance = interval / 10
@@ -313,7 +323,7 @@ final class WallpaperStore {
     }
 
     private func observeSystem() {
-        let ws = NSWorkspace.shared.notificationCenter
+        let ws = system.workspaceNotifications
         func on(_ center: NotificationCenter, _ name: Notification.Name, _ action: @escaping @MainActor (WallpaperStore) -> Void) {
             observers.append(
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -340,18 +350,17 @@ final class WallpaperStore {
         // A custom folder on a volume that wasn't mounted at launch
         on(ws, NSWorkspace.didMountNotification) { $0.retryFolder() }
         on(ws, NSWorkspace.activeSpaceDidChangeNotification) { $0.scheduleReapply() }
-        on(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { store in
+        on(system.appNotifications, NSApplication.didChangeScreenParametersNotification) { store in
             store.updateDisplays()
             store.scheduleReapply()
         }
         // Background checks don't wait for a network: when one comes back, a due check runs (feeds may use
         // any network); when one comes back that background downloads may use (not in Low Data Mode, not
         // expensive), missing images are fetched, too
+        let network = system.network()
         networkTask = Task { [weak self] in
             var wasSatisfied = true, wasUsable = true
-            for await path in NWPathMonitor() {
-                let satisfied = path.status == .satisfied
-                let usable = satisfied && !path.isConstrained && !path.isExpensive
+            for await (satisfied, usable) in network {
                 if (satisfied && !wasSatisfied) || (usable && !wasUsable) { self?.networkCameBack(usable: usable) }
                 (wasSatisfied, wasUsable) = (satisfied, usable)
             }
@@ -471,7 +480,7 @@ final class WallpaperStore {
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
             if collection == .recent { index = selectedID.flatMap { id in history.firstIndex { $0.id == id } } ?? 0 }
             if autoChange, let newest = history.first, applyNewest || newest.id != prefs.string(.autoAppliedID) {
-                let images = perDisplay ? Plan.daily(history, count: NSScreen.screens.count) : [newest]
+                let images = perDisplay ? Plan.daily(history, count: desktop.screens.count) : [newest]
                 let outcome = await apply(images, reason: .daily, generation: generation)
                 guard generation == self.generation, !Task.isCancelled else { return }
                 switch outcome {
@@ -603,7 +612,7 @@ final class WallpaperStore {
 
     /// Re-reads what the screens show (on opening the menu and after changes).
     func updateShownWallpapers() {
-        let shown = NSScreen.screens.map { NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL }
+        let shown = Desktop.shownWallpapers(on: desktop)
         if shown != shownWallpapers { shownWallpapers = shown }  // no redraw when nothing changed
         // What the main display shows now – it may have been changed in System Settings or on another Space,
         // or its metadata may only have arrived with the last refresh
@@ -796,23 +805,20 @@ final class WallpaperStore {
     }
 
     func updateDisplays() {
-        let current = Self.currentDisplays()
+        let current = Self.displays(of: desktop.screens)
         if current != displays { displays = current }
     }
 
-    static func currentDisplays() -> [Display] {
-        let screens = NSScreen.screens
-        return screens.enumerated().map { index, screen in
-            Display(
-                id: Desktop.key(of: screen), number: Desktop.number(of: screen), name: displayName(screen, index: index, screens: screens))
+    static func displays(of screens: [DesktopScreen]) -> [Display] {
+        screens.enumerated().map { index, screen in
+            Display(id: screen.key, number: screen.number, name: displayName(screen.name, index: index, names: screens.map(\.name)))
         }
     }
 
     /// Two monitors of the same model have the same name; the main one is marked, others numbered.
-    static func displayName(_ screen: NSScreen, index: Int, screens: [NSScreen]) -> String {
-        let name = screen.localizedName
+    static func displayName(_ name: String, index: Int, names: [String]) -> String {
         if index == 0 { return String(localized: "\(name) (main display)") }
-        return screens.filter({ $0.localizedName == name }).count > 1 ? "\(name) \(index + 1)" : name
+        return names.filter({ $0 == name }).count > 1 ? "\(name) \(index + 1)" : name
     }
 
     /// The newest image of the day, on every display (or the days before on the others, see `perDisplay`).
@@ -820,7 +826,7 @@ final class WallpaperStore {
     func applyNewest() async -> Bool {
         if history.isEmpty { await refreshAndWait(force: true) }
         guard !history.isEmpty else { return false }
-        let images = perDisplay ? Plan.daily(history, count: NSScreen.screens.count) : [history[0]]
+        let images = perDisplay ? Plan.daily(history, count: desktop.screens.count) : [history[0]]
         guard await apply(images, reason: .user) == .applied else { return false }
         focus(images[0])  // the preview follows
         return true
@@ -872,7 +878,7 @@ final class WallpaperStore {
             generation == self.generation, prefs.date(.lastRotation) == last,
             Plan.isRotationDue(last: last, interval: TimeInterval(rotation * 60), now: .now)
         else { return }
-        let count = perDisplay ? NSScreen.screens.count : 1
+        let count = perDisplay ? desktop.screens.count : 1
         let onScreen = Set(pool.filter(isShown).map(\.id))
         let downloaded = pool.filter { downloadedIDs.contains($0.id) }
         // Enough downloaded images that aren't on screen: use those; otherwise the whole pool (downloads)
@@ -891,7 +897,7 @@ final class WallpaperStore {
         let onScreen = Set(pool.filter(isShown).map(\.id))
         var generator = SystemRandomNumberGenerator()
         return Plan.randomPick(
-            from: pool, count: perDisplay ? NSScreen.screens.count : 1, avoiding: onScreen, preferring: preferred,
+            from: pool, count: perDisplay ? desktop.screens.count : 1, avoiding: onScreen, preferring: preferred,
             using: &generator)
     }
 
@@ -1054,18 +1060,18 @@ final class WallpaperStore {
         if let outcome = stillWanted() { return outcome }
         if !dimInDarkMode { shown = files }  // switched off while the variants were being made
 
-        let screens = NSScreen.screens
+        let screens = desktop.screens
         var assignment: [String: URL] = [:]
         switch target {
         case .screen(let number):
             // The display may have been unplugged while the image was loading
-            guard let screen = screens.first(where: { Desktop.number(of: $0) == number }) else { return .failed }
-            assignment[Desktop.key(of: screen)] = shown[0]
+            guard let screen = screens.first(where: { $0.number == number }) else { return .failed }
+            assignment[screen.key] = shown[0]
         case .allScreens:
-            for (i, screen) in screens.enumerated() { assignment[Desktop.key(of: screen)] = shown[i % shown.count] }
+            for (i, screen) in screens.enumerated() { assignment[screen.key] = shown[i % shown.count] }
         }
         let mainFile = shown[0]!
-        let (succeeded, error) = Desktop.applyEach { assignment[Desktop.key(of: $0)] }
+        let (succeeded, error) = Desktop.applyEach({ assignment[$0.key] }, on: desktop)
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
             record(assignment.filter { succeeded.contains($0.key) }, target: target, main: first, mainFile: mainFile, screens: screens)
@@ -1078,12 +1084,12 @@ final class WallpaperStore {
         log.notice("Applied \(wallpapers.count) image(s) for \(String(describing: reason), privacy: .public)")
         // The main display decides: done once it shows the image, even if another display failed (no
         // endless retries of the daily image for one display that keeps failing)
-        return screens.first.map { succeeded.contains(Desktop.key(of: $0)) } == true ? .applied : .failed
+        return screens.first.map { succeeded.contains($0.key) } == true ? .applied : .failed
     }
 
     /// Remembers what is where, for new Spaces and displays and to keep the files from being cleaned up.
-    private func record(_ assignment: [String: URL], target: Target, main: Wallpaper, mainFile: URL, screens: [NSScreen]) {
-        let mainKey = screens.first.map(Desktop.key(of:))
+    private func record(_ assignment: [String: URL], target: Target, main: Wallpaper, mainFile: URL, screens: [DesktopScreen]) {
+        let mainKey = screens.first?.key
         let paths = assignment.mapValues(\.path)
         switch target {
         case .allScreens:
@@ -1137,7 +1143,7 @@ final class WallpaperStore {
         }
         var replacements: [URL: URL] = [:]
         // What the screens show now – the Space may have changed since the menu was opened
-        for case let shown? in Desktop.shownWallpapers where Desktop.isReplaceable(shown, ownFolders: ownFolders) {
+        for case let shown? in Desktop.shownWallpapers(on: desktop) where Desktop.isReplaceable(shown, ownFolders: ownFolders) {
             if let path = await counterpart(shown.path) { replacements[shown] = URL(filePath: path) }
         }
         var appliedPath: String?
@@ -1152,9 +1158,8 @@ final class WallpaperStore {
             prefs.screenFiles = screenFiles
         }
         do {
-            try Desktop.apply { screen in
-                NSWorkspace.shared.desktopImageURL(for: screen).flatMap { replacements[$0.standardizedFileURL] }
-            }
+            try Desktop.apply(
+                { [desktop] screen in desktop.imageURL(for: screen).flatMap { replacements[$0.standardizedFileURL] } }, on: desktop)
         } catch { report(error, String(localized: "Set wallpaper")) }
         // Remembered like any other applied image (inactive Spaces may keep showing them)
         let recent = replacements.values.map(\.path) + prefs.strings(.appliedFiles)
@@ -1185,8 +1190,8 @@ final class WallpaperStore {
         try? Desktop.apply(
             { [self] screen in
                 // Only Wallglobe's own images in its folders – the stored paths could have been edited
-                (screenFiles[Desktop.key(of: screen)] ?? fallback).map { URL(filePath: $0) }.flatMap { isManaged($0) ? $0 : nil }
-            }, onlyReplacing: { Desktop.isReplaceable($0, ownFolders: ownFolders) })
+                (screenFiles[screen.key] ?? fallback).map { URL(filePath: $0) }.flatMap { isManaged($0) ? $0 : nil }
+            }, on: desktop, onlyReplacing: { Desktop.isReplaceable($0, ownFolders: ownFolders) })
     }
 
     /// One of Wallglobe's images (or dimmed variants) in its current or default folder, as a regular file.
@@ -1390,7 +1395,7 @@ final class WallpaperStore {
         // Wallglobe's may be incomplete
         if !keepArchive, let histories = scan.histories, !library.hasUnreadableLists, !isApplying, !ownedFiles.isUnreadable {
             let keepNames = Set((histories + history + favorites).flatMap(\.allFileNames))
-            let shown = Desktop.shownWallpapers.compactMap { $0?.path(percentEncoded: false) }
+            let shown = Desktop.shownWallpapers(on: desktop).compactMap { $0?.path(percentEncoded: false) }
             let inUse =
                 shown + prefs.strings(.appliedFiles) + prefs.screenFiles.values + [prefs.string(.appliedPath)].compactMap { $0 }
             // Both variants of an image in use: dimming may have been switched on another Space meanwhile, and
@@ -1473,8 +1478,8 @@ final class WallpaperStore {
 
     private func folderChanged() {
         // What each screen shows now, if it is a Wallglobe image (resolved while the old folder is still in use)
-        let screens = NSScreen.screens
-        let shown = screens.map { wallpaper(showing: NSWorkspace.shared.desktopImageURL(for: $0)?.standardizedFileURL) }
+        let screens = desktop.screens
+        let shown = Desktop.shownWallpapers(on: desktop).map(wallpaper(showing:))
         let oldFolder = folder
         let oldScope = resolveFolder(keepingPrevious: true)
         folderRevision += 1
@@ -1498,7 +1503,7 @@ final class WallpaperStore {
             for (screen, wallpaper) in zip(screens, shown) {
                 guard let wallpaper else { continue }
                 let before = applySequence
-                await apply([wallpaper], target: .screen(Desktop.number(of: screen)), reason: .user, anySize: true)
+                await apply([wallpaper], target: .screen(screen.number), reason: .user, anySize: true)
                 guard applySequence == before + 1, revision == folderRevision else { return }
             }
         }
@@ -1723,6 +1728,29 @@ extension WallpaperStore {
         UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: URL.libraryDirectory.appending(path: "Preferences/\(suite).plist"))
         try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+/// What the store observes and schedules with: the system's, or stand-ins in tests.
+struct SystemHooks {
+    /// Sleep and wake, screens, sessions, mounts, Spaces (`NSWorkspace`'s center).
+    var workspaceNotifications: NotificationCenter
+    /// Display changes (`NSApplication`'s, posted to the default center).
+    var appNotifications: NotificationCenter
+    /// Network changes: whether there is one, and whether background downloads may use it.
+    var network: () -> any AsyncSequence<(satisfied: Bool, usable: Bool), Never>
+    var makeScheduler: (_ identifier: String) -> NSBackgroundActivityScheduler
+
+    static var live: SystemHooks {
+        SystemHooks(
+            workspaceNotifications: NSWorkspace.shared.notificationCenter, appNotifications: .default,
+            network: {
+                NWPathMonitor().map { path in
+                    let satisfied = path.status == .satisfied
+                    return (satisfied, satisfied && !path.isConstrained && !path.isExpensive)
+                }
+            },
+            makeScheduler: NSBackgroundActivityScheduler.init(identifier:))
     }
 }
 
