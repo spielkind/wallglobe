@@ -76,7 +76,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             // The press, or VoiceOver and Voice Control, which press the button without a mouse event
             if popover.isShown {
                 popover.performClose(nil)
-            } else if ProcessInfo.processInfo.systemUptime - closedAt < 0.3 {
+            } else if event?.type == .leftMouseDown, ProcessInfo.processInfo.systemUptime - closedAt < 0.3 {
                 // The press on the button closed it (a click outside the popover): it stays closed
                 return
             } else {
@@ -98,6 +98,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         popover.contentViewController = controller
         NSApp.activate()
         let anchor = anchor(under: button)
+        // Before it shows: a click elsewhere during its opening closes it too
+        watchClicksOutside()
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
         setLevel(controller.view.window)
         controller.view.window?.makeKey()
@@ -118,6 +120,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var resignObserver: NSObjectProtocol?
     private var menuObserver: NSObjectProtocol?
     private var ownMenuObservers: [NSObjectProtocol] = []
+    private var layoutObservers: [NSObjectProtocol] = []
     /// A menu of Wallglobe's own is open or just opened (the system-wide notification comes later, for it too).
     private var ownMenuOpen = false
     private var ownMenuOpenedAt: TimeInterval = 0
@@ -133,7 +136,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             forName: .init("com.apple.HIToolbox.beginMenuTrackingNotification"), object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, !self.ownMenuOpen, ProcessInfo.processInfo.systemUptime - self.ownMenuOpenedAt > 1 else { return }
+                guard let self, !self.ownMenuOpen, ProcessInfo.processInfo.systemUptime - self.ownMenuOpenedAt > 0.3 else { return }
                 self.closeUnlessHeld()
             }
         }
@@ -154,6 +157,17 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.closeUnlessHeld() }
         }
+        // It points at where the icon was: closed when the displays change or another Space comes up (not
+        // when the icon moves – a menu bar manager like Bartender moves a hidden icon in and out for the click)
+        let close: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.closeUnlessHeld() }
+        }
+        layoutObservers = [
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: close),
+            NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: close),
+        ]
     }
 
     private func stopWatchingClicksOutside() {
@@ -163,6 +177,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         menuObserver = nil
         ownMenuObservers.forEach { NotificationCenter.default.removeObserver($0) }
         ownMenuObservers = []
+        layoutObservers.forEach {
+            NotificationCenter.default.removeObserver($0)
+            NSWorkspace.shared.notificationCenter.removeObserver($0)
+        }
+        layoutObservers = []
         ownMenuOpen = false
         outsideClicks = nil
         resignObserver = nil
@@ -189,10 +208,16 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }()
 
     private func anchor(under button: NSStatusBarButton) -> NSView {
-        guard let buttonWindow = button.window, let screen = buttonWindow.screen ?? NSScreen.main else { return button }
+        guard let buttonWindow = button.window else { return button }
         let frame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        // Its top edge at the bottom of the menu bar (lower than the button with a notch)
-        let top = min(frame.minY, screen.visibleFrame.maxY)
+        // The display the icon is on – also when the menu bar is hidden and the icon sits above the screen
+        let screen =
+            buttonWindow.screen ?? NSScreen.screens.first { $0.frame.minX <= frame.midX && frame.midX < $0.frame.maxX }
+            ?? NSScreen.main
+        guard let screen else { return button }
+        // Its top edge at the bottom of the menu bar (taller with a notch), even while the bar is hidden
+        let menuBar = max(NSStatusBar.system.thickness, screen.safeAreaInsets.top, screen.frame.maxY - screen.visibleFrame.maxY)
+        let top = min(frame.minY, screen.frame.maxY - menuBar)
         anchorWindow.setFrame(NSRect(x: frame.minX, y: top - 1, width: frame.width, height: 1), display: false)
         anchorWindow.orderFront(nil)
         return anchorWindow.contentView ?? button
@@ -215,7 +240,6 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// Again once shown: the button un-highlights itself when the click (or menu) that opened it ends.
     func popoverDidShow(_ notification: Notification) {
         setLevel(popover.contentViewController?.view.window)
-        watchClicksOutside()
         DispatchQueue.main.async { [weak self] in
             guard let self, self.popover.isShown else { return }
             self.item.button?.highlight(true)

@@ -6,6 +6,14 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-12
+
+### Fixed
+- The menu opens on the display with the menu bar icon and below the menu bar, also when the menu bar is
+  hidden (full screen, auto-hide).
+- The menu also closes when another Space comes up or the displays change, and reopens at once with
+  VoiceOver or Voice Control right after closing.
+
 ## [0.4.3] - 2026-12-12
 
 ### Fixed
@@ -241,7 +249,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/spielkind/wallglobe/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/spielkind/wallglobe/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/spielkind/wallglobe/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/spielkind/wallglobe/compare/v0.4.0...v0.4.1
