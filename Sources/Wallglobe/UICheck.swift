@@ -147,7 +147,11 @@ extension View {
             defer { controller.remove() }
             try? await Task.sleep(for: .seconds(1))
             guard let button = controller.uiCheckButton, let window = button.window else { return "popover: no button" }
-            let watcher = WindowWatcher(pid: ProcessInfo.processInfo.processIdentifier, menuBarHeight: NSStatusBar.system.thickness + 8)
+            // The menu bar's height on the screen with the button (taller with a notch)
+            let screen = window.screen ?? NSScreen.main
+            let menuBarHeight = screen.map { $0.frame.maxY - $0.visibleFrame.maxY } ?? NSStatusBar.system.thickness
+            let watcher = WindowWatcher(
+                pid: ProcessInfo.processInfo.processIdentifier, menuBarHeight: max(menuBarHeight, NSStatusBar.system.thickness))
             watcher.start()
             let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
             let time = ProcessInfo.processInfo.systemUptime
@@ -164,6 +168,7 @@ extension View {
             controller.closePopover()
             try? await Task.sleep(for: .seconds(1.5))
             let inside = watcher.stop()
+            report("popover: menu bar \(Int(menuBarHeight)) pt, \(watcher.samples) window samples")
             guard opened else { return "popover: it didn't open" }
             return inside.isEmpty ? nil : "popover: windows inside the menu bar: \(inside.prefix(3).joined(separator: ", "))"
         }
@@ -173,6 +178,8 @@ extension View {
             private let lock = NSLock()
             private var running = true
             private var found: [String] = []
+            private var sampled = 0
+            var samples: Int { lock.withLock { sampled } }
             private let pid: Int32
             private let menuBarHeight: CGFloat
 
@@ -186,6 +193,7 @@ extension View {
                     while lock.withLock({ running }) {
                         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
                         // The menu bar item's own window (if it has one in this process) is meant to be there
+                        lock.withLock { sampled += list.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid }.count }
                         for info in list
                         where (info[kCGWindowOwnerPID as String] as? Int32) == pid
                             && (info[kCGWindowLayer as String] as? Int) != Int(CGWindowLevelForKey(.statusWindow))
