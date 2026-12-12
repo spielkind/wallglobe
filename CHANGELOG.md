@@ -6,6 +6,14 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-12
+
+### Fixed
+- Menu bar managers like Bartender could record a second Wallglobe item – shown as an extra icon – when
+  the menu was opened or closed shortly after Wallglobe started (for example after `brew upgrade`). The
+  menu now points at a window of its own under the menu bar icon instead of the icon itself, and closes
+  on a click elsewhere (another app, the desktop, another menu bar item) as before.
+
 ## [0.4.2] - 2026-12-12
 
 ### Fixed
@@ -233,7 +241,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/spielkind/wallglobe/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/spielkind/wallglobe/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/spielkind/wallglobe/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/spielkind/wallglobe/compare/v0.3.3...v0.4.0

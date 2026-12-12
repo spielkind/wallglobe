@@ -8,6 +8,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private let store: WallpaperStore
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let popover = NSPopover()
+    private var closedAt: TimeInterval = 0
     /// Opens the settings window (`AppDelegate.showSettings`).
     private let openSettings: () -> Void
 
@@ -75,6 +76,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             // The press, or VoiceOver and Voice Control, which press the button without a mouse event
             if popover.isShown {
                 popover.performClose(nil)
+            } else if ProcessInfo.processInfo.systemUptime - closedAt < 0.3 {
+                // The press on the button closed it (a click outside the popover): it stays closed
+                return
             } else {
                 showPopover()
             }
@@ -93,7 +97,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         controller.sizingOptions = .preferredContentSize
         popover.contentViewController = controller
         NSApp.activate()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        let anchor = anchor(under: button)
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
         setLevel(controller.view.window)
         controller.view.window?.makeKey()
         button.highlight(true)
@@ -105,6 +110,93 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
         func remove() { NSStatusBar.system.removeStatusItem(item) }
     #endif
+
+    /// Pointing at its own window rather than the button, the popover no longer closes by itself on a click
+    /// elsewhere: a click in another app (or the desktop, or another menu bar item) closes it, as does Wallglobe
+    /// going to the background – except while a panel of its own (save, choose folder) holds it open.
+    private var outsideClicks: Any?
+    private var resignObserver: NSObjectProtocol?
+    private var menuObserver: NSObjectProtocol?
+    private var ownMenuObservers: [NSObjectProtocol] = []
+    /// A menu of Wallglobe's own is open or just opened (the system-wide notification comes later, for it too).
+    private var ownMenuOpen = false
+    private var ownMenuOpenedAt: TimeInterval = 0
+
+    private func watchClicksOutside() {
+        stopWatchingClicksOutside()
+        outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closeUnlessHeld() }
+        }
+        // A menu of another menu bar item or app opening (its clicks don't reach the monitor) – not one of
+        // the popover's own menus
+        menuObserver = DistributedNotificationCenter.default().addObserver(
+            forName: .init("com.apple.HIToolbox.beginMenuTrackingNotification"), object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.ownMenuOpen, ProcessInfo.processInfo.systemUptime - self.ownMenuOpenedAt > 1 else { return }
+                self.closeUnlessHeld()
+            }
+        }
+        ownMenuObservers = [
+            NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.ownMenuOpen = true
+                    self?.ownMenuOpenedAt = ProcessInfo.processInfo.systemUptime
+                }
+            },
+            NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.ownMenuOpen = false }
+            },
+        ]
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closeUnlessHeld() }
+        }
+    }
+
+    private func stopWatchingClicksOutside() {
+        if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        if let menuObserver { DistributedNotificationCenter.default().removeObserver(menuObserver) }
+        menuObserver = nil
+        ownMenuObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        ownMenuObservers = []
+        ownMenuOpen = false
+        outsideClicks = nil
+        resignObserver = nil
+    }
+
+    private func closeUnlessHeld() {
+        guard popover.isShown, store.holdingUI == 0 else { return }
+        popover.performClose(nil)
+    }
+
+    /// What the popover points at: a transparent window of its own right under the menu bar item, not the
+    /// item's button. A popover shown from the button takes part in the menu bar's presentation of the item,
+    /// and menu bar managers like Bartender (on macOS 26) record that as another Wallglobe item for good.
+    private lazy var anchorWindow: NSWindow = {
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.ignoresMouseEvents = true
+        window.hasShadow = false
+        window.level = .popUpMenu
+        window.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+        window.isReleasedWhenClosed = false
+        return window
+    }()
+
+    private func anchor(under button: NSStatusBarButton) -> NSView {
+        guard let buttonWindow = button.window, let screen = buttonWindow.screen ?? NSScreen.main else { return button }
+        let frame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        // Its top edge at the bottom of the menu bar (lower than the button with a notch)
+        let top = min(frame.minY, screen.visibleFrame.maxY)
+        anchorWindow.setFrame(NSRect(x: frame.minX, y: top - 1, width: frame.width, height: 1), display: false)
+        anchorWindow.orderFront(nil)
+        return anchorWindow.contentView ?? button
+    }
 
     func closePopover() {
         if popover.isShown { popover.close() }
@@ -123,6 +215,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// Again once shown: the button un-highlights itself when the click (or menu) that opened it ends.
     func popoverDidShow(_ notification: Notification) {
         setLevel(popover.contentViewController?.view.window)
+        watchClicksOutside()
         DispatchQueue.main.async { [weak self] in
             guard let self, self.popover.isShown else { return }
             self.item.button?.highlight(true)
@@ -132,6 +225,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         // A click right after closing may have shown it again already
         guard !popover.isShown else { return }
+        closedAt = ProcessInfo.processInfo.systemUptime
+        stopWatchingClicksOutside()
+        anchorWindow.orderOut(nil)
         item.button?.highlight(false)
         popover.contentViewController = nil
     }
