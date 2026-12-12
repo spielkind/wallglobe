@@ -58,7 +58,11 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     @objc private func clicked() {
-        let event = NSApp.currentEvent
+        // The click on this button – not an earlier event still current when VoiceOver, Voice Control or a
+        // menu bar manager presses it
+        let event = NSApp.currentEvent.flatMap { event in
+            event.window === item.button?.window && ProcessInfo.processInfo.systemUptime - event.timestamp < 1 ? event : nil
+        }
         let control = event?.modifierFlags.contains(.control) == true
         switch event?.type {
         case .rightMouseUp?:
