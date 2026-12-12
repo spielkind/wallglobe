@@ -24,7 +24,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             // The popover opens on the press, the menu on the release: a menu shown while the button still
             // tracks the press takes the release, and the button then waits for it for good – the app took
             // no more Apple Events (quit, upgrades) until the next click
-            button.sendAction(on: [.leftMouseDown, .leftMouseUp, .rightMouseUp])
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
         }
         popover.behavior = .transient
         popover.delegate = self
@@ -59,21 +59,12 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     @objc private func clicked() {
         let event = NSApp.currentEvent
-        let control = event?.modifierFlags.contains(.control) == true
-        switch event?.type {
-        case .rightMouseUp?:
-            showMenuAfterClick()
-        case .leftMouseUp?:
-            if control { showMenuAfterClick() }
-        case .leftMouseDown? where control:
-            return
-        default:
-            // The press, or VoiceOver and Voice Control, which press the button without a mouse event
-            if popover.isShown {
-                popover.performClose(nil)
-            } else {
-                showPopover()
-            }
+        if event?.type == .rightMouseDown || event?.modifierFlags.contains(.control) == true {
+            showMenu()
+        } else if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            showPopover()
         }
     }
 
