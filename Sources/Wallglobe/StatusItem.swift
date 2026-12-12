@@ -27,6 +27,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             button.sendAction(on: [.leftMouseDown, .leftMouseUp, .rightMouseUp])
         }
         popover.behavior = .transient
+        // Without the zoom in and out: it starts and ends as a tiny window right on the icon, inside the menu
+        // bar, and menu bar managers like Bartender take that for a second Wallglobe item – for good
+        popover.animates = false
         popover.delegate = self
         // A save or open panel or the Dock icon switch takes the focus; the popover waits instead of closing,
         // and steps down to the normal window level so that it doesn't cover its own panel
@@ -104,6 +107,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         var uiCheckButton: NSStatusBarButton? { item.button }
 
         func remove() { NSStatusBar.system.removeStatusItem(item) }
+
+        var isPopoverShown: Bool { popover.isShown }
     #endif
 
     func closePopover() {

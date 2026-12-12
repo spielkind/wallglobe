@@ -6,6 +6,12 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-12
+
+### Fixed
+- Menu bar managers like Bartender could still record a second Wallglobe item: the menu's zoom animation
+  started and ended as a tiny window right on the menu bar icon. The menu now opens and closes without it.
+
 ## [0.4.2] - 2026-12-12
 
 ### Fixed
@@ -233,7 +239,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/spielkind/wallglobe/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/spielkind/wallglobe/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/spielkind/wallglobe/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/spielkind/wallglobe/compare/v0.3.3...v0.4.0

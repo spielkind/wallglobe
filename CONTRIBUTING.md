@@ -31,7 +31,8 @@ swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu and th
 swift run Wallglobe --ui-check           # debug builds: open the settings window, click each pull-down menu
                                          # and check it opens and stays open; exits 1 if not (CI runs it;
                                          # temporary settings, no menu bar item – with CI=true it also
-                                         # right-clicks a menu bar item of its own: not on a Mac with a
+                                         # opens the menu of a menu bar item of its own (no window may lie
+                                         # in the menu bar) and right-clicks it: not on a Mac with a
                                          # menu bar manager, which would keep that item)
 swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings

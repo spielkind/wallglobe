@@ -80,6 +80,11 @@ extension View {
                 }
                 // CI only: a menu bar item on a developer's Mac would stay in menu bar managers like Bartender
                 if ProcessInfo.processInfo.environment["CI"] != nil {
+                    if let message = await checkPopoverWindows(store) {
+                        fail(message)
+                    } else {
+                        report("ok popover: no window of its own inside the menu bar")
+                    }
                     if let message = await checkStatusItemMenu(store) {
                         fail(message)
                     } else {
@@ -132,6 +137,77 @@ extension View {
             while ContinuousClock.now < deadline, state.opened == nil { try? await Task.sleep(for: .milliseconds(50)) }
             guard let opened = state.opened else { return "status item: the right-click menu didn't open" }
             return opened.items == 0 ? "status item: the menu has no items" : nil
+        }
+
+        /// Opens and closes the popover while watching the app's windows: none may lie within the menu bar –
+        /// menu bar managers like Bartender take such a window (the popover's zoom animation started and ended
+        /// as one) for another menu bar item and keep it.
+        private static func checkPopoverWindows(_ store: WallpaperStore) async -> String? {
+            let controller = StatusItemController(store: store) {}
+            defer { controller.remove() }
+            try? await Task.sleep(for: .seconds(1))
+            guard let button = controller.uiCheckButton, let window = button.window else { return "popover: no button" }
+            let watcher = WindowWatcher(pid: ProcessInfo.processInfo.processIdentifier, menuBarHeight: NSStatusBar.system.thickness + 8)
+            watcher.start()
+            let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            let time = ProcessInfo.processInfo.systemUptime
+            for (type, offset) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseUp, 0.05)] {
+                if let event = NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: time + offset, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+                {
+                    if type == .leftMouseUp { NSApp.postEvent(event, atStart: false) } else { window.sendEvent(event) }
+                }
+            }
+            try? await Task.sleep(for: .seconds(1.5))
+            let opened = controller.isPopoverShown
+            controller.closePopover()
+            try? await Task.sleep(for: .seconds(1.5))
+            let inside = watcher.stop()
+            guard opened else { return "popover: it didn't open" }
+            return inside.isEmpty ? nil : "popover: windows inside the menu bar: \(inside.prefix(3).joined(separator: ", "))"
+        }
+
+        /// Polls the window list off the main thread, so it also sees the frames of an animation.
+        nonisolated private final class WindowWatcher: @unchecked Sendable {
+            private let lock = NSLock()
+            private var running = true
+            private var found: [String] = []
+            private let pid: Int32
+            private let menuBarHeight: CGFloat
+
+            init(pid: Int32, menuBarHeight: CGFloat) {
+                self.pid = pid
+                self.menuBarHeight = menuBarHeight
+            }
+
+            func start() {
+                Thread.detachNewThread { [self] in
+                    while lock.withLock({ running }) {
+                        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+                        // The menu bar item's own window (if it has one in this process) is meant to be there
+                        for info in list
+                        where (info[kCGWindowOwnerPID as String] as? Int32) == pid
+                            && (info[kCGWindowLayer as String] as? Int) != Int(CGWindowLevelForKey(.statusWindow))
+                        {
+                            guard let bounds = info[kCGWindowBounds as String] as? [String: CGFloat], let y = bounds["Y"],
+                                let height = bounds["Height"], let width = bounds["Width"], width > 0, height > 0,
+                                y + height <= menuBarHeight
+                            else { continue }
+                            let found = "\(Int(width))×\(Int(height)) at y \(Int(y))"
+                            lock.withLock { self.found.append(found) }
+                        }
+                        usleep(2_000)
+                    }
+                }
+            }
+
+            func stop() -> [String] {
+                lock.withLock {
+                    running = false
+                    return found
+                }
+            }
         }
 
         nonisolated private final class ClickReturned: @unchecked Sendable {
