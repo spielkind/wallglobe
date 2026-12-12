@@ -5,7 +5,7 @@ import SwiftUI
 struct WallglobeApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
-    // The UI lives in the status item's popover, the reopen window and the settings window (all
+    // The UI lives in the status item's panel (`MenuPanel`), the reopen window and the settings window (all
     // AppKit-hosted, see AppDelegate); SwiftUI only needs a scene, which this one never shows on its own.
     var body: some Scene {
         Settings { EmptyView() }
@@ -77,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.removeTemporaryData()
     }
 
-    /// A menu bar app keeps running when its popover or window closes.
+    /// A menu bar app keeps running when its panel or window closes.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     /// Opening the running app again (Spotlight, Finder, Launchpad) shows the menu in a window – useful
@@ -96,10 +96,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow?
     private var settingsWindow: SettingsWindow?
 
-    /// From ⌘, in the app menu, the popover, the reopen window and the right-click menu. The window is
+    /// From ⌘, in the app menu, the gallery panel, the reopen window and the right-click menu. The window is
     /// created once and kept; it is centered on the screen in use when it first opens.
     func showSettings() {
-        statusItem?.closePopover()
+        statusItem?.closePanel()
         let window = settingsWindow ?? SettingsWindow(store: store)
         settingsWindow = window
         // The login item may have been approved in System Settings meanwhile
@@ -126,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
-    /// Like the popover, the window goes away when you click elsewhere – it's a menu, not a document.
+    /// Like the gallery panel, the window goes away when you click elsewhere – it's a menu, not a document.
     func windowDidResignKey(_ notification: Notification) {
         // Not while a sheet or panel of its own (save, choose folder) is in front
         guard let window, window.attachedSheet == nil, NSApp.modalWindow == nil, store.holdingUI == 0 else { return }
@@ -139,7 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
-/// The reopen window closes with Esc, like the popover.
+/// The reopen window closes with Esc, like the gallery panel.
 private final class MenuWindow: NSWindow {
     override func cancelOperation(_ sender: Any?) { close() }
 }

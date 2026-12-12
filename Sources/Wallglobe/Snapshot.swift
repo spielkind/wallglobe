@@ -127,10 +127,10 @@
             return true
         }
 
-        /// The gallery as in the popover: its material, blended within the window so the desktop doesn't
+        /// The gallery as in its panel: its material, blended within the window so the desktop doesn't
         /// shine through, and key and active, so controls show the accent color instead of their inactive look.
         private static func menuWindow(_ store: WallpaperStore, scheme: ColorScheme) -> NSWindow {
-            // Drawn as in the active popover, even though a process started from the terminal can't take the focus
+            // Drawn as in the active panel, even though a process started from the terminal can't take the focus
             let host = NSHostingView(rootView: MenuView(openSettings: {}).environment(store).environment(\.controlActiveState, .key))
             host.appearance = scheme.appearance
             let size = host.fittingSize
