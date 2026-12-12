@@ -10,7 +10,6 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     /// The open gallery; created for each opening and released on closing: nothing of the UI stays in memory.
     private var panel: MenuPanel?
-    private var closedAt: TimeInterval = 0
     /// Opens the settings window (`AppDelegate.showSettings`).
     private let openSettings: () -> Void
 
@@ -85,9 +84,6 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             // The press, or VoiceOver and Voice Control, which press the button without a mouse event
             if panel != nil {
                 closePanel()
-            } else if event?.type == .leftMouseDown, ProcessInfo.processInfo.systemUptime - closedAt < 0.3 {
-                // The press on the icon closed it (it lost the keyboard): it stays closed
-                return
             } else {
                 showPanel()
             }
@@ -105,7 +101,6 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         panel.delegate = self
         self.panel = panel
         setLevel(panel)
-        NSApp.activate()
         panel.show(under: window.convertToScreen(button.convert(button.bounds, to: nil)), on: window.screen)
         watchLayout()
         highlight()
@@ -142,7 +137,6 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard (notification.object as? MenuPanel) === panel else { return }
         panel = nil
-        closedAt = ProcessInfo.processInfo.systemUptime
         layoutObservers.forEach {
             NotificationCenter.default.removeObserver($0)
             NSWorkspace.shared.notificationCenter.removeObserver($0)
@@ -169,9 +163,13 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             }
         }
         outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
-            [weak self] _ in
+            [weak self] event in
+            // Screen coordinates: events of other apps have no window here
+            let location = event.locationInWindow
             MainActor.assumeIsolated {
-                guard let self, self.store.holdingUI == 0 else { return }
+                // A press on the icon arrives here as well (the menu bar delivers it through the system) –
+                // the icon's own action closes the panel
+                guard let self, self.store.holdingUI == 0, !self.iconContains(location) else { return }
                 self.closePanel()
             }
         }
@@ -181,6 +179,11 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: close),
         ]
+    }
+
+    private func iconContains(_ point: NSPoint) -> Bool {
+        guard let button = item.button, let window = button.window else { return false }
+        return window.convertToScreen(button.convert(button.bounds, to: nil)).contains(point)
     }
 
     /// One level above the menu bar's own windows, where menus put theirs – menu bar managers like Bartender

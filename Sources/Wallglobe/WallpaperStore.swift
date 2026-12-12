@@ -1793,9 +1793,11 @@ final class WallpaperStore {
 
     /// Not modal: the app keeps working (downloads, Shortcuts) while the panel is open. A second request
     /// brings the open panel forward instead of stacking another one.
+    /// Wallglobe isn't the active app when this comes from the gallery panel or the menu bar icon's menu, and
+    /// the cooperative `activate()` is declined then: the panel would open behind the active app's windows.
     private func present(_ panel: NSSavePanel) async -> NSApplication.ModalResponse {
         if let activePanel {
-            NSApp.activate()
+            NSApp.activate(ignoringOtherApps: true)
             activePanel.makeKeyAndOrderFront(nil)
             return .cancel
         }
@@ -1805,7 +1807,7 @@ final class WallpaperStore {
             holdingUI -= 1
             activePanel = nil
         }
-        NSApp.activate()
+        NSApp.activate(ignoringOtherApps: true)
         return await withCheckedContinuation { continuation in
             panel.begin { continuation.resume(returning: $0) }
         }

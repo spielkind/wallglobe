@@ -104,7 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settingsWindow = window
         // The login item may have been approved in System Settings meanwhile
         store.checkLoginItem()
-        NSApp.activate()
+        // From the gallery panel or the menu bar icon's menu Wallglobe isn't the active app, and the
+        // cooperative activate() is declined then: the window would open behind the active app's windows
+        NSApp.activate(ignoringOtherApps: true)
         window.open()
     }
 

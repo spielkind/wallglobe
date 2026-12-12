@@ -83,7 +83,7 @@ extension View {
                     if let message = await checkGalleryPanel(store) {
                         fail(message)
                     } else {
-                        report("ok gallery panel: opens below the menu bar, closes with Esc and on losing the keyboard")
+                        report("ok gallery panel: opens below the menu bar, closes with Esc, the icon and on losing the keyboard")
                     }
                     if let message = await checkStatusItemMenu(store) {
                         fail(message)
@@ -98,7 +98,7 @@ extension View {
 
         /// Clicks the menu bar item: the gallery has to open in its panel, entirely below the menu bar and on
         /// screen (menu bar managers like Bartender take a window of the app inside the menu bar for another
-        /// of its items), and close with Esc and when another window takes the keyboard.
+        /// of its items), and close with Esc, another click on the icon and when another window takes the keyboard.
         private static func checkGalleryPanel(_ store: WallpaperStore) async -> String? {
             let controller = StatusItemController(store: store) {}
             defer { controller.remove() }
@@ -126,12 +126,26 @@ extension View {
                 if !screen.frame.contains(panel.frame) { return "gallery: the panel isn't entirely on screen (\(panel.frame))" }
             }
             if panel.frame.width < 100 || panel.frame.height < 100 { return "gallery: the panel has no size (\(panel.frame))" }
-            panel.cancelOperation(nil)
+            // Esc as the keyboard sends it
+            if let esc = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                isARepeat: false, keyCode: 53)
+            {
+                panel.sendEvent(esc)
+            }
             try? await Task.sleep(for: .seconds(0.5))
             if controller.uiCheckPanel != nil { return "gallery: Esc didn't close the panel" }
             click()
             try? await Task.sleep(for: .seconds(1.5))
             guard controller.uiCheckPanel?.isVisible == true else { return "gallery: the panel didn't open again" }
+            // Another click on the icon closes it – and doesn't open it again
+            click()
+            try? await Task.sleep(for: .seconds(1.5))
+            if controller.uiCheckPanel != nil { return "gallery: a click on the icon didn't close the panel" }
+            click()
+            try? await Task.sleep(for: .seconds(1.5))
+            guard controller.uiCheckPanel?.isVisible == true else { return "gallery: the panel didn't open a third time" }
             let other = NSWindow(
                 contentRect: NSRect(x: 200, y: 200, width: 200, height: 100), styleMask: .titled, backing: .buffered, defer: false)
             other.isReleasedWhenClosed = false
