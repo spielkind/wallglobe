@@ -28,7 +28,8 @@ extension View {
     /// Debug only: `swift run Wallglobe --ui-check` opens the settings window, clicks each menu button marked
     /// with `uiCheckTarget` like a user would and checks that its menu opens, has items and stays open until
     /// it's closed – unit tests and screenshots can't see a menu that closes as soon as it opens. Runs on
-    /// temporary settings and folders, creates no menu bar item and quits with 1 if a check failed.
+    /// temporary settings and folders and quits with 1 if a check failed. It creates no menu bar item, except
+    /// with `CI` set, where it right-clicks one of its own.
     @MainActor enum UICheck {
         static let isRequested = CommandLine.arguments.contains("--ui-check")
         nonisolated static let space = "ui-check"
@@ -77,8 +78,68 @@ extension View {
                     case let menu?: report("ok \(name): \(menu.items) items, stayed open")
                     }
                 }
+                // CI only: a menu bar item on a developer's Mac would stay in menu bar managers like Bartender
+                if ProcessInfo.processInfo.environment["CI"] != nil {
+                    if let message = await checkStatusItemMenu(store) {
+                        fail(message)
+                    } else {
+                        report("ok status item menu: opens, app stays responsive")
+                    }
+                }
                 store.removeTemporaryData()
                 exit(failures == 0 ? 0 : 1)
+            }
+        }
+
+        /// Right-clicks the menu bar item: its menu has to open, and once it's closed the click has to be over –
+        /// a menu shown while the button still tracked the press left the app waiting for the release for good.
+        private static func checkStatusItemMenu(_ store: WallpaperStore) async -> String? {
+            let controller = StatusItemController(store: store) {}
+            defer { controller.remove() }
+            try? await Task.sleep(for: .seconds(1))
+            guard let button = controller.uiCheckButton, let window = button.window else { return "status item: no button" }
+            let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            let state = Tracking()
+            let begin = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) {
+                note in
+                nonisolated(unsafe) let menu = note.object as? NSMenu
+                MainActor.assumeIsolated {
+                    state.opened = OpenedMenu(items: menu?.items.count ?? 0)
+                    let timer = Timer(timeInterval: hold, repeats: false) { _ in MainActor.assumeIsolated { menu?.cancelTracking() } }
+                    RunLoop.main.add(timer, forMode: .common)
+                    if let mode = RunLoop.main.currentMode { RunLoop.main.add(timer, forMode: mode) }
+                }
+            }
+            defer { NotificationCenter.default.removeObserver(begin) }
+            // Off the main thread: if the click never ends, the main thread is stuck in it
+            let returned = ClickReturned()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
+                guard !returned.value else { return }
+                report("FAIL status item: the app is stuck in the right-click after its menu closed")
+                exit(1)
+            }
+            let time = ProcessInfo.processInfo.systemUptime
+            let event = { (type: NSEvent.EventType, offset: TimeInterval) in
+                NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: time + offset, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .rightMouseDown ? 1 : 0)
+            }
+            guard let down = event(.rightMouseDown, 0), let up = event(.rightMouseUp, 0.05) else { return "status item: no events" }
+            NSApp.postEvent(up, atStart: false)
+            window.sendEvent(down)
+            returned.value = true
+            let deadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < deadline, state.opened == nil { try? await Task.sleep(for: .milliseconds(50)) }
+            guard let opened = state.opened else { return "status item: the right-click menu didn't open" }
+            return opened.items == 0 ? "status item: the menu has no items" : nil
+        }
+
+        nonisolated private final class ClickReturned: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            var value: Bool {
+                get { lock.withLock { done } }
+                set { lock.withLock { done = newValue } }
             }
         }
 

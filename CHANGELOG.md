@@ -6,6 +6,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-12
+
+### Fixed
+- After a right-click or ⌃-click on the menu bar icon, Wallglobe stayed stuck in that click once its menu
+  closed: it no longer took a quit request, so `brew upgrade` couldn't quit it and the old version kept
+  running. The menu now opens when the button is released.
+
 ## [0.4.1] - 2026-12-11
 
 ### Fixed
@@ -226,7 +233,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/spielkind/wallglobe/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/spielkind/wallglobe/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/spielkind/wallglobe/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/spielkind/wallglobe/compare/v0.3.2...v0.3.3
