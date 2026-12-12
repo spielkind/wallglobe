@@ -80,6 +80,11 @@ extension View {
                 }
                 // CI only: a menu bar item on a developer's Mac would stay in menu bar managers like Bartender
                 if ProcessInfo.processInfo.environment["CI"] != nil {
+                    if let message = await checkGalleryPanel(store) {
+                        fail(message)
+                    } else {
+                        report("ok gallery panel: opens below the menu bar, closes with Esc, the icon and on losing the keyboard")
+                    }
                     if let message = await checkStatusItemMenu(store) {
                         fail(message)
                     } else {
@@ -89,6 +94,65 @@ extension View {
                 store.removeTemporaryData()
                 exit(failures == 0 ? 0 : 1)
             }
+        }
+
+        /// Clicks the menu bar item: the gallery has to open in its panel, entirely below the menu bar and on
+        /// screen (menu bar managers like Bartender take a window of the app inside the menu bar for another
+        /// of its items), and close with Esc, another click on the icon and when another window takes the keyboard.
+        private static func checkGalleryPanel(_ store: WallpaperStore) async -> String? {
+            let controller = StatusItemController(store: store) {}
+            defer { controller.remove() }
+            try? await Task.sleep(for: .seconds(1))
+            guard let button = controller.uiCheckButton, let window = button.window else { return "gallery: no button" }
+            func click() {
+                let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+                let time = ProcessInfo.processInfo.systemUptime
+                let event = { (type: NSEvent.EventType, offset: TimeInterval) in
+                    NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: [], timestamp: time + offset, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+                }
+                guard let down = event(.leftMouseDown, 0), let up = event(.leftMouseUp, 0.05) else { return }
+                NSApp.postEvent(up, atStart: false)
+                window.sendEvent(down)
+            }
+            click()
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let panel = controller.uiCheckPanel, panel.isVisible else { return "gallery: the panel didn't open" }
+            let screen = panel.screen ?? NSScreen.main
+            if let screen {
+                let menuBarBottom = screen.frame.maxY - max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY)
+                if panel.frame.maxY > menuBarBottom { return "gallery: the panel reaches into the menu bar (\(panel.frame))" }
+                if !screen.frame.contains(panel.frame) { return "gallery: the panel isn't entirely on screen (\(panel.frame))" }
+            }
+            if panel.frame.width < 100 || panel.frame.height < 100 { return "gallery: the panel has no size (\(panel.frame))" }
+            // Esc as the keyboard sends it
+            if let esc = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                isARepeat: false, keyCode: 53)
+            {
+                panel.sendEvent(esc)
+            }
+            try? await Task.sleep(for: .seconds(0.5))
+            if controller.uiCheckPanel != nil { return "gallery: Esc didn't close the panel" }
+            click()
+            try? await Task.sleep(for: .seconds(1.5))
+            guard controller.uiCheckPanel?.isVisible == true else { return "gallery: the panel didn't open again" }
+            // Another click on the icon closes it – and doesn't open it again
+            click()
+            try? await Task.sleep(for: .seconds(1.5))
+            if controller.uiCheckPanel != nil { return "gallery: a click on the icon didn't close the panel" }
+            click()
+            try? await Task.sleep(for: .seconds(1.5))
+            guard controller.uiCheckPanel?.isVisible == true else { return "gallery: the panel didn't open a third time" }
+            let other = NSWindow(
+                contentRect: NSRect(x: 200, y: 200, width: 200, height: 100), styleMask: .titled, backing: .buffered, defer: false)
+            other.isReleasedWhenClosed = false
+            other.makeKeyAndOrderFront(nil)
+            try? await Task.sleep(for: .seconds(0.5))
+            other.close()
+            return controller.uiCheckPanel == nil ? nil : "gallery: the panel stayed open when another window took the keyboard"
         }
 
         /// Right-clicks the menu bar item: its menu has to open, and once it's closed the click has to be over –

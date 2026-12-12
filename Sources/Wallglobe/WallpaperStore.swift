@@ -123,7 +123,7 @@ final class WallpaperStore {
     private(set) var loadingPreviewDownload: Set<String> = []
     /// What the screens show right now (refreshed on events, not on every redraw); `nil`: unreadable.
     private(set) var shownWallpapers: [URL?] = []
-    /// While > 0 (an open or save panel is up, the Dock icon is being switched), the popover and the
+    /// While > 0 (an open or save panel is up, the Dock icon is being switched), the gallery panel and the
     /// window stay open even though they lose focus.
     private(set) var holdingUI = 0 {
         // Synchronously, before the panel or the policy switch takes the focus
@@ -1787,15 +1787,17 @@ final class WallpaperStore {
         return nil
     }
 
-    /// Keeps the popover or window open while a panel is up (it takes the focus from them).
+    /// Keeps the gallery panel or window open while a panel is up (it takes the focus from them).
     /// The open or save panel that is up, if any – only one at a time.
     @ObservationIgnored private var activePanel: NSSavePanel?
 
     /// Not modal: the app keeps working (downloads, Shortcuts) while the panel is open. A second request
     /// brings the open panel forward instead of stacking another one.
+    /// Wallglobe isn't the active app when this comes from the gallery panel or the menu bar icon's menu, and
+    /// the cooperative `activate()` is declined then: the panel would open behind the active app's windows.
     private func present(_ panel: NSSavePanel) async -> NSApplication.ModalResponse {
         if let activePanel {
-            NSApp.activate()
+            NSApp.activate(ignoringOtherApps: true)
             activePanel.makeKeyAndOrderFront(nil)
             return .cancel
         }
@@ -1805,7 +1807,7 @@ final class WallpaperStore {
             holdingUI -= 1
             activePanel = nil
         }
-        NSApp.activate()
+        NSApp.activate(ignoringOtherApps: true)
         return await withCheckedContinuation { continuation in
             panel.begin { continuation.resume(returning: $0) }
         }
@@ -1819,7 +1821,7 @@ final class WallpaperStore {
             NSApp.setActivationPolicy(policy)
             return
         }
-        // Switching the policy deactivates the app for a moment, which would close the popover or window:
+        // Switching the policy deactivates the app for a moment, which would close the gallery panel or window:
         // they stay until the app is active again (at the latest after 2 seconds)
         if dockSwitchHold == nil {
             holdingUI += 1

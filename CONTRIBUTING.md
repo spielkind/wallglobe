@@ -31,8 +31,11 @@ swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu and th
 swift run Wallglobe --ui-check           # debug builds: open the settings window, click each pull-down menu
                                          # and check it opens and stays open; exits 1 if not (CI runs it;
                                          # temporary settings, no menu bar item – with CI=true it also
-                                         # right-clicks a menu bar item of its own: not on a Mac with a
-                                         # menu bar manager, which would keep that item)
+                                         # clicks a menu bar item of its own: the gallery panel has to open
+                                         # below the menu bar and close with Esc, a click on the icon and on
+                                         # losing the keyboard, the right-click menu has to open and end its
+                                         # click; not on a Mac with a menu bar manager, which would keep that
+                                         # item)
 swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
 scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
@@ -78,7 +81,7 @@ only clears away the leftovers of runs that have ended.
 
 CI measures line coverage and shows it per file and in total in the job summary; the covered lines
 are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
-`StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue checked with
+`MenuPanel`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue checked with
 `--snapshot` and `--ui-check` instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 89 %). Keep it one to two points below the measured total
 (90.28 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
@@ -93,7 +96,7 @@ native one, `.build/out/Products/Debug/WallglobeTests.xctest` with Swift Build):
 swift test --enable-code-coverage
 xcrun llvm-cov report "$(find .build -path '*.xctest/Contents/MacOS/*' -type f -perm -u+x | head -1)" \
   -instr-profile "$(find .build -name default.profdata | head -1)" \
-  -ignore-filename-regex='(\.build|Tests)/|(MenuView|StatusItem|WallglobeApp|Snapshot|UICheck)\.swift$'
+  -ignore-filename-regex='(\.build|Tests)/|(MenuView|MenuPanel|StatusItem|WallglobeApp|Snapshot|UICheck)\.swift$'
 ```
 
 ## Pull requests

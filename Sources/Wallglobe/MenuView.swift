@@ -7,11 +7,11 @@ enum Layout {
     static var previewWidth: CGFloat { width - 2 * padding }
 }
 
-/// The popover's (and the reopen window's) content: the gallery and a footer. The settings have a window
+/// The gallery panel's (and the reopen window's) content: the gallery and a footer. The settings have a window
 /// of their own (`SettingsWindow`).
 struct MenuView: View {
     @Environment(WallpaperStore.self) private var store
-    /// Opens the settings window; the popover or reopen window closes.
+    /// Opens the settings window; the gallery panel or reopen window closes.
     let openSettings: () -> Void
 
     var body: some View {
@@ -100,7 +100,7 @@ private struct Gallery: View {
                 await store.preview(for: wallpaper)
             }
             .defaultFocus($focused, true)
-            // Once the popover or window is key – focus set before that is lost
+            // Once the panel or window is key – focus set before that is lost
             .onChange(of: controlActiveState, initial: true) { _, state in
                 guard state == .key, !initialFocusDone else { return }
                 initialFocusDone = true

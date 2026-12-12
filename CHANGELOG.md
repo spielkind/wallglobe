@@ -6,6 +6,19 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
+### Changed
+- The menu (the gallery under the menu bar icon) is a panel of its own instead of a popover, like the menus
+  of other menu bar apps. It looks the same, opens centered below the icon and closes with Esc, a click
+  elsewhere or when another app or menu takes over. It takes the keyboard without bringing Wallglobe to
+  the front, so ← / →, Return and the shortcuts work right away.
+
+### Fixed
+- Menu bar managers like Bartender no longer record a second Wallglobe item: the popover, shown from the
+  menu bar icon, took part in the menu bar's presentation of the icon. This replaces the workaround of
+  0.4.3 and 0.4.4.
+
 ## [0.4.4] - 2026-12-12
 
 ### Fixed
@@ -249,7 +262,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/spielkind/wallglobe/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/spielkind/wallglobe/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/spielkind/wallglobe/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/spielkind/wallglobe/compare/v0.4.1...v0.4.2
