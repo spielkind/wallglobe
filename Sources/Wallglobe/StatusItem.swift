@@ -70,7 +70,15 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         case .rightMouseUp?:
             showMenuAfterClick()
         case .leftMouseUp?:
-            if control { showMenuAfterClick() }
+            if control {
+                showMenuAfterClick()
+            } else if panel != nil {
+                // The button un-highlights itself when the click ends: highlighted again while the panel is open
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.panel != nil else { return }
+                    self.item.button?.highlight(true)
+                }
+            }
         case .leftMouseDown? where control:
             return
         default:
@@ -140,8 +148,14 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             NSWorkspace.shared.notificationCenter.removeObserver($0)
         }
         layoutObservers = []
+        if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
+        outsideClicks = nil
         item.button?.highlight(false)
     }
+
+    /// A click outside Wallglobe closes it too – also on an empty part of the menu bar or the desktop, which
+    /// doesn't take the keyboard from it.
+    private var outsideClicks: Any?
 
     /// It hangs from where the icon was: closed when the displays change or another Space comes up (not when
     /// the icon moves – a menu bar manager like Bartender moves a hidden icon in and out for the click).
@@ -149,6 +163,13 @@ final class StatusItemController: NSObject, NSWindowDelegate {
 
     private func watchLayout() {
         let close: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.store.holdingUI == 0 else { return }
+                self.closePanel()
+            }
+        }
+        outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
+            [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.store.holdingUI == 0 else { return }
                 self.closePanel()

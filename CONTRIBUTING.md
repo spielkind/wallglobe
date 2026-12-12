@@ -31,8 +31,10 @@ swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu and th
 swift run Wallglobe --ui-check           # debug builds: open the settings window, click each pull-down menu
                                          # and check it opens and stays open; exits 1 if not (CI runs it;
                                          # temporary settings, no menu bar item – with CI=true it also
-                                         # right-clicks a menu bar item of its own: not on a Mac with a
-                                         # menu bar manager, which would keep that item)
+                                         # clicks a menu bar item of its own: the gallery panel has to open
+                                         # below the menu bar and close with Esc and on losing the keyboard,
+                                         # the right-click menu has to open and end its click; not on a Mac
+                                         # with a menu bar manager, which would keep that item)
 swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
 scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
