@@ -160,9 +160,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and the [architecture overview](docs/arch
 
 ## Credits and license
 
-Wallglobe is [MIT licensed](LICENSE). It was inspired by
-[DailyWalls](https://github.com/Xiaohan-Tian/DailyWalls) and
-[BingPaper](https://github.com/pengsrc/BingPaper) but shares no code or artwork with them.
+Wallglobe is [MIT licensed](LICENSE).
 
 Wallglobe is an independent project. It is not affiliated with, endorsed or sponsored by Microsoft;
 Bing and Windows Spotlight are trademarks of Microsoft and are named here only to identify where the
