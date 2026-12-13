@@ -552,8 +552,9 @@ flowchart LR
   (`SharePicker`), not SwiftUI's `ShareLink`: the picker – and services such as Messages – open a popover
   that takes the keyboard from the non-activating gallery panel, which would close it (and the picker with
   it). `SharePicker` holds the gallery until the picker is dismissed or the service is done, at the latest
-  until the gallery closes; dismissed with a click outside the gallery, it closes the gallery too. The right-click menu offers the system's share submenu for the image on the
-  main display (a menu doesn't take the keyboard).
+  until the gallery closes; dismissed with a click outside the gallery, it closes the gallery too. Not in
+  the right-click menu: a picker shown from the menu bar icon sits in the menu bar, and Bartender recorded
+  it as another Wallglobe item (`ShareSheet.Popover`).
 - Switching the Dock icon (in the settings window – the gallery panel and the reopen window have closed when
   it took the keyboard) asks to be active again with `activate(ignoringOtherApps:)`: without the icon, macOS
   hands the activation to another app a moment later. The settings window comes back when the app is active

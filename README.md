@@ -128,11 +128,11 @@ Click the Wallglobe icon in the menu bar (a picture; you can pick another symbol
 Use ‹ › or the arrow keys to browse earlier images, double-click the preview (or use ⤢) to open it
 full size and **Set as Wallpaper** (↩) to use one – with several displays, the display button next
 to it sets it on just one. ☆ (⌘D) adds an image to the favorites, ⤨ sets a random one, ⌘R checks
-for new images, ⌘S saves a copy and the share button passes the image on. Everything else is under **Settings…** (⌘,), which opens the
-settings window.
+for new images, ⌘S saves a copy and the share button passes the image on. Everything else is under
+**Settings…** (⌘,), which opens the settings window.
 
-**Right-click** the icon for a short menu: add the current wallpaper to the favorites, share it, the
-image of the day, a random wallpaper, refresh, settings and quit.
+**Right-click** the icon for a short menu: add the current wallpaper to the favorites, the image of
+the day, a random wallpaper, refresh, settings and quit.
 
 Don't see the icon? On Macs with a notch, icons that don't fit are hidden behind it, and macOS 26
 can hide apps under *System Settings → Menu Bar*. Open Wallglobe again (Spotlight, Launchpad or

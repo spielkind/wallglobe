@@ -1,8 +1,11 @@
 import AppKit
 
-/// The share picker for an image, shown from a view in the gallery. The picker – and services like Messages
-/// – show a popover of their own that takes the focus from the gallery: it is held open until the picker is
-/// dismissed or the chosen service is done, at the latest until the gallery closes (Esc, the icon).
+/// The share picker for an image, shown from a view in the gallery. Services like Messages show a popover of
+/// their own that takes the focus from the gallery: it is held open until the picker is dismissed or the chosen
+/// service is done, at the latest until the gallery closes (Esc, the icon).
+///
+/// Only from the gallery, not from the menu bar icon: a picker shown from the icon sits in the menu bar, and
+/// menu bar managers like Bartender record it as another Wallglobe item for good.
 @MainActor final class SharePicker: NSObject, NSSharingServicePickerDelegate, nonisolated NSSharingServiceDelegate {
     /// The picker that is up, kept alive while it or its service is busy.
     private static var current: SharePicker?
@@ -24,6 +27,7 @@ import AppKit
         sharing.holding = true
         sharing.window = view.window
         hold(true)
+        // Posted on the main queue
         sharing.windowClose = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: view.window, queue: .main
         ) { [weak sharing] _ in

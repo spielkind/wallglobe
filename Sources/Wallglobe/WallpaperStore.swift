@@ -971,16 +971,12 @@ final class WallpaperStore {
     /// The file of the image on the main display, for Shortcuts.
     func appliedFile() async -> URL? {
         guard let applied else { return nil }
-        // The picture on the main display, else a copy in the folder
-        if let jpeg = shownAppliedFile, await Self.isReadableFile(jpeg) { return jpeg }
+        // The picture on the main display (the JPEG behind a dimmed variant), else a copy in the folder
+        if let shown = shownWallpapers.first ?? nil {
+            let jpeg = shown.deletingLastPathComponent().appending(path: Desktop.undimmedName(shown.lastPathComponent))
+            if await Self.isReadableFile(jpeg) { return jpeg }
+        }
         return await ensureDownloaded(applied, anySize: true)
-    }
-
-    /// The JPEG of the image on the main display as last read (the one behind a dimmed variant); `nil` if
-    /// Wallglobe didn't put it there.
-    var shownAppliedFile: URL? {
-        guard applied != nil, let shown = shownWallpapers.first ?? nil else { return nil }
-        return shown.deletingLastPathComponent().appending(path: Desktop.undimmedName(shown.lastPathComponent))
     }
 
     @concurrent

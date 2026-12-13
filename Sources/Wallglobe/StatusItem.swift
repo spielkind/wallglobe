@@ -210,10 +210,6 @@ final class StatusItemController: NSObject, NSWindowDelegate {
                     favorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites"),
                     symbol: favorite ? "star.slash" : "star"
                 ) { [store] in store.toggleFavorite(applied) })
-            // The menu offers the system's share submenu – a menu, it doesn't take the focus like the picker
-            if let file = store.shownAppliedFile {
-                menu.addItem(NSSharingServicePicker(items: [file]).standardShareMenuItem)
-            }
             menu.addItem(.separator())
         }
         menu.addItem(action(String(localized: "Image of the Day"), symbol: "sun.max") { [store] in Task { await store.applyNewest() } })

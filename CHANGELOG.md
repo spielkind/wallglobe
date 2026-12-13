@@ -9,9 +9,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [0.6.0] - 2026-12-13
 
 ### Added
-- **Share** an image – AirDrop, Messages, Mail and the other macOS share services – from the gallery
-  (the share button) and from the menu bar icon's right-click menu. The gallery stays open while you
-  pick where to share it.
+- **Share** an image – AirDrop, Messages, Mail and the other macOS share services – with the share button
+  in the gallery. The gallery stays open while you pick where to share it.
 
 ### Changed
 - The README explains how to give a Shortcuts action a global keyboard shortcut, and that updates come
