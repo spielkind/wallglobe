@@ -103,6 +103,19 @@ xcrun llvm-cov report "$(find .build -path '*.xctest/Contents/MacOS/*' -type f -
   -ignore-filename-regex='(\.build|Tests)/|(MenuView|MenuPanel|FilePanels|StatusItem|WallglobeApp|Snapshot|UICheck)\.swift$'
 ```
 
+## Static analysis
+
+Besides the pre-commit checks and CodeQL:
+
+- **Periphery** (unused code) runs in CI on the index the test build wrote, configured in `.periphery.yml`; a
+  declaration only the system uses (e.g. an App Intent's `description`) gets a `// periphery:ignore - <why>`.
+  Locally, with the [release binary](https://github.com/peripheryapp/periphery/releases) after `swift test`:
+  `periphery scan --skip-build --index-store-path .build/out` (`.build/debug/index/store` with the native
+  build system).
+- **SonarQube Cloud** ([project](https://sonarcloud.io/project/overview?id=spielkind_wallglobe)) analyzes
+  `main` and pull requests on its own (automatic analysis, configured in `.sonarcloud.properties`), outside
+  the workflows.
+
 ## Pull requests
 
 - One topic per pull request; link the issue (`Closes #12`).

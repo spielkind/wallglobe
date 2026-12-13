@@ -801,12 +801,12 @@
         }
       }
     },
-    "Sets a random downloaded image as wallpaper – works offline.": {
+    "Sets a random recent or downloaded image as wallpaper – also offline.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Setzt ein zufälliges geladenes Bild als Hintergrundbild – auch offline."
+            "value": "Setzt ein zufälliges aktuelles oder geladenes Bild als Hintergrundbild – auch offline."
           }
         }
       }

@@ -26,13 +26,13 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       # File checks, typos, actionlint, zizmor, shellcheck; the Swift and plist checks run on macOS below
       - name: pre-commit
-        run: uvx pre-commit@4.7.0 run --all-files --show-diff-on-failure
+        run: uvx --no-build pre-commit@4.7.0 run --all-files --show-diff-on-failure
         env:
           SKIP: gitleaks,swift-format,plutil
       # zizmor's online audits (impostor commits, known-vulnerable actions, ref confusion) need the
       # GitHub API; the pre-commit hook above runs offline
       - name: zizmor (online audits)
-        run: uvx pre-commit@4.7.0 run zizmor-online --hook-stage manual --all-files
+        run: uvx --no-build pre-commit@4.7.0 run zizmor-online --hook-stage manual --all-files
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -52,7 +52,7 @@ jobs:
           VERSION: 8.30.1
           SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
           echo "$SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
@@ -78,6 +78,21 @@ jobs:
         run: plutil -lint Resources/Info.plist Resources/Wallglobe.entitlements
       - name: Tests
         run: xcrun swift test --enable-code-coverage
+      # Unused code, from the index the test build wrote (configured in .periphery.yml). The Periphery
+      # release at a pinned version and checksum.
+      - name: Periphery
+        env:
+          VERSION: 3.8.0
+          SHA256: 07d4e286e31dd79164df39097e0b59f533c94badbe18158464a455ea88a166d7
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/periphery.zip" \
+            "https://github.com/peripheryapp/periphery/releases/download/${VERSION}/periphery-${VERSION}.zip"
+          echo "$SHA256  $RUNNER_TEMP/periphery.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/periphery.zip" -d "$RUNNER_TEMP/periphery"
+          # Swift Build keeps the index in .build/out, the native build system in .build/debug/index/store
+          store=.build/out
+          [[ -d .build/debug/index/store ]] && store=.build/debug/index/store
+          "$RUNNER_TEMP/periphery/periphery" scan --skip-build --index-store-path "$store"
       # Opens the settings window and clicks each pull-down menu like a user: it has to open and stay open
       # (a menu that closes as soon as it opens passes every unit test and looks fine in screenshots)
       - name: UI check

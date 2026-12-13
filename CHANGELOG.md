@@ -31,6 +31,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - The README states about 40 MB of memory (measured), the CI UI check also covers the ctrl-click menu and
   the share picker keeping the gallery open (and fails if the picker didn't come up), and tests pin the
   image file names of earlier versions.
+- CI also checks for unused code (Periphery), SonarQube Cloud analyzes `main` and pull requests; downloads
+  in CI only follow https redirects, and `uvx` never builds packages from source.
 - SECURITY.md, the architecture notes and CONTRIBUTING describe saving a copy over a file, temporary
   download files, leftovers of a crash and what the UI checks cover more precisely; SECURITY.md lists every
   way Wallglobe sets the wallpaper, and the README and architecture notes what *Random wallpaper* picks from.
