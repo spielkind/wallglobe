@@ -371,6 +371,35 @@ nonisolated final class Gate: @unchecked Sendable {
     }
 }
 
+/// Previews: decoded at a reduced size, at least as wide as asked for.
+@Suite struct ThumbnailTests {
+    private func jpeg(width: Int, height: Int, orientation: Int = 1) throws -> Data {
+        let ctx = try #require(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let out = NSMutableData()
+        let dest = try #require(CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, try #require(ctx.makeImage()), [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+        return out as Data
+    }
+
+    @Test func aJPEGIsDecodedAtTheSmallestSizeWideEnough() async throws {
+        let uhd = try #require(await Desktop.thumbnail(of: nil, data: try jpeg(width: 3840, height: 2160), width: 784))
+        #expect(uhd.width == 960 && uhd.height == 540)
+        let hd = try #require(await Desktop.thumbnail(of: nil, data: try jpeg(width: 1920, height: 1080), width: 784))
+        #expect(hd.width == 960)
+        let small = try #require(await Desktop.thumbnail(of: nil, data: try jpeg(width: 640, height: 360), width: 784))
+        #expect(small.width == 640, "never scaled up")
+    }
+
+    @Test func aRotatedJPEGIsTurnedUpright() async throws {
+        let rotated = try #require(await Desktop.thumbnail(of: nil, data: try jpeg(width: 1600, height: 900, orientation: 6), width: 784))
+        #expect(rotated.height > rotated.width)
+    }
+}
+
 @Suite struct PlanTests {
     @Test func cleanupKeepsFavoritesShownAndReplacedFiles() {
         let owned = [

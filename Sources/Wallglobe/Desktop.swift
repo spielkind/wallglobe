@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import os
 
 nonisolated let log = Logger(subsystem: "io.github.spielkind.wallglobe", category: "app")
@@ -674,10 +675,14 @@ enum Desktop {
         try Data(contentsOf: source).write(to: target, options: .atomic)
     }
 
-    /// Reads and scales an image off the main thread. Files are read by ImageIO directly (no full copy in
-    /// memory); images above 60 megapixels are refused.
+    /// Reads and scales an image off the main thread, at least `width` pixels wide where the image allows. Files
+    /// are read by ImageIO directly (no full copy in memory); images above 60 megapixels are refused.
+    ///
+    /// A JPEG is decoded at a reduced size by the decoder itself (1/2, 1/4 or 1/8): ImageIO's scaled thumbnails
+    /// draw through Core Graphics, which keeps a copy of each in its image cache – about 1.5 MB per preview,
+    /// a dozen of them long after the previews were released.
     @concurrent
-    nonisolated static func thumbnail(of file: URL?, data: Data?, maxPixel: Int) async -> CGImage? {
+    nonisolated static func thumbnail(of file: URL?, data: Data?, width target: Int) async -> CGImage? {
         let source: CGImageSource? =
             if let data { CGImageSourceCreateWithData(data as CFData, nil) } else {
                 file.flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) }
@@ -687,11 +692,18 @@ enum Desktop {
             let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
             width > 0, height > 0, width * height <= WallpaperClient.maxImageArea
         else { return nil }
+        let upright = (properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1
+        if CGImageSourceGetType(source) as String? == UTType.jpeg.identifier, upright {
+            let factor = [8, 4, 2].first { width / $0 >= target } ?? 1
+            return CGImageSourceCreateImageAtIndex(
+                source, 0, [kCGImageSourceSubsampleFactor: factor, kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        }
+        // Other formats (and rotated JPEGs) as a thumbnail
         return CGImageSourceCreateThumbnailAtIndex(
             source, 0,
             [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+                kCGImageSourceThumbnailMaxPixelSize: target,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true,
             ] as CFDictionary)

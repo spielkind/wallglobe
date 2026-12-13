@@ -6,6 +6,14 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-13
+
+### Changed
+- Internal cleanup: gallery previews of JPEG images are decoded by the JPEG decoder at a reduced size instead
+  of being scaled through Core Graphics, which kept a copy of each in its image cache. This doesn't change
+  the app's measured memory use (that cache is purgeable memory macOS doesn't count and frees itself) –
+  only fewer cached images and a simpler decoding path.
+
 ## [0.6.0] - 2026-12-13
 
 ### Added
@@ -277,7 +285,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/spielkind/wallglobe/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/spielkind/wallglobe/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/spielkind/wallglobe/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/spielkind/wallglobe/compare/v0.4.3...v0.4.4
