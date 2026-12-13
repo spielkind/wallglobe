@@ -18,9 +18,8 @@ import AppKit
     private var clickedElsewhere = false
     /// The gallery's panel or window.
     private weak var window: NSWindow?
-    /// The app in front when the picker opened: another one in front when it is dismissed (⌘-Tab, Spotlight)
-    /// means the user went there, as a click in another app does.
-    private var frontmost: pid_t?
+    /// Another app activated while the picker is up (⌘-Tab, the Dock): the user went there, as with a click.
+    private var appActivated: Any?
 
     private init(hold: @escaping (Bool) -> Void) {
         self.hold = hold
@@ -32,13 +31,20 @@ import AppKit
         current = sharing
         sharing.holding = true
         sharing.window = view.window
-        sharing.frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
         hold(true)
         // Posted on the main queue
         sharing.windowClose = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: view.window, queue: .main
         ) { [weak sharing] _ in
             MainActor.assumeIsolated { sharing?.end() }
+        }
+        // Posted on the main queue
+        sharing.appActivated = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak sharing] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let other = app.map { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier } ?? false
+            MainActor.assumeIsolated { if other { sharing?.clickedElsewhere = true } }
         }
         sharing.outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
             [weak sharing] _ in
@@ -55,6 +61,8 @@ import AppKit
         windowClose = nil
         if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
         outsideClicks = nil
+        if let appActivated { NSWorkspace.shared.notificationCenter.removeObserver(appActivated) }
+        appActivated = nil
         if holding {
             holding = false
             hold(false)
@@ -93,10 +101,8 @@ import AppKit
     /// this, so a button still down outside the gallery counts, too.
     private func dismissed() {
         guard let window, window.isVisible else { return end() }
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let otherApp = front != frontmost && front != ProcessInfo.processInfo.processIdentifier
         if Self.closesGallery(
-            clickedElsewhere: clickedElsewhere || otherApp, buttonsDown: NSEvent.pressedMouseButtons != 0,
+            clickedElsewhere: clickedElsewhere, buttonsDown: NSEvent.pressedMouseButtons != 0,
             at: NSEvent.mouseLocation, gallery: window.frame)
         {
             window.close()

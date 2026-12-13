@@ -87,7 +87,9 @@ are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only
 left out. `--snapshot` and `--ui-check` cover part of them (rendering, pull-down menus, the gallery panel
 opening and closing, the save panel, the right-click menu, the share picker's hold), not everything:
 browsing a filled gallery, the ctrl-click menu (a synthetic left click doesn't start the menu bar button's
-tracking on CI runners), the share services and the settings' routing are checked by hand before a release. The build fails if the total line coverage of the rest drops below the minimum
+tracking on CI runners), the gallery staying while the share picker has the keyboard (on CI runners the
+picker's popover doesn't take it, and closes when another window does), the share services and the settings'
+routing are checked by hand before a release. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 91 %). Keep it one to two points below the measured total
 (92.09 % for 0.6.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: opening Finder

@@ -227,17 +227,6 @@ extension View {
             guard controller.uiCheckPanel?.isVisible == true, store.holdingUI == 1 else {
                 return "share: the gallery closed or isn't held while the picker is up (hold \(store.holdingUI))"
             }
-            // Where the picker doesn't take the keyboard itself (CI runners), another window does: held, the
-            // gallery stays, one level down
-            let other = NSWindow(
-                contentRect: NSRect(x: 200, y: 200, width: 200, height: 100), styleMask: .titled, backing: .buffered, defer: false)
-            other.isReleasedWhenClosed = false
-            other.makeKeyAndOrderFront(nil)
-            defer { other.close() }
-            try? await Task.sleep(for: .seconds(0.5))
-            guard controller.uiCheckPanel?.isVisible == true, panel.level == .normal else {
-                return "share: the gallery didn't stay (one level down) while held and another window had the keyboard"
-            }
             controller.closePanel()
             return await within(5, { store.holdingUI == 0 })
                 ? nil : "share: the hold didn't end when the gallery closed (\(store.holdingUI))"
