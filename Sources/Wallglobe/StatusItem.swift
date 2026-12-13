@@ -166,7 +166,8 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             [weak self] event in
             // Screen coordinates: events of other apps have no window here
             let location = event.locationInWindow
-            MainActor.assumeIsolated {
+            // The monitor's thread isn't documented (NSEvent.h: "delivered asynchronously"): to the main actor
+            Task { @MainActor in
                 // A press on the icon arrives here as well (the menu bar delivers it through the system) –
                 // the icon's own action closes the panel
                 guard let self, self.store.holdingUI == 0, !self.iconContains(location) else { return }

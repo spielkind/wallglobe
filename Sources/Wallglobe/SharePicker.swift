@@ -3,7 +3,7 @@ import AppKit
 /// The share picker for an image, shown from a view in the gallery. The picker – and services like Messages
 /// – show a popover of their own that takes the focus from the gallery: it is held open until the picker is
 /// dismissed or the chosen service is done, at the latest until the gallery closes (Esc, the icon).
-@MainActor final class SharePicker: NSObject, NSSharingServicePickerDelegate, NSSharingServiceDelegate {
+@MainActor final class SharePicker: NSObject, NSSharingServicePickerDelegate, nonisolated NSSharingServiceDelegate {
     /// The picker that is up, kept alive while it or its service is busy.
     private static var current: SharePicker?
 
@@ -44,29 +44,27 @@ import AppKit
         if Self.current === self { Self.current = nil }
     }
 
+    // The picker's delegate methods carry no actor in the SDK and their thread isn't documented: the
+    // dismissal goes to the main actor instead of assuming it is already there
     nonisolated func sharingServicePicker(_ picker: NSSharingServicePicker, didChoose service: NSSharingService?) {
-        // Dismissed without a choice; a chosen service ends it when it is done
-        let dismissed = service == nil
-        MainActor.assumeIsolated {
-            guard dismissed else { return }
-            // With a click elsewhere the gallery goes too, as it would without the picker – closed while
-            // still held, so it isn't given the keyboard back first
-            if let window, window.isVisible, !window.frame.contains(NSEvent.mouseLocation) { window.close() }
-            end()
-        }
+        // A chosen service ends it when it is done
+        guard service == nil else { return }
+        Task { @MainActor in dismissed() }
     }
 
     nonisolated func sharingServicePicker(
         _ picker: NSSharingServicePicker, delegateFor sharingService: NSSharingService
-    ) -> (any NSSharingServiceDelegate)? {
-        MainActor.assumeIsolated { self }
-    }
+    ) -> (any NSSharingServiceDelegate)? { self }
 
-    nonisolated func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
-        MainActor.assumeIsolated { end() }
-    }
+    // The service's delegate methods are main-actor methods in the SDK (NS_SWIFT_UI_ACTOR)
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) { end() }
 
-    nonisolated func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
-        MainActor.assumeIsolated { end() }
+    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) { end() }
+
+    /// Dismissed without a choice. With a click elsewhere the gallery goes too, as it would without the
+    /// picker – closed while still held, so it isn't given the keyboard back first.
+    private func dismissed() {
+        if let window, window.isVisible, !window.frame.contains(NSEvent.mouseLocation) { window.close() }
+        end()
     }
 }
