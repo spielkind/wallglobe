@@ -78,7 +78,7 @@ The app icon adapts to macOS 26's light, dark, tinted and clear styles:
 With *New image of the day* on, each new image is set once when it is published; an older image you
 pick stays until the next one appears (or the next rotation). When Wallglobe puts its image on other
 Spaces and newly connected displays, your own pictures and Apple pictures you chose in System Settings stay
-where they are. The lock screen
+where they are (unless the picture was deleted, see [SECURITY.md](SECURITY.md)). The lock screen
 shows the wallpaper of the main display, as macOS does for any wallpaper.
 
 ## Install

@@ -205,7 +205,9 @@ extension View {
             try? await Task.sleep(for: .seconds(1))
             guard let button = controller.uiCheckButton else { return "share: no button" }
             button.performClick(nil)  // VoiceOver's press: opens the gallery
-            guard await within(5, { controller.uiCheckPanel?.isVisible == true }), let panel = controller.uiCheckPanel,
+            // Visible and sized (the panel gets its size once its content is laid out)
+            guard await within(5, { controller.uiCheckPanel.map { $0.isVisible && $0.frame.width > 100 } ?? false }),
+                let panel = controller.uiCheckPanel,
                 let view = panel.contentView
             else { return "share: the gallery didn't open" }
             // A real (tiny) JPEG, like the images shared from the gallery
@@ -218,12 +220,27 @@ extension View {
                 return "share: no file"
             }
             let before = Set(NSApp.windows.map(\.windowNumber))
-            SharePicker.show(file, from: view, hold: store.hold)
-            // The hold is taken before the picker shows: only a picker that is up and has the keyboard tests it
-            let pickerUp = await within(10) {
-                NSApp.windows.contains { $0.isVisible && !before.contains($0.windowNumber) } && !panel.isKeyWindow
+            // The picker is a window of its own or a menu, depending on the system
+            final class Menu { var tracking: NSMenu? }
+            let menu = Menu()
+            let menuBegan = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main)
+            {
+                note in
+                nonisolated(unsafe) let tracked = note.object as? NSMenu
+                MainActor.assumeIsolated { menu.tracking = tracked }
             }
-            guard pickerUp else { return "share: the picker didn't come up or didn't take the keyboard" }
+            defer {
+                NotificationCenter.default.removeObserver(menuBegan)
+                menu.tracking?.cancelTracking()
+            }
+            func newWindows() -> [NSWindow] { NSApp.windows.filter { $0.isVisible && !before.contains($0.windowNumber) } }
+            SharePicker.show(file, from: view, hold: store.hold)
+            // The hold is taken before the picker shows: only a picker that is up tests it
+            let pickerUp = await within(10) { menu.tracking != nil || (!newWindows().isEmpty && !panel.isKeyWindow) }
+            guard pickerUp else {
+                let windows = newWindows().map { String(describing: type(of: $0)) }
+                return "share: the picker didn't come up (new windows: \(windows), gallery key: \(panel.isKeyWindow))"
+            }
             guard controller.uiCheckPanel?.isVisible == true, store.holdingUI == 1 else {
                 return "share: the gallery closed or isn't held while the picker is up (hold \(store.holdingUI))"
             }
@@ -285,16 +302,17 @@ extension View {
             let (downType, upType): (NSEvent.EventType, NSEvent.EventType) =
                 control ? (.leftMouseDown, .leftMouseUp) : (.rightMouseDown, .rightMouseUp)
             guard let down = event(downType, 0), let up = event(upType, 0.05) else { return "status item: no events" }
+            NSApp.postEvent(up, atStart: false)
             if control {
-                // Through the queue, like a real click: the button reads the press from `NSApp.currentEvent`,
-                // which an event handed straight to the window doesn't set
-                NSApp.postEvent(down, atStart: false)
-                NSApp.postEvent(up, atStart: false)
+                // The button reads the press from `NSApp.currentEvent`, which only taking it from the queue sets
+                NSApp.postEvent(down, atStart: true)
+                guard let press = NSApp.nextEvent(matching: .leftMouseDown, until: .distantPast, inMode: .default, dequeue: true)
+                else { return "status item: the ctrl-press didn't arrive" }
+                window.sendEvent(press)
             } else {
-                NSApp.postEvent(up, atStart: false)
                 window.sendEvent(down)
-                returned.value = true
             }
+            returned.value = true
             let deadline = ContinuousClock.now + .seconds(5)
             while ContinuousClock.now < deadline, state.opened == nil { try? await Task.sleep(for: .milliseconds(50)) }
             // Tasks also run inside a click's tracking loop: only a block for the default mode tells that the

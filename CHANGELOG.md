@@ -26,8 +26,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   to sleep (with another user active it still is: it could change that session's wallpaper).
 - Two folder changes in a row could put back the previous images over one you picked in between; a
   picture you set in System Settings while the folder changes stays, and the other displays still move.
-- A list that couldn't be saved (a full disk, say) is saved again with the next check, also if nothing in it
-  changed.
+- A list that couldn't be saved (a full disk, say) is saved again with the next check – also offline or if
+  nothing in it changed.
 - One malformed entry in the Windows Spotlight feed no longer drops the other images of that response.
 
 ### Changed

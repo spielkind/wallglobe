@@ -810,6 +810,34 @@ extension TestSandbox {
         #expect(sandbox.desktop.images["display-0"] == mine)
     }
 
+    @Test func aDisplayConnectedWhileAMoveDownloadsKeepsItsPicture() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let o = sample("o")
+        let service = ControlledService(feed: [o])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        await store.refreshAndWait(force: true)
+        store.applyCurrent()
+        service.release(1)
+        try #require(await eventually { sandbox.desktop.shown == [o.fileName(uhd: true)] })
+        try FileManager.default.removeItem(at: custom.appending(path: o.fileName(uhd: true)))
+        let mine = sandbox.directory.appending(path: "holiday.jpg")
+        try Data("mine".utf8).write(to: mine)
+
+        store.resetFolder()
+        try #require(await eventually { service.started == 2 }, "the move downloads o, held")
+        sandbox.desktop.setScreens(["Built-in Display", "Side"])
+        sandbox.desktop.images["display-1"] = mine
+        service.release(2)
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images["display-1"] == mine)
+        #expect(sandbox.desktop.images["display-0"]?.path.hasPrefix(sandbox.folder.path) == true, "the main display's image moved")
+    }
+
     @Test func aPictureSetInSystemSettingsDuringAFolderChangeStays() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }

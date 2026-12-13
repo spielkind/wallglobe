@@ -341,7 +341,8 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   the old file (`DurableFile`, like the record of owned files; `F_FULLFSYNC`, `fsync` where that isn't
   supported) – an atomic write alone may leave an empty file after a power loss, and empty favorites would
   let the cleanup delete their images. A failed save is shown (`saveWarning`) until that list is saved
-  again; temporary files an interrupted save left behind are removed at launch once they are older than 10
+  again – the current history, the favorites and the archive are written again with each check (due or not,
+  online or not; `saveUnsavedLists`); temporary files an interrupted save left behind are removed at launch once they are older than 10
   minutes. Reads wait for pending writes.
   `OwnedFiles` flushes its record on a queue of its own, in the order of the changes, so library reads
   never wait for a flush. The UI reads no files while drawing (e.g. whether a Spotlight preview needs a download

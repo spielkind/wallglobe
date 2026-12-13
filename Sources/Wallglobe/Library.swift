@@ -203,7 +203,7 @@ final class Library {
         name.wholeMatch(of: /(bing|spotlight)-[A-Za-z]{2}-[A-Za-z]{2}\.json/) != nil
     }
 
-    nonisolated private static let archiveName = "archive.json"
+    nonisolated static let archiveName = "archive.json"
     nonisolated static let favoritesName = "favorites.json"
     nonisolated private static let brokenMark = ".broken-"
     /// Set-aside copies kept per file, the newest.

@@ -672,6 +672,23 @@ nonisolated final class Gate: @unchecked Sendable {
         #expect(sandbox.library.favorites.map(\.name).sorted() == ["a", "b"])
     }
 
+    @Test func anArchiveThatCouldntBeSavedIsSavedWithTheNextCheck() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let file = sandbox.library.directory.appending(path: "archive.json")
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)  // a file can't replace it
+        let store = sandbox.store(feed: [sample("a")])
+        await store.refreshAndWait(force: true)
+        try #require(await eventually { store.saveWarning != nil })
+
+        try FileManager.default.removeItem(at: file)
+        await store.refreshAndWait(force: true)  // the same feed: the archive doesn't change
+        #expect(await eventually { store.saveWarning == nil })
+        Library.waitForPendingWrites()
+        let saved = try JSONDecoder().decode([Wallpaper].self, from: Data(contentsOf: file))
+        #expect(saved.map(\.name) == ["a"])
+    }
+
     @Test func aHistoryThatCantBeReadAndSoIsntSavedIsReported() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }

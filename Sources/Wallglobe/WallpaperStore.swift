@@ -488,6 +488,7 @@ final class WallpaperStore {
 
     private func runRefresh(force: Bool, applyNewest: Bool, automatic: Bool, generation: Int) async {
         let now = Date.now
+        saveUnsavedLists()  // also when not due or offline
         // Not due, or a failed attempt less than 10 minutes ago: nothing to do (no network)
         if !force, !isDue(now: now) { return }
         let previousAttempt = prefs.date(.lastAttempt)
@@ -512,7 +513,6 @@ final class WallpaperStore {
                 library.saveHistory(history, source: source, market: market)
                 library.addToArchive(history)
             }
-            saveUnsavedLists()
             prunePreviews()
             errorMessage = nil
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
@@ -1193,12 +1193,14 @@ final class WallpaperStore {
         while (pastDownload ? settingDesktop : applying) > 0 { await withCheckedContinuation { applyWaiters.append($0) } }
     }
 
-    /// Lists that couldn't be saved are written again – the cause (a full disk, say) may be gone, and an
-    /// unchanged list isn't written otherwise. Only those in memory: the archive tries again by itself on
-    /// its next change, a list of another region or source is no longer known.
+    /// Lists that couldn't be saved are written again with each check (due or not, online or not) – the cause
+    /// (a full disk, say) may be gone, and an unchanged list isn't written otherwise. Only those in memory: a
+    /// list of another region or source is no longer known.
     private func saveUnsavedLists() {
         if unsavedLists.contains(Library.historyName(source, market)) { library.saveHistory(history, source: source, market: market) }
         if unsavedLists.contains(Library.favoritesName), !library.favoritesUnreadable { library.favorites = favorites }
+        // With the current images, which a refused write may not have kept in memory either
+        if unsavedLists.contains(Library.archiveName) { library.archive = Library.merged(history, into: library.archive) }
     }
 
     /// After switching dimming: swaps Wallglobe's images on the desktop for their (un)dimmed variant.
@@ -1764,20 +1766,26 @@ final class WallpaperStore {
             @MainActor func stillShown(_ i: Int) -> Bool {
                 desktop.imageURL(for: screens[i])?.standardizedFileURL == files[i]
             }
-            @MainActor func move(_ wallpaper: Wallpaper, _ target: Target, _ unchanged: @escaping @MainActor () -> Bool) async {
+            @MainActor func move(_ wallpaper: Wallpaper, _ target: Target, _ unchanged: @escaping @MainActor () -> Bool) async
+                -> ApplyResult
+            {
                 await apply([wallpaper], target: target, reason: .user, anySize: true, folderMove: true, unchanged: unchanged)
             }
-            // The same image everywhere moves in one step; if a screen got another picture meanwhile, the others
-            // move one by one
-            let all: @MainActor () -> Bool = { screens.indices.allSatisfy(stillShown) }
+            // The same image everywhere moves in one step – unless a screen got another picture or a display was
+            // connected meanwhile (it would get the image, too): then the screens move one by one
+            let all: @MainActor () -> Bool = {
+                self.desktop.screens.map(\.key) == screens.map(\.key) && screens.indices.allSatisfy(stillShown)
+            }
             if let first = shown.first ?? nil, shown.allSatisfy({ $0?.id == first.id }), all() {
-                await move(first, .allScreens, all)
-                return
+                let before = applySequence
+                let result = await move(first, .allScreens, all)
+                // Stopped by a change on the desktop, not by a newer choice: one by one
+                guard result == .invalidated, applySequence == before + 1, revision == folderRevision else { return }
             }
             for (i, (screen, wallpaper)) in zip(screens, shown).enumerated() {
                 guard let wallpaper, stillShown(i) else { continue }
                 let before = applySequence
-                await move(wallpaper, .screen(screen.number)) { stillShown(i) }
+                _ = await move(wallpaper, .screen(screen.number)) { stillShown(i) }
                 guard applySequence == before + 1, revision == folderRevision else { return }
             }
         }
