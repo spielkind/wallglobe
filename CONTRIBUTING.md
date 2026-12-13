@@ -112,9 +112,10 @@ Besides the pre-commit checks and CodeQL:
   Locally, with the [release binary](https://github.com/peripheryapp/periphery/releases) after `swift test`:
   `periphery scan --skip-build --index-store-path .build/out` (`.build/debug/index/store` with the native
   build system).
-- **SonarQube Cloud** ([project](https://sonarcloud.io/project/overview?id=spielkind_wallglobe)) analyzes
-  `main` and pull requests on its own (automatic analysis, configured in `.sonarcloud.properties`), outside
-  the workflows.
+- **SonarQube Cloud** ([project](https://sonarcloud.io/project/overview?id=spielkind_wallglobe)): the CI job
+  `sonar` analyzes `main` and pull requests with the line coverage of the test run (converted by
+  `scripts/sonar-coverage.py`), configured in `sonar-project.properties`. It needs the `SONAR_TOKEN` secret, so
+  it is skipped for pull requests from forks; the project's automatic analysis is off.
 
 ## Pull requests
 
