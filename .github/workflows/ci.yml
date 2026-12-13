@@ -66,6 +66,9 @@ jobs:
     runs-on: macos-26
     permissions:
       contents: read
+    outputs:
+      # The attempt that uploaded it: re-running only a failed sonar job still finds it
+      coverage: coverage-${{ github.sha }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,7 +190,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.token.outputs.set == 'true'
         with:
-          name: coverage-${{ github.sha }}-${{ github.run_attempt }}
+          name: ${{ needs.build.outputs.coverage }}
           path: coverage
       - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         if: steps.token.outputs.set == 'true'
