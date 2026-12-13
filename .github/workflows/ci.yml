@@ -192,7 +192,10 @@ jobs:
         with:
           name: ${{ needs.build.outputs.coverage }}
           path: coverage
+      # An outage of the service (or an expired token) doesn't fail CI – the release requires CI to pass; the
+      # analysis reports its own check on pull requests
       - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         if: steps.token.outputs.set == 'true'
+        continue-on-error: true
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

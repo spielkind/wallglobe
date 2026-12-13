@@ -117,7 +117,8 @@ Besides the pre-commit checks and CodeQL:
 - **SonarQube Cloud** ([project](https://sonarcloud.io/project/overview?id=spielkind_wallglobe)): the CI job
   `sonar` analyzes `main` and pull requests with the line coverage of the test run (converted by
   `scripts/sonar-coverage.py`), configured in `sonar-project.properties`. It needs the `SONAR_TOKEN` secret, so
-  it is skipped for pull requests from forks; the project's automatic analysis is off.
+  it is skipped for pull requests from forks; the project's automatic analysis is off. A failing scan (an
+  outage, an expired token) doesn't fail CI, so it can't hold up a release; the analysis has its own check.
 
 ## Pull requests
 
