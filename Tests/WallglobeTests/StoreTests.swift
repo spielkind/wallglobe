@@ -731,6 +731,32 @@ extension TestSandbox {
         #expect(sandbox.desktop.shown == [a.fileName(uhd: true), b.fileName(uhd: true)])
     }
 
+    /// An image being set while the folder changes ends first: if it fails, the wallpaper still moves along.
+    @Test func theWallpaperMovesAlongWhenAnImageBeingSetMeanwhileFails() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let (x, o) = (sample("x"), sample("o", day: "2026-12-08"))
+        let service = ControlledService(feed: [x, o])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        await store.refreshAndWait(force: true)
+        store.select(offset: 1)
+        store.applyCurrent()
+        service.release(1)
+        try #require(await eventually { sandbox.desktop.images["display-0"]?.lastPathComponent == o.fileName(uhd: true) })
+
+        store.select(offset: -1)
+        store.applyCurrent()  // x, held
+        try #require(await eventually { service.started == 2 })
+        store.resetFolder()
+        service.fail(2)
+        #expect(await eventually { sandbox.desktop.images["display-0"]?.path.hasPrefix(sandbox.folder.path) == true })
+        #expect(sandbox.desktop.shown == [o.fileName(uhd: true)])
+    }
+
     @Test func anUnavailableFolderFallsBackAndIsTriedAgainOnMount() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -776,9 +802,10 @@ extension TestSandbox {
         #expect(await eventually { sandbox.desktop.shown == [heic] })
     }
 
-    /// An image being set while dimming is switched keeps its own bookkeeping – otherwise the switch wrote the
-    /// previous image's variant, and the next Space switch brought that image back.
-    @Test func switchingDimmingWhileAnImageIsBeingSetKeepsTheNewImage() async throws {
+    /// Dimming switched while an image is being set: whether that image gets onto the desktop or not, what
+    /// is recorded is what is shown – otherwise the next Space switch brought back another image or variant.
+    @Test(arguments: [true, false])
+    func switchingDimmingWhileAnImageIsBeingSetRecordsWhatIsShown(setSucceeds: Bool) async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let (x, o) = (sample("x"), sample("o", day: "2026-12-08"))
@@ -795,28 +822,21 @@ extension TestSandbox {
         store.select(offset: -1)
         store.applyCurrent()  // x, held
         try #require(await eventually { service.started == 2 })
-        let gate = Gate()
-        final class Count { var resumed = 0 }
+        final class Count { var recorded = 0 }
         let count = Count()
-        store.beforeDimmingBookkeeping = {
-            await gate.wait()
-            count.resumed += 1
-        }
+        store.beforeDimmingBookkeeping = { count.recorded += 1 }
         store.dimInDarkMode = true
-        try #require(await eventually { gate.isWaiting })
-        service.release(2)
-        let xDimmed = Desktop.dimmedName(x.fileName(uhd: true))
-        try #require(await eventually { sandbox.desktop.shown == [xDimmed] })
-        gate.open()
-        // The switch records what it made right after the hook, without waiting again
-        try #require(await eventually { count.resumed >= 1 })
+        if setSucceeds { service.release(2) } else { service.fail(2) }
+        try #require(await eventually { count.recorded == 1 })
         try await Task.sleep(for: .milliseconds(300))
 
-        let path = sandbox.folder.appending(path: xDimmed).path
-        #expect(store.prefs.string(.appliedPath) == path, "the new image's variant, not the old one's")
+        let shown = Desktop.dimmedName((setSucceeds ? x : o).fileName(uhd: true))
+        #expect(sandbox.desktop.shown == [shown])
+        #expect(store.prefs.string(.appliedPath) == sandbox.folder.appending(path: shown).path)
+        store.rotation = 60  // Wallglobe manages the wallpaper: new Spaces get its image
         sandbox.system.post(NSWorkspace.activeSpaceDidChangeNotification)
         try await Task.sleep(for: .seconds(1))
-        #expect(sandbox.desktop.shown == [xDimmed], "a Space switch keeps it")
+        #expect(sandbox.desktop.shown == [shown], "a Space switch keeps it")
     }
 
     @Test func anImageThatCantBeDimmedIsSetAsItIs() async throws {

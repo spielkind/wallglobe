@@ -13,6 +13,9 @@ import AppKit
     private let hold: (Bool) -> Void
     private var holding = false
     private var windowClose: NSObjectProtocol?
+    /// Clicks in other apps while the picker is up: a dismissal by such a click closes the gallery, too.
+    private var outsideClicks: Any?
+    private var clickedElsewhere = false
     /// The gallery's panel or window.
     private weak var window: NSWindow?
 
@@ -33,6 +36,11 @@ import AppKit
         ) { [weak sharing] _ in
             MainActor.assumeIsolated { sharing?.end() }
         }
+        sharing.outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
+            [weak sharing] _ in
+            // The monitor's thread isn't documented: to the main actor
+            Task { @MainActor in sharing?.clickedElsewhere = true }
+        }
         let picker = NSSharingServicePicker(items: [file])
         picker.delegate = sharing
         picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
@@ -41,6 +49,8 @@ import AppKit
     private func end() {
         if let windowClose { NotificationCenter.default.removeObserver(windowClose) }
         windowClose = nil
+        if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
+        outsideClicks = nil
         if holding {
             holding = false
             hold(false)
@@ -73,12 +83,12 @@ import AppKit
         end()
     }
 
-    /// Dismissed without a choice. With a click elsewhere the gallery goes too, as it would without the
-    /// picker – closed while still held, so it isn't given the keyboard back first. With the keyboard
-    /// (Esc) it stays and gets the keyboard back, wherever the pointer is.
+    /// Dismissed without a choice. With a click in another app the gallery goes too, as it would without the
+    /// picker – closed while still held, so it isn't given the keyboard back first. Otherwise (Esc, VoiceOver,
+    /// a click in the gallery) it stays and gets the keyboard back. A click whose report comes in only after
+    /// this closes the gallery panel the usual way (its own outside-click monitor).
     private func dismissed() {
-        let byKeyboard = NSApp.currentEvent.map { $0.type == .keyDown || $0.type == .keyUp } ?? false
-        if !byKeyboard, let window, window.isVisible, !window.frame.contains(NSEvent.mouseLocation) { window.close() }
+        if clickedElsewhere, let window, window.isVisible { window.close() }
         end()
     }
 }

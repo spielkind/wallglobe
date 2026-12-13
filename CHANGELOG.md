@@ -10,9 +10,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 - Switching *Dim in Dark Mode* or the image folder while an image was being set could bring the previous
-  image back on the next Space switch.
-- Favorites and histories are flushed to the drive before they replace the old file, so a power loss can't
-  leave them empty (empty favorites let the cleanup delete their images); a save that fails is reported.
+  image (or variant) back on the next Space switch – also when setting that image failed. Both now wait
+  for the image being set.
+- Favorites and histories are flushed to the drive before they replace the old file, so a power loss is
+  far less likely to leave them empty (empty favorites let the cleanup delete their images). A save that
+  fails is shown until the list is saved again; temporary files of an interrupted save are removed.
 - Sharing: after a chosen service (Messages, Mail, …) has shared or was cancelled, the gallery closes
   instead of taking the keyboard behind another app; Esc in the share menu keeps the gallery open.
 - A picture of yours on a drive that isn't mounted right now (a network share after wake) is no longer

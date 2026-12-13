@@ -48,6 +48,12 @@ private struct Messages: View {
                 .foregroundStyle(.orange)
                 .lineLimit(3)
         }
+        if let warning = store.saveWarning {
+            Label(warning, systemImage: "externaldrive.badge.exclamationmark")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .lineLimit(3)
+        }
         if let error = store.errorMessage {
             Label(error, systemImage: "exclamationmark.triangle")
                 .font(.caption)
@@ -313,7 +319,7 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var store = store
         Form {
-            if store.folderWarning != nil || store.errorMessage != nil {
+            if store.folderWarning != nil || store.saveWarning != nil || store.errorMessage != nil {
                 Section { Messages() }
             }
             Section("Images") {

@@ -283,7 +283,7 @@ flowchart LR
     A -->|yes| P["for each screen"] --> Q{"current wallpaper"}
     Q -->|"can't be read (nil)"| Keep
     Q -->|"macOS default desktop<br/>/System/Library/CoreServices/DefaultDesktop.heic,<br/>/System/Library/Wallpapers/.default/…"| Set["set Wallglobe image"]
-    Q -->|"file definitely gone<br/>(lstat → ENOENT)"| Set
+    Q -->|"file definitely gone<br/>(lstat → ENOENT, not on an<br/>unmounted /Volumes drive)"| Set
     Q -->|"Wallglobe-named file<br/>in a Wallglobe folder"| Set
     Q -->|"anything else: own pictures, Apple pictures<br/>picked by the user, files the sandbox can't read"| Keep["keep"]
 ```
@@ -333,9 +333,11 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   cleanup's scan of the recorded files and stored histories, whose result is checked again on the main
   actor, and the deletion itself (`Desktop.removeOwnFiles`), during which downloads and writes wait.
   `Library` writes its JSON files on a serial background queue, flushed to the drive before they replace
-  the old file (`DurableFile`, like the record of owned files) – an atomic write alone may leave an empty
-  file after a power loss, and empty favorites would let the cleanup delete their images. A write that
-  fails is reported. Reads wait for pending writes.
+  the old file (`DurableFile`, like the record of owned files; `F_FULLFSYNC`, `fsync` where that isn't
+  supported) – an atomic write alone may leave an empty file after a power loss, and empty favorites would
+  let the cleanup delete their images. A failed save is shown (`saveWarning`) until that list is saved
+  again; temporary files an interrupted save left behind are removed at launch once they are older than 10
+  minutes. Reads wait for pending writes.
   `OwnedFiles` flushes its record on a queue of its own, in the order of the changes, so library reads
   never wait for a flush. The UI reads no files while drawing (e.g. whether a Spotlight preview needs a download
   is found when the preview is loaded). The file checks that could hang on a network drive whose server
@@ -557,9 +559,11 @@ flowchart LR
   (`SharePicker`), not SwiftUI's `ShareLink`: the picker – and services such as Messages – open a popover
   that takes the keyboard from the non-activating gallery panel, which would close it (and the picker with
   it). `SharePicker` holds the gallery until the picker is dismissed or the service is done, at the latest
-  until the gallery closes. Dismissed with a click outside the gallery, it closes the gallery too (with Esc
-  the gallery stays and gets the keyboard back); once a chosen service has shared or was cancelled, the
-  gallery closes like a menu after a choice – never handing the keyboard back behind another app. Not in
+  until the gallery closes. Dismissed by a click in another app (seen by a global mouse monitor while the
+  picker is up), it closes the gallery too; otherwise (Esc, VoiceOver, a click in the gallery) the gallery
+  stays and gets the keyboard back – a click reported only after the dismissal closes the gallery panel
+  through its own outside-click monitor. Once a chosen service has shared or was cancelled, the gallery
+  closes like a menu after a choice – never handing the keyboard back behind another app. Not in
   the right-click menu: a picker shown from the menu bar icon sits in the menu bar, and Bartender recorded
   it as another Wallglobe item (`ShareSheet.Popover`).
 - Switching the Dock icon (in the settings window – the gallery panel and the reopen window have closed when

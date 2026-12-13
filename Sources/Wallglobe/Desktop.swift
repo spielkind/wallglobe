@@ -126,10 +126,14 @@ enum Desktop {
         return lstat(url.path(percentEncoded: false), &info) != 0 && errno == ENOENT
     }
 
-    /// Gone for good: missing in a folder that can be read right now – a picture on a drive that isn't
-    /// mounted (a network share after wake) looks just as missing, and is the user's choice all the same.
+    /// Gone for good: missing, and not on a drive that isn't mounted right now (a network share after
+    /// wake) – a picture there looks just as missing, and is the user's choice all the same. Drives are
+    /// mounted under /Volumes; the sandbox may not list the picture's folder, so that is not asked.
     nonisolated static func isGone(_ url: URL) -> Bool {
-        isMissing(url) && isReadableFolder(url.deletingLastPathComponent().path(percentEncoded: false))
+        guard isMissing(url) else { return false }
+        let parts = url.standardizedFileURL.pathComponents
+        guard parts.count > 3, parts[1] == "Volumes" else { return true }
+        return !isMissing(URL(filePath: "/Volumes/\(parts[2])"))
     }
 
     /// A folder that can be opened and listed right now (not on an unmounted volume or out of the sandbox's reach).

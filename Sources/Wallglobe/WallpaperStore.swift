@@ -114,6 +114,13 @@ final class WallpaperStore {
     private(set) var errorMessage: String?
     /// Problems with the image folder; kept until resolved, refreshes don't clear it.
     private(set) var folderWarning: String?
+    /// Lists (favorites, histories, archive) whose last save failed: their changes are only in memory.
+    private(set) var unsavedLists: Set<String> = []
+    /// Kept until the lists are saved again – a successful refresh or apply doesn't clear it.
+    var saveWarning: String? {
+        unsavedLists.isEmpty
+            ? nil : String(localized: "Favorites or history couldn't be saved: changes may be lost when Wallglobe quits.")
+    }
     private(set) var previews: [String: NSImage] = [:]
     private(set) var failedPreviews: Set<String> = []
     /// Images without a small preview (Spotlight) whose full image isn't downloaded yet – found when the
@@ -133,7 +140,11 @@ final class WallpaperStore {
     /// Bumped when the login item may have changed in System Settings.
     private(set) var loginItemCheck = 0
     private(set) var refreshing = false
-    private var applying = 0
+    private var applying = 0 {
+        didSet { if applying == 0 { applyWaiters.forEach { $0.resume() }; applyWaiters = [] } }
+    }
+    /// Waiting in `noApplyRunning` until the running applies have ended.
+    @ObservationIgnored private var applyWaiters: [CheckedContinuation<Void, Never>] = []
     var isApplying: Bool { applying > 0 }
     var busy: Bool { refreshing || applying > 0 }
 
@@ -171,8 +182,10 @@ final class WallpaperStore {
     /// Bumped for every apply when it starts, so that a slow download can't override a newer choice.
     @ObservationIgnored private var applySequence = 0
     /// Bumped whenever an apply has changed the desktop and its bookkeeping (`record`) – unlike
-    /// `applySequence`, also by an apply that was already running when the caller looked.
+    /// `applySequence`, only by an apply that got that far, also one that was already running.
     @ObservationIgnored private var desktopChanges = 0
+    /// The part of `desktopChanges` that moving the wallpapers to a new folder made (see `folderChanged`).
+    @ObservationIgnored private var folderMoves = 0
     /// The sequence number of the last apply the user asked for.
     @ObservationIgnored private var lastUserApply = 0
     /// Bumped when the rotation settings change, so that a slow rotation for the old settings is dropped.
@@ -259,8 +272,9 @@ final class WallpaperStore {
         history = Array(library.history(source: source, market: market).prefix(Self.historyLimit(source)))
         favorites = library.favorites
         displays = Self.displays(of: desktop.screens)
-        library.onSaveFailure = { [weak self] in
-            self?.errorMessage = String(localized: "Favorites or history couldn't be saved: changes may be lost when Wallglobe quits.")
+        library.onSave = { [weak self] name, saved in
+            guard let self else { return }
+            if saved { unsavedLists.remove(name) } else { unsavedLists.insert(name) }
         }
     }
 
@@ -278,6 +292,7 @@ final class WallpaperStore {
         Task {
             await Desktop.recoverTrash(in: folder)
             await Desktop.removeStalePartials(in: folder)
+            await DurableFile.removeLeftovers(in: library.directory)
         }
         // Images seen before the archive existed keep their titles
         library.addToArchive((library.allHistories() ?? []) + favorites)
@@ -1047,7 +1062,7 @@ final class WallpaperStore {
     ) async -> ApplyResult {
         guard let first = wallpapers.first else { return .failed }
         let generation = generation ?? self.generation
-        let rotationRevision = rotationRevision, dimming = dimmingRevision
+        let rotationRevision = rotationRevision
         applySequence += 1
         let sequence = applySequence
         if reason == .user { lastUserApply = sequence }
@@ -1098,11 +1113,6 @@ final class WallpaperStore {
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
             record(assignment.filter { succeeded.contains($0.key) }, target: target, main: first, mainFile: mainFile, screens: screens)
-            // Dimming switched while the image was being set: its variants were made for the old setting
-            if dimming != dimmingRevision {
-                let revision = dimmingRevision
-                Task { await updateDimming(revision: revision) }
-            }
             // A picked image stays for a full rotation interval
             if reason == .user { prefs.set(Date.now, .lastRotation) }
             updateShownWallpapers()
@@ -1158,11 +1168,18 @@ final class WallpaperStore {
         }
     }
 
+    /// Returns once no image is being set.
+    private func noApplyRunning() async {
+        while applying > 0 { await withCheckedContinuation { applyWaiters.append($0) } }
+    }
+
     /// After switching dimming: swaps Wallglobe's images on the desktop for their (un)dimmed variant.
     private func updateDimming(revision: Int) async {
         if dryRun { return }
-        // An apply running now sets its own image and bookkeeping (and comes back here if needed)
-        let changes = desktopChanges, applyRunning = applying > 0
+        // An image being set right now is set first – with its variant for the new setting, or the switch
+        // below swaps it – whether it succeeds or not
+        await noApplyRunning()
+        let changes = desktopChanges
         let ownFolders = ownFolders
         func counterpart(_ path: String) async -> String? {
             let url = URL(filePath: path)
@@ -1183,8 +1200,8 @@ final class WallpaperStore {
         await beforeDimmingBookkeeping?()
         // Switched again while the variants were being made: the newer switch does the job
         guard revision == dimmingRevision else { return }
-        // An image applied meanwhile (or still being applied) keeps its own bookkeeping
-        if !applyRunning, changes == desktopChanges {
+        // An image applied meanwhile already has the right variant and its own bookkeeping
+        if changes == desktopChanges {
             if let path = appliedPath { prefs.set(path, .appliedPath) }
             prefs.screenFiles = screenFiles
         }
@@ -1697,9 +1714,7 @@ final class WallpaperStore {
         let oldFolder = folder
         let oldScope = resolveFolder(keepingPrevious: true)
         folderRevision += 1
-        let revision = folderRevision, sequence = applySequence, changes = desktopChanges
-        // An image being set right now replaces what is shown: nothing to move along then
-        let applyRunning = applying > 0
+        let revision = folderRevision, sequence = applySequence, changes = desktopChanges - folderMoves
         Task {
             do {
                 // The access handed over by `resolveFolder` is never the one of the folder in use (chosen
@@ -1710,16 +1725,24 @@ final class WallpaperStore {
                 await copyImages(of: shown.compactMap { $0 } + favorites, from: oldFolder)
             }
             // Another folder or image chosen meanwhile (or set automatically): that choice wins
-            guard revision == folderRevision, sequence == applySequence, changes == desktopChanges, !applyRunning else { return }
+            // An image being set right now ends first: if it got onto the desktop, it replaced what was shown
+            await noApplyRunning()
+            guard revision == folderRevision, sequence == applySequence, changes == desktopChanges - folderMoves else { return }
             // Each screen keeps its image. One move at a time; a choice of the user in between ends it.
+            // The moves' own changes don't count as a newer choice for a folder change that follows
+            @MainActor func move(_ wallpaper: Wallpaper, _ target: Target) async {
+                let before = desktopChanges
+                await apply([wallpaper], target: target, reason: .user, anySize: true)
+                folderMoves += desktopChanges - before
+            }
             if let first = shown.first ?? nil, shown.allSatisfy({ $0?.id == first.id }) {
-                await apply([first], reason: .user, anySize: true)
+                await move(first, .allScreens)
                 return
             }
             for (screen, wallpaper) in zip(screens, shown) {
                 guard let wallpaper else { continue }
                 let before = applySequence
-                await apply([wallpaper], target: .screen(screen.number), reason: .user, anySize: true)
+                await move(wallpaper, .screen(screen.number))
                 guard applySequence == before + 1, revision == folderRevision else { return }
             }
         }

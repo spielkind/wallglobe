@@ -327,8 +327,9 @@ final class Library {
         for (name, _) in others.dropFirst(brokenCopiesKept - 1) { Desktop.unlinkFile(folder.appending(path: name)) }
     }
 
-    /// Told when a list couldn't be written (disk full, no permission): the change is only in memory.
-    var onSaveFailure: (@MainActor @Sendable () -> Void)?
+    /// Told after each write whether the list could be saved (`false`: disk full, no permission – the change
+    /// is only in memory); with the file's name.
+    var onSave: (@MainActor @Sendable (_ name: String, _ saved: Bool) -> Void)?
 
     /// Encoded here, written in the background (durably, see `DurableFile`). Refused while the file's last
     /// read failed.
@@ -350,11 +351,14 @@ final class Library {
             log.error("Encoding \(url.lastPathComponent, privacy: .public) failed")
             return false
         }
-        let failed = onSaveFailure
+        let report = onSave, name = url.lastPathComponent
         Self.io.async {
-            do { try DurableFile.write(data, to: url) } catch {
-                log.error("Saving \(url.lastPathComponent, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
-                Task { @MainActor in failed?() }
+            do {
+                try DurableFile.write(data, to: url)
+                if report != nil { Task { @MainActor in report?(name, true) } }
+            } catch {
+                log.error("Saving \(name, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
+                Task { @MainActor in report?(name, false) }
             }
         }
         return true
@@ -513,6 +517,23 @@ nonisolated enum Plan {
 nonisolated enum DurableFile {
     /// Writes a temporary file, flushes it to the disk itself and renames it over `url`; then flushes the
     /// folder, so the rename is on disk, too.
+    /// Removes the temporary files a crash or power loss left behind (`.<name>.<UUID>.tmp`, regular files
+    /// older than `minimumAge` – younger ones may belong to a write that is running).
+    @concurrent
+    static func removeLeftovers(in directory: URL, minimumAge: TimeInterval = 10 * 60, now: Date = .now) async {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
+        for name in names where name.hasPrefix(".") && name.hasSuffix(".tmp") {
+            let inner = name.dropFirst().dropLast(".tmp".count)
+            guard let dot = inner.lastIndex(of: "."), UUID(uuidString: String(inner[inner.index(after: dot)...])) != nil else { continue }
+            let path = directory.appending(path: name).path(percentEncoded: false)
+            var info = stat()
+            guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+                now.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))) >= minimumAge
+            else { continue }
+            unlink(path)
+        }
+    }
+
     static func write(_ data: Data, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
