@@ -96,7 +96,7 @@ native one, `.build/out/Products/Debug/WallglobeTests.xctest` with Swift Build):
 swift test --enable-code-coverage
 xcrun llvm-cov report "$(find .build -path '*.xctest/Contents/MacOS/*' -type f -perm -u+x | head -1)" \
   -instr-profile "$(find .build -name default.profdata | head -1)" \
-  -ignore-filename-regex='(\.build|Tests)/|(MenuView|MenuPanel|StatusItem|WallglobeApp|Snapshot|UICheck)\.swift$'
+  -ignore-filename-regex='(\.build|Tests)/|(MenuView|MenuPanel|FilePanels|StatusItem|WallglobeApp|Snapshot|UICheck)\.swift$'
 ```
 
 ## Pull requests

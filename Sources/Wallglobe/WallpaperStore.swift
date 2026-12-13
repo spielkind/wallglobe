@@ -940,10 +940,7 @@ final class WallpaperStore {
 
     func saveCopy() async {
         guard let current, let file = await ensureDownloaded(current) else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(current.day) \(current.title).jpg"
-        panel.allowedContentTypes = [.jpeg]
-        guard await present(panel) == .OK, let target = panel.url else { return }
+        guard let target = await system.saveLocation("\(current.day) \(current.title).jpg", hold) else { return }
         guard target.resolvingSymlinksInPath().standardizedFileURL != file.resolvingSymlinksInPath().standardizedFileURL else {
             errorMessage = String(localized: "The image is already saved at this location.")
             return
@@ -994,13 +991,7 @@ final class WallpaperStore {
     }
 
     func chooseFolder() async {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.directoryURL = folder
-        panel.prompt = String(localized: "Choose")
-        guard await present(panel) == .OK, let url = panel.url else { return }
+        guard let url = await system.folderLocation(folder, hold) else { return }
         // The folder in use chosen again: nothing changes (and its access must not end)
         guard !Self.isSameFolder(url, folder) else { return }
         do {
@@ -1787,31 +1778,8 @@ final class WallpaperStore {
         return nil
     }
 
-    /// Keeps the gallery panel or window open while a panel is up (it takes the focus from them).
-    /// The open or save panel that is up, if any – only one at a time.
-    @ObservationIgnored private var activePanel: NSSavePanel?
-
-    /// Not modal: the app keeps working (downloads, Shortcuts) while the panel is open. A second request
-    /// brings the open panel forward instead of stacking another one.
-    /// Wallglobe isn't the active app when this comes from the gallery panel or the menu bar icon's menu, and
-    /// the cooperative `activate()` is declined then: the panel would open behind the active app's windows.
-    private func present(_ panel: NSSavePanel) async -> NSApplication.ModalResponse {
-        if let activePanel {
-            NSApp.activate(ignoringOtherApps: true)
-            activePanel.makeKeyAndOrderFront(nil)
-            return .cancel
-        }
-        activePanel = panel
-        holdingUI += 1
-        defer {
-            holdingUI -= 1
-            activePanel = nil
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        return await withCheckedContinuation { continuation in
-            panel.begin { continuation.resume(returning: $0) }
-        }
-    }
+    /// A save or open panel is up or gone: it takes the focus from the gallery panel or window, which stay open.
+    private func hold(_ up: Bool) { holdingUI += up ? 1 : -1 }
 
     /// `activate`: when switched in Settings – never at launch, which may be in the background (login, Shortcuts).
     private func applyDockPolicy(activate: Bool) {
@@ -1953,6 +1921,9 @@ struct SystemHooks {
     /// Network changes: whether there is one, and whether background downloads may use it.
     var network: () -> any AsyncSequence<(satisfied: Bool, usable: Bool), Never>
     var makeScheduler: (_ identifier: String) -> NSBackgroundActivityScheduler
+    /// Where to save a copy, and which folder to use: `nil` when cancelled. `hold` is told while the panel is up.
+    var saveLocation: @MainActor (_ suggestedName: String, _ hold: (Bool) -> Void) async -> URL? = FilePanels.saveLocation
+    var folderLocation: @MainActor (_ start: URL, _ hold: (Bool) -> Void) async -> URL? = FilePanels.folder
 
     static var live: SystemHooks {
         SystemHooks(

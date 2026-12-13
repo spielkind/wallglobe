@@ -78,6 +78,11 @@ extension View {
                     case let menu?: report("ok \(name): \(menu.items) items, stayed open")
                     }
                 }
+                if let message = await checkSavePanel() {
+                    fail(message)
+                } else {
+                    report("ok save panel: comes to the front, holds the gallery, one at a time")
+                }
                 // CI only: a menu bar item on a developer's Mac would stay in menu bar managers like Bartender
                 if ProcessInfo.processInfo.environment["CI"] != nil {
                     if let message = await checkGalleryPanel(store) {
@@ -153,6 +158,31 @@ extension View {
             try? await Task.sleep(for: .seconds(0.5))
             other.close()
             return controller.uiCheckPanel == nil ? nil : "gallery: the panel stayed open when another window took the keyboard"
+        }
+
+        /// The save panel has to come to the front although Wallglobe isn't the active app (as from the gallery
+        /// panel), hold the gallery while it is up, and a second request has to bring it forward instead of
+        /// opening another one.
+        private static func checkSavePanel() async -> String? {
+            final class Holds { var values: [Bool] = [] }
+            let holds = Holds()
+            NSApp.deactivate()
+            try? await Task.sleep(for: .seconds(1))
+            let first = Task { await FilePanels.saveLocation(suggestedName: "check.jpg") { holds.values.append($0) } }
+            func visiblePanels() -> [NSSavePanel] { NSApp.windows.compactMap { $0 as? NSSavePanel }.filter(\.isVisible) }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while visiblePanels().isEmpty, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(200)) }
+            guard let panel = visiblePanels().first else { return "save panel: didn't open" }
+            defer { panel.cancel(nil) }
+            if !NSApp.isActive { return "save panel: Wallglobe didn't come to the front, the panel is behind other apps" }
+            if holds.values != [true] { return "save panel: the gallery isn't held while it is up (\(holds.values))" }
+            let second = await FilePanels.saveLocation(suggestedName: "again.jpg") { holds.values.append($0) }
+            if second != nil || visiblePanels().count != 1 || holds.values != [true] {
+                return "save panel: a second request opened another panel"
+            }
+            panel.cancel(nil)
+            if await first.value != nil { return "save panel: cancelled, but a location came back" }
+            return holds.values == [true, false] ? nil : "save panel: the hold didn't end (\(holds.values))"
         }
 
         /// Right-clicks the menu bar item: its menu has to open, and once it's closed the click has to be over –
