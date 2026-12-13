@@ -699,7 +699,7 @@ final class WallpaperStore {
         guard !Task.isCancelled, previewNeighbourhood.contains(wallpaper.id) else { return }
         failedPreviews.remove(wallpaper.id)
         // Sized for the preview (392 pt wide at 2x), not the 4K original
-        let image = await Desktop.thumbnail(of: file, data: data, maxPixel: 800)
+        let image = await Desktop.thumbnail(of: file, data: data, width: Int(Layout.previewWidth) * 2)
         let keep = previewNeighbourhood
         guard !Task.isCancelled, keep.contains(wallpaper.id) else { return }
         guard let image else {
