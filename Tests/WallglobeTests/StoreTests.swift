@@ -783,6 +783,33 @@ extension TestSandbox {
         #expect(sandbox.desktop.shown == [u.fileName(uhd: true)], "u stays")
     }
 
+    @Test func aPictureSetInSystemSettingsWhileAMoveDownloadsStays() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let o = sample("o")
+        let service = ControlledService(feed: [o])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        await store.refreshAndWait(force: true)
+        store.applyCurrent()
+        service.release(1)
+        try #require(await eventually { sandbox.desktop.shown == [o.fileName(uhd: true)] })
+        // Not in the old folder any more: the move has to download it
+        try FileManager.default.removeItem(at: custom.appending(path: o.fileName(uhd: true)))
+        let mine = sandbox.directory.appending(path: "holiday.jpg")
+        try Data("mine".utf8).write(to: mine)
+
+        store.resetFolder()
+        try #require(await eventually { service.started == 2 }, "the move downloads o, held")
+        sandbox.desktop.images["display-0"] = mine
+        service.release(2)
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images["display-0"] == mine)
+    }
+
     @Test func aPictureSetInSystemSettingsDuringAFolderChangeStays() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -910,8 +937,8 @@ extension TestSandbox {
         }
         defer { store.beforeDimmingBookkeeping = nil }
         store.dimInDarkMode = true
+        try #require(await eventually { count.recorded == 1 }, "the switch doesn't wait for x's download")
         if setSucceeds { service.release(2) } else { service.fail(2) }
-        try #require(await eventually { count.recorded == 1 })
 
         let shown = Desktop.dimmedName((setSucceeds ? x : o).fileName(uhd: true))
         let path = sandbox.folder.appending(path: shown).path
@@ -921,6 +948,43 @@ extension TestSandbox {
         sandbox.desktop.images["display-0"] = URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic")
         sandbox.system.post(NSWorkspace.activeSpaceDidChangeNotification)
         #expect(await eventually { sandbox.desktop.shown == [shown] }, "a Space switch gets it")
+    }
+
+    /// An image set on one display while dimming is switched: the other display's variant is recorded, too.
+    @Test func switchingDimmingWhileAnImageIsSetOnOneDisplayRecordsBoth() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let (x, o) = (sample("x"), sample("o", day: "2026-12-08"))
+        let service = ControlledService(feed: [x, o], image: try testJPEG())
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        await store.refreshAndWait(force: true)
+        store.select(offset: 1)
+        store.applyCurrent()
+        service.release(1)
+        try #require(await eventually { sandbox.desktop.shown == [o.fileName(uhd: true), o.fileName(uhd: true)] })
+
+        store.select(offset: -1)
+        store.applyCurrent(onDisplay: try #require(store.displays.last))  // x, held
+        try #require(await eventually { service.started == 2 })
+        final class Count { var recorded = 0 }
+        let count = Count()
+        store.beforeDimmingBookkeeping = { [weak store] in
+            count.recorded += 1
+            _ = await eventually { store?.isApplying == false }
+        }
+        defer { store.beforeDimmingBookkeeping = nil }
+        store.dimInDarkMode = true
+        try #require(await eventually { count.recorded == 1 })
+        service.release(2)
+
+        let (od, xd) = (Desktop.dimmedName(o.fileName(uhd: true)), Desktop.dimmedName(x.fileName(uhd: true)))
+        #expect(await eventually { sandbox.desktop.shown == [od, xd] })
+        // The main display's image stands for all displays without an entry of their own
+        #expect(await eventually { store.prefs.string(.appliedPath) == sandbox.folder.appending(path: od).path })
+        #expect(store.prefs.screenFiles == ["display-1": sandbox.folder.appending(path: xd).path])
     }
 
     @Test func anImageThatCantBeDimmedIsSetAsItIs() async throws {

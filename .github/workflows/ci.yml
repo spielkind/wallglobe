@@ -19,6 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      # pre-commit's own dependencies resolve as of this date, not to whatever PyPI has now (raise it
+      # together with the pre-commit version)
+      UV_EXCLUDE_NEWER: "2026-12-01T00:00:00Z"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

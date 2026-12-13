@@ -205,26 +205,41 @@ extension View {
             try? await Task.sleep(for: .seconds(1))
             guard let button = controller.uiCheckButton else { return "share: no button" }
             button.performClick(nil)  // VoiceOver's press: opens the gallery
-            try? await Task.sleep(for: .seconds(1.5))
-            guard let panel = controller.uiCheckPanel, panel.isVisible, let view = panel.contentView else {
-                return "share: the gallery didn't open"
-            }
+            guard await within(5, { controller.uiCheckPanel?.isVisible == true }), let panel = controller.uiCheckPanel,
+                let view = panel.contentView
+            else { return "share: the gallery didn't open" }
+            // A real (tiny) JPEG, like the images shared from the gallery
             let file = URL(filePath: NSTemporaryDirectory()).appending(path: "wallglobe-ui-check-\(UUID().uuidString).jpg")
             defer { try? FileManager.default.removeItem(at: file) }
-            guard (try? Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: file)) != nil else { return "share: no file" }
+            let pixels = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false,
+                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+            guard let jpeg = pixels?.representation(using: .jpeg, properties: [:]), (try? jpeg.write(to: file)) != nil else {
+                return "share: no file"
+            }
             let before = Set(NSApp.windows.map(\.windowNumber))
             SharePicker.show(file, from: view, hold: store.hold)
-            try? await Task.sleep(for: .seconds(1.5))
             // The hold is taken before the picker shows: only a picker that is up and has the keyboard tests it
-            guard NSApp.windows.contains(where: { $0.isVisible && !before.contains($0.windowNumber) }), !panel.isKeyWindow else {
-                return "share: the picker didn't come up or didn't take the keyboard"
+            let pickerUp = await within(10) {
+                NSApp.windows.contains { $0.isVisible && !before.contains($0.windowNumber) } && !panel.isKeyWindow
             }
+            guard pickerUp else { return "share: the picker didn't come up or didn't take the keyboard" }
             guard controller.uiCheckPanel?.isVisible == true, store.holdingUI == 1 else {
                 return "share: the gallery closed or isn't held while the picker is up (hold \(store.holdingUI))"
             }
             controller.closePanel()
-            try? await Task.sleep(for: .seconds(0.5))
-            return store.holdingUI == 0 ? nil : "share: the hold didn't end when the gallery closed (\(store.holdingUI))"
+            return await within(5, { store.holdingUI == 0 })
+                ? nil : "share: the hold didn't end when the gallery closed (\(store.holdingUI))"
+        }
+
+        /// Waits until the condition holds, at most `seconds`.
+        private static func within(_ seconds: Double, _ condition: () -> Bool) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            while !condition() {
+                guard ContinuousClock.now < deadline else { return false }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return true
         }
 
         /// `control`: a ctrl-click instead of the right-click, which opens the same menu.
@@ -282,7 +297,10 @@ extension View {
             }
             let deadline = ContinuousClock.now + .seconds(5)
             while ContinuousClock.now < deadline, state.opened == nil { try? await Task.sleep(for: .milliseconds(50)) }
-            returned.value = true  // the main thread runs again
+            // Tasks also run inside a click's tracking loop: only a block for the default mode tells that the
+            // click has ended (stuck in it, the watchdog above fails the check)
+            await withCheckedContinuation { done in RunLoop.main.perform(inModes: [.default]) { done.resume() } }
+            returned.value = true
             guard let opened = state.opened else { return "status item: the right-click menu didn't open" }
             if control, state.galleryOpened || controller.uiCheckPanel != nil { return "status item: the gallery opened, too" }
             return opened.items == 0 ? "status item: the menu has no items" : nil

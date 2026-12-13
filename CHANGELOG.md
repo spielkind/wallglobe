@@ -11,7 +11,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 - Switching *Dim in Dark Mode* or the image folder while an image was being set could bring the previous
   image (or variant) back on the next Space switch – also when setting that image failed. Both now wait
-  for the image being set (dimming only for one past its download, not behind a slow download).
+  for the image being set (dimming only for one past its download, not behind a slow download), and with
+  an image set on one display meanwhile the other displays' variants are remembered, too.
 - Favorites and histories are flushed to the drive before they replace the old file, so a power loss is
   far less likely to leave them empty (empty favorites let the cleanup delete their images). A save that
   fails (or is refused because the file couldn't be read) is shown until the list is saved again;
@@ -24,7 +25,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A refresh you asked for while a background check was running is no longer dropped when the Mac goes
   to sleep (with another user active it still is: it could change that session's wallpaper).
 - Two folder changes in a row could put back the previous images over one you picked in between; a
-  picture you set in System Settings while the folder changes stays.
+  picture you set in System Settings while the folder changes stays, and the other displays still move.
+- A list that couldn't be saved (a full disk, say) is saved again with the next check, also if nothing in it
+  changed.
 - One malformed entry in the Windows Spotlight feed no longer drops the other images of that response.
 
 ### Changed

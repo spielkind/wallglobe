@@ -284,15 +284,16 @@ flowchart LR
     A -->|yes| P["for each screen"] --> Q{"current wallpaper"}
     Q -->|"can't be read (nil)"| Keep
     Q -->|"macOS default desktop<br/>/System/Library/CoreServices/DefaultDesktop.heic,<br/>/System/Library/Wallpapers/.default/…"| Set["set Wallglobe image"]
-    Q -->|"file definitely gone<br/>(lstat → ENOENT, nearest folder<br/>there and not on an unmounted<br/>/Volumes drive or autofs)"| Set
+    Q -->|"file definitely gone<br/>(lstat → ENOENT, nearest folder<br/>there – links resolved – and<br/>not under /Volumes or on autofs)"| Set
     Q -->|"Wallglobe-named file<br/>in a Wallglobe folder"| Set
     Q -->|"anything else: own pictures, Apple pictures<br/>picked by the user, files the sandbox can't read"| Keep["keep"]
 ```
 
 Inside the sandbox, `FileManager.fileExists` also returns `false` for files the app may not read
 (Downloads, Desktop, iCloud …); only `ENOENT` from `lstat` counts as "gone", and only if the nearest folder
-that is still there isn't on autofs and – under `/Volumes` – is on a mounted drive (`st_dev` other than
-`/Volumes`'), since an unmounted share may leave an empty mount folder behind. A screen whose wallpaper
+that is still there (links resolved) is neither on autofs nor under `/Volumes`: drives there come and go, an
+unmounted share may leave an empty mount folder behind, and another drive of the same name may be mounted
+in its place. A screen whose wallpaper
 can't be read at all is left alone. Setting an image explicitly (*Set as Wallpaper*, the daily image,
 rotation) replaces whatever is shown.
 
@@ -372,10 +373,17 @@ against stale results after an `await`:
 | `applySequence` | every `apply` starts | `apply`, *Random wallpaper* (after the folder listing and in its offline fallback), rotation (after the folder listing), moving images to a new folder | a slow download or folder listing replacing a newer choice |
 | `rotationRevision`, `lastRotation` | rotation settings change / an image is applied | rotation, after the folder listing | a rotation for old settings, or twice in one interval |
 | `folderRevision` | the folder changes | moving images to a new folder | an earlier folder change re-applying its images |
+| `desktopChanges` (minus `folderMoves`) | an `apply` recorded what it set (`folderMoves`: one that moved images to a new folder) | moving images to a new folder | a folder change putting back images over a choice set meanwhile – unlike `applySequence`, also one that was already running |
+| `dimmingRevision` | *Dim in Dark Mode* switched | after making the variants | an earlier switch's bookkeeping |
 | `refreshTask` / `pendingRefresh` | — | `refresh` | parallel refreshes; requests are merged and run afterwards instead of being dropped |
 
 `refreshing` and `applying` (a counter) are separate, so *Set as Wallpaper* stays usable while a
-background check runs, and overlapping operations can't clear each other's flag.
+background check runs, and overlapping operations can't clear each other's flag. `settingDesktop` counts the
+applies past their download. A folder change waits until no apply runs (`noApplyRunning`) – one being set
+wins over the move; switching *Dim in Dark Mode* only waits for those past their download (one still
+downloading makes the variant for the new setting itself) and then swaps the recorded paths that are still
+current. Before each move, and again right before it sets the desktop, the screen has to show the picture it
+showed when the folder changed.
 
 ## Storage
 
@@ -486,7 +494,7 @@ flowchart LR
 ```
 
 - The allowlist is enforced for every request, every redirect, every response URL and every image URL
-  that comes from a feed. Requests send only `User-Agent: Wallglobe` and `Accept-Language: en`.
+  that comes from a feed. The only headers Wallglobe sets are `User-Agent: Wallglobe` and `Accept-Language: en`.
 - The ad-hoc signature's designated requirement is pinned to the bundle identifier
   (`codesign -r '=designated => identifier "io.github.spielkind.wallglobe"'`), so macOS treats updates as
   the same app (sandbox container, folder bookmark, login item).

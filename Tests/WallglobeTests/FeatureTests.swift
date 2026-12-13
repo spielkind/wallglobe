@@ -653,6 +653,25 @@ nonisolated final class Gate: @unchecked Sendable {
         #expect(sandbox.library.favorites.map(\.name).sorted() == ["a", "b", "c"])
     }
 
+    @Test func aFavoriteThatCouldntBeSavedIsSavedOnTheNextRefresh() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store(feed: [sample("a")])
+        #expect(await store.setFavorite(sample("a"), true))
+        Library.waitForPendingWrites()
+        let file = sandbox.library.directory.appending(path: "favorites.json")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        #expect(await store.setFavorite(sample("b"), true))
+        try #require(await eventually { store.saveWarning != nil })
+
+        try FileManager.default.removeItem(at: file)  // the cause is gone; the favorites don't change
+        await store.refreshAndWait(force: true)
+        #expect(await eventually { store.saveWarning == nil })
+        Library.waitForPendingWrites()
+        #expect(sandbox.library.favorites.map(\.name).sorted() == ["a", "b"])
+    }
+
     @Test func aHistoryThatCantBeReadAndSoIsntSavedIsReported() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }

@@ -512,6 +512,7 @@ final class WallpaperStore {
                 library.saveHistory(history, source: source, market: market)
                 library.addToArchive(history)
             }
+            saveUnsavedLists()
             prunePreviews()
             errorMessage = nil
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
@@ -1065,7 +1066,7 @@ final class WallpaperStore {
     @discardableResult
     private func apply(
         _ wallpapers: [Wallpaper], target: Target = .allScreens, reason: ApplyReason, generation: Int? = nil,
-        anySize: Bool = false, folderMove: Bool = false
+        anySize: Bool = false, folderMove: Bool = false, unchanged: (@MainActor () -> Bool)? = nil
     ) async -> ApplyResult {
         guard let first = wallpapers.first else { return .failed }
         let generation = generation ?? self.generation
@@ -1105,6 +1106,8 @@ final class WallpaperStore {
             if let file { shown.append(await desktopFile(for: file)) } else { shown.append(nil) }
         }
         if let outcome = stillWanted() { return outcome }
+        // Checked right before the desktop changes (the download and the variants take time)
+        if let unchanged, !unchanged() { return .invalidated }
         if !dimInDarkMode { shown = files }  // switched off while the variants were being made
 
         let screens = desktop.screens
@@ -1190,14 +1193,21 @@ final class WallpaperStore {
         while (pastDownload ? settingDesktop : applying) > 0 { await withCheckedContinuation { applyWaiters.append($0) } }
     }
 
+    /// Lists that couldn't be saved are written again – the cause (a full disk, say) may be gone, and an
+    /// unchanged list isn't written otherwise. Only those in memory: the archive tries again by itself on
+    /// its next change, a list of another region or source is no longer known.
+    private func saveUnsavedLists() {
+        if unsavedLists.contains(Library.historyName(source, market)) { library.saveHistory(history, source: source, market: market) }
+        if unsavedLists.contains(Library.favoritesName), !library.favoritesUnreadable { library.favorites = favorites }
+    }
+
     /// After switching dimming: swaps Wallglobe's images on the desktop for their (un)dimmed variant.
     private func updateDimming(revision: Int) async {
         if dryRun { return }
         // An image being set right now is set first – with its variant for the new setting, or the switch
         // below swaps it – whether it succeeds or not. One still downloading makes its variant for the new
-        // setting itself, and if it records meanwhile, the bookkeeping below is left to it
+        // setting itself
         await noApplyRunning(pastDownload: true)
-        let changes = desktopChanges
         let ownFolders = ownFolders
         func counterpart(_ path: String) async -> String? {
             let url = URL(filePath: path)
@@ -1211,18 +1221,18 @@ final class WallpaperStore {
         for case let shown? in Desktop.shownWallpapers(on: desktop) where Desktop.isReplaceable(shown, ownFolders: ownFolders) {
             if let path = await counterpart(shown.path) { replacements[shown] = URL(filePath: path) }
         }
-        var appliedPath: String?
-        if let path = prefs.string(.appliedPath) { appliedPath = await counterpart(path) }
-        var screenFiles = prefs.screenFiles
-        for (key, path) in screenFiles { if let new = await counterpart(path) { screenFiles[key] = new } }
+        // Old path → its counterpart, for what is remembered as shown
+        var counterparts: [String: String] = [:]
+        for path in Set(prefs.screenFiles.values).union([prefs.string(.appliedPath)].compactMap { $0 }) {
+            if let new = await counterpart(path) { counterparts[path] = new }
+        }
         await beforeDimmingBookkeeping?()
         // Switched again while the variants were being made: the newer switch does the job
         guard revision == dimmingRevision else { return }
-        // An image applied meanwhile already has the right variant and its own bookkeeping
-        if changes == desktopChanges {
-            if let path = appliedPath { prefs.set(path, .appliedPath) }
-            prefs.screenFiles = screenFiles
-        }
+        // Swapped in what is remembered now: an image set meanwhile (on one display, say) already has the
+        // right variant and stays as it is recorded
+        if let path = prefs.string(.appliedPath), let new = counterparts[path] { prefs.set(new, .appliedPath) }
+        prefs.screenFiles = prefs.screenFiles.mapValues { counterparts[$0] ?? $0 }
         do {
             try Desktop.apply(
                 { [desktop] screen in desktop.imageURL(for: screen).flatMap { replacements[$0.standardizedFileURL] } }, on: desktop)
@@ -1750,22 +1760,24 @@ final class WallpaperStore {
             // Each screen keeps its image. One move at a time; a choice of the user in between ends it.
             // The moves' own changes don't count as a newer choice for a folder change that follows
             // (counted in `apply` itself: a choice recorded while a move waits isn't the move's)
-            @MainActor func move(_ wallpaper: Wallpaper, _ target: Target) async {
-                await apply([wallpaper], target: target, reason: .user, anySize: true, folderMove: true)
-            }
-            // A picture set in System Settings meanwhile stays
+            // A picture set in System Settings meanwhile stays – also one set while a move downloads
             @MainActor func stillShown(_ i: Int) -> Bool {
                 desktop.imageURL(for: screens[i])?.standardizedFileURL == files[i]
             }
-            if let first = shown.first ?? nil, shown.allSatisfy({ $0?.id == first.id }) {
-                guard screens.indices.allSatisfy(stillShown) else { return }
-                await move(first, .allScreens)
+            @MainActor func move(_ wallpaper: Wallpaper, _ target: Target, _ unchanged: @escaping @MainActor () -> Bool) async {
+                await apply([wallpaper], target: target, reason: .user, anySize: true, folderMove: true, unchanged: unchanged)
+            }
+            // The same image everywhere moves in one step; if a screen got another picture meanwhile, the others
+            // move one by one
+            let all: @MainActor () -> Bool = { screens.indices.allSatisfy(stillShown) }
+            if let first = shown.first ?? nil, shown.allSatisfy({ $0?.id == first.id }), all() {
+                await move(first, .allScreens, all)
                 return
             }
             for (i, (screen, wallpaper)) in zip(screens, shown).enumerated() {
                 guard let wallpaper, stillShown(i) else { continue }
                 let before = applySequence
-                await move(wallpaper, .screen(screen.number))
+                await move(wallpaper, .screen(screen.number)) { stillShown(i) }
                 guard applySequence == before + 1, revision == folderRevision else { return }
             }
         }

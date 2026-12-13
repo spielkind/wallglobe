@@ -204,14 +204,16 @@ final class Library {
     }
 
     nonisolated private static let archiveName = "archive.json"
-    nonisolated private static let favoritesName = "favorites.json"
+    nonisolated static let favoritesName = "favorites.json"
     nonisolated private static let brokenMark = ".broken-"
     /// Set-aside copies kept per file, the newest.
     nonisolated static let brokenCopiesKept = 3
 
     private func historyFile(_ source: Source, _ market: String) -> URL {
-        directory.appending(path: "\(source.rawValue)-\(market).json")
+        directory.appending(path: Self.historyName(source, market))
     }
+
+    nonisolated static func historyName(_ source: Source, _ market: String) -> String { "\(source.rawValue)-\(market).json" }
 
     /// `nil` if the file exists but couldn't be read right now; remembered, so it isn't overwritten.
     private func read(_ url: URL) -> [Wallpaper]? {

@@ -125,21 +125,12 @@ import Testing
         #expect(!Desktop.isOwnFile(link))
     }
 
-    @Test func aMissingPictureIsGoneOnlyWhereItsDriveIsThere() throws {
-        let mounted: dev_t = 7, volumes: dev_t = 1
-        func gone(_ folder: String, parent: Bool = true, type: String = "apfs", device: dev_t = 1) -> Bool {
-            Desktop.isGone(nearestFolder: folder, isParent: parent, fileSystem: type, device: device, volumesDevice: volumes)
-        }
-        #expect(gone("/Users/me/Pictures"), "deleted on the startup disk")
-        #expect(gone("/Users/me", parent: false), "deleted with its folder")
-        #expect(!gone("/net/nas", type: "autofs"), "an automounted share that isn't reachable")
-        #expect(!gone("/Volumes", parent: false), "the drive isn't mounted")
-        #expect(!gone("/Volumes/NAS"), "the empty mount folder an unmounted share left behind")
-        #expect(gone("/Volumes/Card/DCIM", device: mounted), "deleted on a mounted drive")
-        #expect(!gone("/Volumes/NO NAME", parent: false, device: mounted), "another drive of the same name")
-        #expect(
-            !Desktop.isGone(nearestFolder: "/Volumes/Card", isParent: true, fileSystem: "msdos", device: mounted, volumesDevice: nil),
-            "can't be compared")
+    @Test func aMissingPictureIsGoneOnlyWhereItsDriveIsThere() {
+        #expect(Desktop.isGone(nearestFolder: "/Users/me/Pictures", fileSystem: "apfs"), "deleted on the startup disk")
+        #expect(!Desktop.isGone(nearestFolder: "/net/nas", fileSystem: "autofs"), "an automounted share that isn't reachable")
+        #expect(!Desktop.isGone(nearestFolder: "/Volumes", fileSystem: "apfs"), "the drive isn't mounted")
+        #expect(!Desktop.isGone(nearestFolder: "/Volumes/NAS", fileSystem: "apfs"), "an empty mount folder left behind")
+        #expect(!Desktop.isGone(nearestFolder: "/Volumes/NO NAME", fileSystem: "msdos"), "maybe another drive of the same name")
     }
 
     @Test func aLinkToADriveThatIsntThereKeepsThePicture() throws {
