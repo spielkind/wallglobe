@@ -653,7 +653,7 @@ nonisolated final class Gate: @unchecked Sendable {
         #expect(sandbox.library.favorites.map(\.name).sorted() == ["a", "b", "c"])
     }
 
-    @Test func aFavoriteThatCouldntBeSavedIsSavedOnTheNextRefresh() async throws {
+    @Test func aFavoriteThatCouldntBeSavedIsSavedWithTheNextCheckEvenIfNotDue() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let store = sandbox.store(feed: [sample("a")])
@@ -666,7 +666,7 @@ nonisolated final class Gate: @unchecked Sendable {
         try #require(await eventually { store.saveWarning != nil })
 
         try FileManager.default.removeItem(at: file)  // the cause is gone; the favorites don't change
-        await store.refreshAndWait(force: true)
+        store.refresh(automatic: true)  // a background check that isn't due: no fetch
         #expect(await eventually { store.saveWarning == nil })
         Library.waitForPendingWrites()
         #expect(sandbox.library.favorites.map(\.name).sorted() == ["a", "b"])

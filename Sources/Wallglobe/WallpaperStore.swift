@@ -446,6 +446,7 @@ final class WallpaperStore {
     /// Fetches the feed if due (or forced). With auto-change on, a newly published image is applied once;
     /// `applyNewest` applies the newest image even if it was applied before (after switching feeds).
     func refresh(force: Bool = false, applyNewest: Bool = false, automatic: Bool = false) {
+        saveUnsavedLists()  // also when not due (no network needed)
         if automatic && (!sessionActive || (!force && !isDue(now: .now))) { return }
         if refreshTask != nil {
             // One refresh at a time; remember the request and run it afterwards
@@ -488,7 +489,6 @@ final class WallpaperStore {
 
     private func runRefresh(force: Bool, applyNewest: Bool, automatic: Bool, generation: Int) async {
         let now = Date.now
-        saveUnsavedLists()  // also when not due or offline
         // Not due, or a failed attempt less than 10 minutes ago: nothing to do (no network)
         if !force, !isDue(now: now) { return }
         let previousAttempt = prefs.date(.lastAttempt)
@@ -593,6 +593,10 @@ final class WallpaperStore {
         prefs.remove(.lastCheck)
         prefs.remove(.lastAttempt)
         history = Array(library.history(source: source, market: market).prefix(Self.historyLimit(source)))
+        // The previous feed's history is no longer in memory to be saved again (it is fetched again when chosen)
+        unsavedLists = unsavedLists.filter {
+            [Library.favoritesName, Library.archiveName, Library.historyName(source, market)].contains($0)
+        }
         if collection == .recent { index = 0 }
         prunePreviews()
         refresh(force: true, applyNewest: true)
@@ -1194,13 +1198,15 @@ final class WallpaperStore {
     }
 
     /// Lists that couldn't be saved are written again with each check (due or not, online or not) – the cause
-    /// (a full disk, say) may be gone, and an unchanged list isn't written otherwise. Only those in memory: a
-    /// list of another region or source is no longer known.
+    /// (a full disk, say) may be gone, and an unchanged list isn't written otherwise. Only those in memory.
     private func saveUnsavedLists() {
         if unsavedLists.contains(Library.historyName(source, market)) { library.saveHistory(history, source: source, market: market) }
         if unsavedLists.contains(Library.favoritesName), !library.favoritesUnreadable { library.favorites = favorites }
         // With the current images, which a refused write may not have kept in memory either
-        if unsavedLists.contains(Library.archiveName) { library.archive = Library.merged(history, into: library.archive) }
+        if unsavedLists.contains(Library.archiveName) {
+            library.readArchiveAgainIfUnreadable()
+            library.archive = Library.merged(history, into: library.archive)
+        }
     }
 
     /// After switching dimming: swaps Wallglobe's images on the desktop for their (un)dimmed variant.

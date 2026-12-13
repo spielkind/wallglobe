@@ -215,24 +215,11 @@ extension View {
                 return "share: no file"
             }
             let before = Set(NSApp.windows.map(\.windowNumber))
-            // The picker is a window of its own or a menu, depending on the system
-            final class Menu { var tracking: NSMenu? }
-            let menu = Menu()
-            let menuBegan = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main)
-            {
-                note in
-                nonisolated(unsafe) let tracked = note.object as? NSMenu
-                MainActor.assumeIsolated { menu.tracking = tracked }
-            }
-            defer {
-                NotificationCenter.default.removeObserver(menuBegan)
-                menu.tracking?.cancelTracking()
-            }
             func newWindows() -> [NSWindow] { NSApp.windows.filter { $0.isVisible && !before.contains($0.windowNumber) } }
             SharePicker.show(file, from: view, hold: store.hold)
             // The hold is taken before the picker shows: only a picker that is up tests it
-            // (whether it takes the keyboard depends on the system: on CI runners the popover doesn't)
-            let pickerUp = await within(10) { menu.tracking != nil || !newWindows().isEmpty }
+            // A popover window (whether it takes the keyboard depends on the system: on CI runners it doesn't)
+            let pickerUp = await within(10) { !newWindows().isEmpty }
             guard pickerUp else {
                 let windows = newWindows().map { String(describing: type(of: $0)) }
                 return "share: the picker didn't come up (new windows: \(windows), gallery key: \(panel.isKeyWindow))"

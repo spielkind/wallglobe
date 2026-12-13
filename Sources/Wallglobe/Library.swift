@@ -183,6 +183,12 @@ final class Library {
         }
     }
 
+    /// After a read that couldn't keep its copy of entries this version doesn't accept (`unreadable`): read
+    /// again on the next access, which may succeed now – the cache would otherwise keep it refused.
+    func readArchiveAgainIfUnreadable() {
+        if unreadable.contains(Self.archiveName) { archiveCache = nil }
+    }
+
     /// Adds images to the archive (newest day first, one entry per image, limited in size). An image
     /// already archived keeps its entry – Spotlight repeats images on later days, but the downloaded
     /// file is named after the day it was first seen.
