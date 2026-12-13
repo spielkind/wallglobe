@@ -18,6 +18,8 @@ import AppKit
     private var dismissedHere = false
     /// The gallery's panel or window.
     private weak var window: NSWindow?
+    /// The app in front when the picker opened (the gallery panel doesn't activate Wallglobe).
+    private var frontmost: pid_t?
 
     private init(hold: @escaping (Bool) -> Void) {
         self.hold = hold
@@ -29,6 +31,7 @@ import AppKit
         current = sharing
         sharing.holding = true
         sharing.window = view.window
+        sharing.frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
         hold(true)
         // Posted on the main queue
         sharing.windowClose = NotificationCenter.default.addObserver(
@@ -91,13 +94,16 @@ import AppKit
     }
 
     /// Dismissed without a choice. Only with Esc or a click in the gallery – or with VoiceOver, which
-    /// dismisses it without such an event – the gallery stays and gets the keyboard back. Anything else took
+    /// dismisses it without such an event, as long as no other app came to the front – the gallery stays and
+    /// gets the keyboard back. Anything else took
     /// the user elsewhere (a click in another app, ⌘-Tab, Spotlight or another app's panel, which may not even
     /// activate its app): the gallery goes too, as it would without the picker – closed while still held, so
     /// it isn't given the keyboard back first.
     private func dismissed() {
         guard let window, window.isVisible else { return end() }
-        if !dismissedHere, !NSWorkspace.shared.isVoiceOverEnabled { window.close() }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let stillHere = front == frontmost || front == ProcessInfo.processInfo.processIdentifier
+        if !dismissedHere, !(NSWorkspace.shared.isVoiceOverEnabled && stillHere) { window.close() }
         end()
     }
 
