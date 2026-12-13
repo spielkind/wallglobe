@@ -552,7 +552,7 @@ flowchart LR
   (`SharePicker`), not SwiftUI's `ShareLink`: the picker – and services such as Messages – open a popover
   that takes the keyboard from the non-activating gallery panel, which would close it (and the picker with
   it). `SharePicker` holds the gallery until the picker is dismissed or the service is done, at the latest
-  until the gallery closes. The right-click menu offers the system's share submenu for the image on the
+  until the gallery closes; dismissed with a click outside the gallery, it closes the gallery too. The right-click menu offers the system's share submenu for the image on the
   main display (a menu doesn't take the keyboard).
 - Switching the Dock icon keeps the gallery panel or window open until the app is active again (at the latest
   after 2 s); the window that was key – the settings window, where the switch is – is brought to the

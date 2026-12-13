@@ -10,6 +10,8 @@ import AppKit
     private let hold: (Bool) -> Void
     private var holding = false
     private var windowClose: NSObjectProtocol?
+    /// The gallery's panel or window.
+    private weak var window: NSWindow?
 
     private init(hold: @escaping (Bool) -> Void) {
         self.hold = hold
@@ -20,6 +22,7 @@ import AppKit
         let sharing = SharePicker(hold: hold)
         current = sharing
         sharing.holding = true
+        sharing.window = view.window
         hold(true)
         sharing.windowClose = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: view.window, queue: .main
@@ -45,7 +48,11 @@ import AppKit
         // Dismissed without a choice; a chosen service ends it when it is done
         let dismissed = service == nil
         MainActor.assumeIsolated {
-            if dismissed { end() }
+            guard dismissed else { return }
+            // With a click elsewhere the gallery goes too, as it would without the picker – closed while
+            // still held, so it isn't given the keyboard back first
+            if let window, window.isVisible, !window.frame.contains(NSEvent.mouseLocation) { window.close() }
+            end()
         }
     }
 
