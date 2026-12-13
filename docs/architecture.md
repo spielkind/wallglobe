@@ -332,7 +332,10 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   (the folder listing for *Downloaded images*, rotation and random picks) are `@concurrent`; so are the
   cleanup's scan of the recorded files and stored histories, whose result is checked again on the main
   actor, and the deletion itself (`Desktop.removeOwnFiles`), during which downloads and writes wait.
-  `Library` writes its JSON files on a serial background queue; reads wait for pending writes.
+  `Library` writes its JSON files on a serial background queue, flushed to the drive before they replace
+  the old file (`DurableFile`, like the record of owned files) – an atomic write alone may leave an empty
+  file after a power loss, and empty favorites would let the cleanup delete their images. A write that
+  fails is reported. Reads wait for pending writes.
   `OwnedFiles` flushes its record on a queue of its own, in the order of the changes, so library reads
   never wait for a flush. The UI reads no files while drawing (e.g. whether a Spotlight preview needs a download
   is found when the preview is loaded). The file checks that could hang on a network drive whose server
@@ -407,7 +410,8 @@ that ignore ownership, such as exFAT and FAT drives, where any real folder is us
 a link, removed again once empty or if created but unusable) and its identity is checked *there* – only
 then is it removed with `unlinkat`. A file that took the name between the check and the move is put back
 untouched – under `<name> (recovered <time>).<ext>` if its name is taken again. At launch, anything a
-crash left in the trash is put back the same way; nothing in it is ever deleted. Nothing is ever removed
+crash left in the trash of the folder in use is put back the same way (a trash in another folder waits
+for a launch with that folder); nothing in it is ever deleted. Nothing is ever removed
 recursively, so a folder or link put there meanwhile is never removed. Nothing is deleted while a history or the favorites can't be read (they
 might name the file), while the record of owned files can't be read or while an image is being set. Lists
 read only in part, and the set-aside `.broken-*` copies, protect what they may name instead of stopping the
@@ -451,8 +455,9 @@ file's place, or a different identity on a volume with a known UUID: entries in 
 (unmounted volume, no access, I/O error), of a regular file that can't be opened, or on a volume whose UUID
 can't be read are kept. The record is only written when it
 changed.
-Temporary `.partial` files a crash left behind are removed at launch once they are older than 10 minutes
-(younger ones may belong to a download that is running).
+Temporary `.partial` files a crash left behind in the folder in use are removed at launch once they are
+older than 10 minutes (younger ones may belong to a download that is running) – not on drives without a
+readable UUID, where nothing is deleted automatically.
 A *Save a copy* target is removed from the record, so a saved copy is never cleaned up.
 **Changing the folder** copies the images on screen and the favorites into the new folder while the old
 one is still accessible (no network needed), then moves each screen's wallpaper along.
@@ -552,7 +557,9 @@ flowchart LR
   (`SharePicker`), not SwiftUI's `ShareLink`: the picker – and services such as Messages – open a popover
   that takes the keyboard from the non-activating gallery panel, which would close it (and the picker with
   it). `SharePicker` holds the gallery until the picker is dismissed or the service is done, at the latest
-  until the gallery closes; dismissed with a click outside the gallery, it closes the gallery too. Not in
+  until the gallery closes. Dismissed with a click outside the gallery, it closes the gallery too (with Esc
+  the gallery stays and gets the keyboard back); once a chosen service has shared or was cancelled, the
+  gallery closes like a menu after a choice – never handing the keyboard back behind another app. Not in
   the right-click menu: a picker shown from the menu bar icon sits in the menu bar, and Bartender recorded
   it as another Wallglobe item (`ShareSheet.Popover`).
 - Switching the Dock icon (in the settings window – the gallery panel and the reopen window have closed when

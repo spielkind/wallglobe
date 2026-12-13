@@ -82,8 +82,10 @@ only clears away the leftovers of runs that have ended.
 
 CI measures line coverage and shows it per file and in total in the job summary; the covered lines
 are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
-`MenuPanel`, `FilePanels`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue checked with
-`--snapshot` and `--ui-check` instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
+`MenuPanel`, `FilePanels`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue – are
+left out. `--snapshot` and `--ui-check` cover part of them (rendering, pull-down menus, the gallery panel
+opening and closing, the save panel, the right-click menu), not everything: browsing a filled gallery,
+sharing and the settings' routing are checked by hand before a release. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 91 %). Keep it one to two points below the measured total
 (92.09 % for 0.6.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: opening Finder

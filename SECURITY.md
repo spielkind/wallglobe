@@ -56,7 +56,8 @@ loads web pages. There is no analytics, crash reporting, update check or account
 *Change wallpaper automatically* on – once when a new image is published. macOS lets apps change
 only the active Space of each display, so while that option is on Wallglobe also puts the image on
 other Spaces and newly connected displays when they become visible, but only where the macOS default
-desktop, an earlier Wallglobe image (in its folder) or a picture that no longer exists is shown.
+desktop, an earlier Wallglobe image (in its folder) or a picture that no longer exists is shown – a
+picture on a drive that isn't mounted right now (a network share after wake) still counts as yours.
 Anything else – your own pictures, pictures from other folders and Apple pictures you picked – is
 left alone.
 
@@ -75,7 +76,9 @@ sends it nowhere and needs no entitlement for it.
 
 Downloads are written to a temporary file and moved into place only if no file of that name exists
 (on exFAT and FAT drives: copied into a new file that is created only if the name is free) – Wallglobe
-never overwrites a file. It only deletes files it downloaded itself: it records each one with its file
+never overwrites a file on its own; *Save a copy* replaces a file only after you confirmed that in the save
+dialog. It only deletes files it downloaded itself (and its own temporary `.<name>.<UUID>.partial` files
+of an interrupted download, by name and once they are older than 10 minutes): it records each one with its file
 identity (the drive's UUID, the file number and its creation time, all read from the open file itself) in a record
 that is on disk before the file gets its name (on exFAT and FAT drives: as soon as the copy is complete),
 so a file you put at the same path later is never deleted – also not on another drive mounted in the
@@ -85,7 +88,9 @@ read, or the record can't be read, nothing is deleted; images named in a damaged
 newest 3 set-aside copies are kept. Before deleting, it moves the
 file into a private folder next to it and checks it there; a file that took its place meanwhile is
 put back untouched (under a "recovered" name if its name is taken again), and anything a crash left
-in that folder is put back at the next launch – never deleted.
+in that folder is put back – never deleted – at the next launch in the image folder in use then (in another
+folder, e.g. the default one after switching to a custom folder, it stays in the hidden
+`.wallglobe-trash` folder there).
 And only when *Keep downloaded images* is off, the image is in no history any more and is not – or
 recently was not – on the desktop. Folders, links, saved copies and files with other names are never
 deleted. Everything read from the feeds or from the stored history is validated before it is used

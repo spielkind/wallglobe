@@ -109,12 +109,12 @@ enum Desktop {
     }
 
     /// Wallpapers Wallglobe may replace when re-applying on other Spaces and displays: the macOS default,
-    /// pictures that definitely no longer exist and Wallglobe's own images in its folder(s). Everything
+    /// pictures that definitely no longer exist (`isGone`) and Wallglobe's own images in its folder(s). Everything
     /// else – including Apple pictures and pictures the sandbox can't see – was chosen by the user.
     /// A screen whose wallpaper can't be read (`nil`) is left alone: it may show anything.
     nonisolated static func isReplaceable(_ url: URL?, ownFolders: [URL]) -> Bool {
         guard let url else { return false }
-        if isDefaultWallpaper(url) || isMissing(url) { return true }
+        if isDefaultWallpaper(url) || isGone(url) { return true }
         let folder = url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
         let inOwnFolder = ownFolders.contains { $0.standardizedFileURL.path(percentEncoded: false) == folder }
         return inOwnFolder && isOwnFileName(url.lastPathComponent, includingLegacy: true)
@@ -124,6 +124,12 @@ enum Desktop {
     nonisolated static func isMissing(_ url: URL) -> Bool {
         var info = stat()
         return lstat(url.path(percentEncoded: false), &info) != 0 && errno == ENOENT
+    }
+
+    /// Gone for good: missing in a folder that can be read right now – a picture on a drive that isn't
+    /// mounted (a network share after wake) looks just as missing, and is the user's choice all the same.
+    nonisolated static func isGone(_ url: URL) -> Bool {
+        isMissing(url) && isReadableFolder(url.deletingLastPathComponent().path(percentEncoded: false))
     }
 
     /// A folder that can be opened and listed right now (not on an unmounted volume or out of the sandbox's reach).

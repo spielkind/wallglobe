@@ -6,6 +6,24 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-13
+
+### Fixed
+- Switching *Dim in Dark Mode* or the image folder while an image was being set could bring the previous
+  image back on the next Space switch.
+- Favorites and histories are flushed to the drive before they replace the old file, so a power loss can't
+  leave them empty (empty favorites let the cleanup delete their images); a save that fails is reported.
+- Sharing: after a chosen service (Messages, Mail, …) has shared or was cancelled, the gallery closes
+  instead of taking the keyboard behind another app; Esc in the share menu keeps the gallery open.
+- A picture of yours on a drive that isn't mounted right now (a network share after wake) is no longer
+  replaced on other Spaces as if it had been deleted.
+- A refresh you asked for while a background check was running is no longer dropped when the Mac goes
+  to sleep.
+
+### Changed
+- SECURITY.md, the architecture notes and CONTRIBUTING describe saving a copy over a file, temporary
+  download files, leftovers of a crash and what the UI checks cover more precisely.
+
 ## [0.6.1] - 2026-12-13
 
 ### Changed
@@ -285,7 +303,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/spielkind/wallglobe/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/spielkind/wallglobe/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/spielkind/wallglobe/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/spielkind/wallglobe/compare/v0.4.4...v0.5.0

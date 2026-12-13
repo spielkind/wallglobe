@@ -57,6 +57,13 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
     private var released: Set<Int> = [], releasedAll = false
     private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
 
+    private let feed: [Wallpaper], image: Data
+
+    init(feed: [Wallpaper] = [], image: Data = Data("image".utf8)) {
+        self.feed = feed
+        self.image = image
+    }
+
     var started: Int { lock.withLock { counts.started } }
     var cancelled: Int { lock.withLock { counts.cancelled } }
 
@@ -76,7 +83,7 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
         for continuation in all { continuation.resume() }
     }
 
-    func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper] { [] }
+    func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper] { feed }
     func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool) {
         let number = lock.withLock {
             counts.started += 1
@@ -95,9 +102,9 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
             lock.withLock { counts.cancelled += 1 }
         }
         if Task.isCancelled { throw URLError(.cancelled) }
-        return (Data("image".utf8), uhd)
+        return (image, uhd)
     }
-    func getImage(_ url: URL, automatic: Bool) async throws -> Data { Data("image".utf8) }
+    func getImage(_ url: URL, automatic: Bool) async throws -> Data { image }
 }
 
 @MainActor struct TestSandbox {
@@ -591,6 +598,23 @@ nonisolated final class Gate: @unchecked Sendable {
         store.toggleFavorite(old)
         await store.cleanUpAndWait()
         #expect(!FileManager.default.fileExists(atPath: file.path), "removed once it is neither a favorite nor in a history")
+    }
+
+    @Test func aFavoriteThatCantBeSavedIsReported() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        #expect(await store.setFavorite(sample("a"), true))
+        Library.waitForPendingWrites()
+        #expect(store.errorMessage == nil)
+        // Something in the file's place that a file can't replace (a folder), so only this write fails
+        let file = sandbox.library.directory.appending(path: "favorites.json")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+
+        #expect(await store.setFavorite(sample("b"), true))
+        let message = String(localized: "Favorites or history couldn't be saved: changes may be lost when Wallglobe quits.")
+        #expect(await eventually { store.errorMessage == message }, "not saved: said so, not silently lost")
     }
 
     @Test func favoritesThatCouldNotBeReadAreReadAgainBeforeAChange() async throws {

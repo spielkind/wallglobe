@@ -61,14 +61,24 @@ import AppKit
     ) -> (any NSSharingServiceDelegate)? { self }
 
     // The service's delegate methods are main-actor methods in the SDK (NS_SWIFT_UI_ACTOR)
-    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) { end() }
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) { serviceEnded() }
 
-    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) { end() }
+    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) { serviceEnded() }
+
+    /// Shared, or the service was cancelled (also with a click into another app): like a menu after a
+    /// choice, the gallery goes – closed while still held, so it never gets the keyboard back behind
+    /// another app.
+    private func serviceEnded() {
+        if let window, window.isVisible { window.close() }
+        end()
+    }
 
     /// Dismissed without a choice. With a click elsewhere the gallery goes too, as it would without the
-    /// picker – closed while still held, so it isn't given the keyboard back first.
+    /// picker – closed while still held, so it isn't given the keyboard back first. With the keyboard
+    /// (Esc) it stays and gets the keyboard back, wherever the pointer is.
     private func dismissed() {
-        if let window, window.isVisible, !window.frame.contains(NSEvent.mouseLocation) { window.close() }
+        let byKeyboard = NSApp.currentEvent.map { $0.type == .keyDown || $0.type == .keyUp } ?? false
+        if !byKeyboard, let window, window.isVisible, !window.frame.contains(NSEvent.mouseLocation) { window.close() }
         end()
     }
 }

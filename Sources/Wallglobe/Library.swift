@@ -327,7 +327,11 @@ final class Library {
         for (name, _) in others.dropFirst(brokenCopiesKept - 1) { Desktop.unlinkFile(folder.appending(path: name)) }
     }
 
-    /// Encoded here, written in the background. Refused while the file's last read failed.
+    /// Told when a list couldn't be written (disk full, no permission): the change is only in memory.
+    var onSaveFailure: (@MainActor @Sendable () -> Void)?
+
+    /// Encoded here, written in the background (durably, see `DurableFile`). Refused while the file's last
+    /// read failed.
     @discardableResult
     private func write(_ items: [Wallpaper], to url: URL) -> Bool {
         guard !unreadable.contains(url.lastPathComponent) else {
@@ -346,13 +350,11 @@ final class Library {
             log.error("Encoding \(url.lastPathComponent, privacy: .public) failed")
             return false
         }
-        let directory = directory
+        let failed = onSaveFailure
         Self.io.async {
-            do {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                try data.write(to: url, options: .atomic)
-            } catch {
+            do { try DurableFile.write(data, to: url) } catch {
                 log.error("Saving \(url.lastPathComponent, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
+                Task { @MainActor in failed?() }
             }
         }
         return true
@@ -387,7 +389,7 @@ final class OwnedFiles {
         guard prefs.has(.ownedFiles) else { return }
         files = prefs.dictionary(.ownedFiles).merging(stored) { $1 }
         do {
-            if files != stored { try Self.queue.sync { [url, files] in try Self.writeDurably(JSONEncoder().encode(files), to: url) } }
+            if files != stored { try Self.queue.sync { [url, files] in try DurableFile.write(JSONEncoder().encode(files), to: url) } }
             prefs.remove(.ownedFiles)
         } catch {
             log.error("Saving \(Self.fileName, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
@@ -418,7 +420,7 @@ final class OwnedFiles {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             Self.queue.async { [url] in
                 do {
-                    try Self.writeDurably(data, to: url)
+                    try DurableFile.write(data, to: url)
                     continuation.resume()
                 } catch {
                     log.error("Saving \(Self.fileName, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
@@ -439,36 +441,6 @@ final class OwnedFiles {
         return Library.setAside(url) ? [:] : nil
     }
 
-    /// Writes a temporary file, flushes it to the disk itself and renames it over `url`; then flushes the
-    /// folder, so the rename is on disk, too.
-    nonisolated private static func writeDurably(_ data: Data, to url: URL) throws {
-        let directory = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let temporary = directory.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        let file = open(temporary.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard file >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        do {
-            defer { close(file) }
-            try FileHandle(fileDescriptor: file, closeOnDealloc: false).write(contentsOf: data)
-            guard flush(file) else { throw CocoaError(.fileWriteUnknown) }
-            guard rename(temporary.path(percentEncoded: false), url.path(percentEncoded: false)) == 0 else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-        } catch {
-            _ = unlink(temporary.path(percentEncoded: false))
-            throw error
-        }
-        let folder = open(directory.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard folder >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { close(folder) }
-        guard flush(folder) else { throw CocoaError(.fileWriteUnknown) }
-    }
-
-    /// `fsync` only hands the data to the drive, which may keep it in its cache; `F_FULLFSYNC` asks the drive
-    /// to write it, too. Not every file system supports it – then `fsync`.
-    nonisolated private static func flush(_ descriptor: Int32) -> Bool {
-        fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0
-    }
 }
 
 /// Decodes an element if it can, `nil` otherwise – one bad entry doesn't spoil a list.
@@ -533,5 +505,40 @@ nonisolated enum Plan {
         guard interval > 0 else { return false }
         guard let last, last <= now else { return true }
         return now.timeIntervalSince(last) >= interval * 0.85
+    }
+}
+
+/// Written so that it survives a crash or power loss: a temporary file, flushed to the drive, renamed into
+/// place, and the folder flushed, too – an atomic write alone may leave an empty file after a power loss.
+nonisolated enum DurableFile {
+    /// Writes a temporary file, flushes it to the disk itself and renames it over `url`; then flushes the
+    /// folder, so the rename is on disk, too.
+    static func write(_ data: Data, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        let file = open(temporary.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard file >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        do {
+            defer { close(file) }
+            try FileHandle(fileDescriptor: file, closeOnDealloc: false).write(contentsOf: data)
+            guard flush(file) else { throw CocoaError(.fileWriteUnknown) }
+            guard rename(temporary.path(percentEncoded: false), url.path(percentEncoded: false)) == 0 else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        } catch {
+            _ = unlink(temporary.path(percentEncoded: false))
+            throw error
+        }
+        let folder = open(directory.path(percentEncoded: false), O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard folder >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(folder) }
+        guard flush(folder) else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    /// `fsync` only hands the data to the drive, which may keep it in its cache; `F_FULLFSYNC` asks the drive
+    /// to write it, too. Not every file system supports it – then `fsync`.
+    private static func flush(_ descriptor: Int32) -> Bool {
+        fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0
     }
 }

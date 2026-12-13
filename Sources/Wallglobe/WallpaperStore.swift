@@ -168,14 +168,19 @@ final class WallpaperStore {
     @ObservationIgnored private var reapplyTask: Task<Void, Never>?
     /// Bumped when source or region change, so that work for the old feed is dropped.
     @ObservationIgnored private var generation = 0
-    /// Bumped for every apply, so that a slow download can't override a newer choice.
+    /// Bumped for every apply when it starts, so that a slow download can't override a newer choice.
     @ObservationIgnored private var applySequence = 0
+    /// Bumped whenever an apply has changed the desktop and its bookkeeping (`record`) – unlike
+    /// `applySequence`, also by an apply that was already running when the caller looked.
+    @ObservationIgnored private var desktopChanges = 0
     /// The sequence number of the last apply the user asked for.
     @ObservationIgnored private var lastUserApply = 0
     /// Bumped when the rotation settings change, so that a slow rotation for the old settings is dropped.
     @ObservationIgnored private var rotationRevision = 0
     /// Bumped when dimming is switched, so that a slow switch can't undo a later one.
     @ObservationIgnored private var dimmingRevision = 0
+    /// Tests: runs once a dimming switch has made its variants, before it records them.
+    @ObservationIgnored var beforeDimmingBookkeeping: (() async -> Void)?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     /// A request that came in while a refresh was running: force/applyNewest add up, it stays automatic
     /// (Low Data Mode, cancelled on sleep) only if all merged requests were.
@@ -254,6 +259,9 @@ final class WallpaperStore {
         history = Array(library.history(source: source, market: market).prefix(Self.historyLimit(source)))
         favorites = library.favorites
         displays = Self.displays(of: desktop.screens)
+        library.onSaveFailure = { [weak self] in
+            self?.errorMessage = String(localized: "Favorites or history couldn't be saved: changes may be lost when Wallglobe quits.")
+        }
     }
 
     // MARK: Lifecycle
@@ -400,11 +408,14 @@ final class WallpaperStore {
             download.task.cancel()
         }
         if automaticRefreshRunning {
+            // A request of the user waiting behind it isn't paused by sleep: it runs now
+            let userRequest = pendingRefresh.flatMap { $0.automatic ? nil : $0 }
             refreshTask?.cancel()
             refreshTask = nil
             pendingRefresh = nil
             generation += 1  // drops the cancelled work's results
             refreshing = false
+            if let userRequest { refresh(force: userRequest.force, applyNewest: userRequest.applyNewest) }
         }
     }
 
@@ -1036,7 +1047,7 @@ final class WallpaperStore {
     ) async -> ApplyResult {
         guard let first = wallpapers.first else { return .failed }
         let generation = generation ?? self.generation
-        let rotationRevision = rotationRevision
+        let rotationRevision = rotationRevision, dimming = dimmingRevision
         applySequence += 1
         let sequence = applySequence
         if reason == .user { lastUserApply = sequence }
@@ -1087,6 +1098,11 @@ final class WallpaperStore {
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
             record(assignment.filter { succeeded.contains($0.key) }, target: target, main: first, mainFile: mainFile, screens: screens)
+            // Dimming switched while the image was being set: its variants were made for the old setting
+            if dimming != dimmingRevision {
+                let revision = dimmingRevision
+                Task { await updateDimming(revision: revision) }
+            }
             // A picked image stays for a full rotation interval
             if reason == .user { prefs.set(Date.now, .lastRotation) }
             updateShownWallpapers()
@@ -1101,6 +1117,7 @@ final class WallpaperStore {
 
     /// Remembers what is where, for new Spaces and displays and to keep the files from being cleaned up.
     private func record(_ assignment: [String: URL], target: Target, main: Wallpaper, mainFile: URL, screens: [DesktopScreen]) {
+        desktopChanges += 1
         let mainKey = screens.first?.key
         let paths = assignment.mapValues(\.path)
         switch target {
@@ -1144,7 +1161,8 @@ final class WallpaperStore {
     /// After switching dimming: swaps Wallglobe's images on the desktop for their (un)dimmed variant.
     private func updateDimming(revision: Int) async {
         if dryRun { return }
-        let sequence = applySequence
+        // An apply running now sets its own image and bookkeeping (and comes back here if needed)
+        let changes = desktopChanges, applyRunning = applying > 0
         let ownFolders = ownFolders
         func counterpart(_ path: String) async -> String? {
             let url = URL(filePath: path)
@@ -1162,10 +1180,11 @@ final class WallpaperStore {
         if let path = prefs.string(.appliedPath) { appliedPath = await counterpart(path) }
         var screenFiles = prefs.screenFiles
         for (key, path) in screenFiles { if let new = await counterpart(path) { screenFiles[key] = new } }
+        await beforeDimmingBookkeeping?()
         // Switched again while the variants were being made: the newer switch does the job
         guard revision == dimmingRevision else { return }
-        // An image applied meanwhile already has the right variant and its own bookkeeping
-        if sequence == applySequence {
+        // An image applied meanwhile (or still being applied) keeps its own bookkeeping
+        if !applyRunning, changes == desktopChanges {
             if let path = appliedPath { prefs.set(path, .appliedPath) }
             prefs.screenFiles = screenFiles
         }
@@ -1678,7 +1697,9 @@ final class WallpaperStore {
         let oldFolder = folder
         let oldScope = resolveFolder(keepingPrevious: true)
         folderRevision += 1
-        let revision = folderRevision, sequence = applySequence
+        let revision = folderRevision, sequence = applySequence, changes = desktopChanges
+        // An image being set right now replaces what is shown: nothing to move along then
+        let applyRunning = applying > 0
         Task {
             do {
                 // The access handed over by `resolveFolder` is never the one of the folder in use (chosen
@@ -1689,7 +1710,7 @@ final class WallpaperStore {
                 await copyImages(of: shown.compactMap { $0 } + favorites, from: oldFolder)
             }
             // Another folder or image chosen meanwhile (or set automatically): that choice wins
-            guard revision == folderRevision, sequence == applySequence else { return }
+            guard revision == folderRevision, sequence == applySequence, changes == desktopChanges, !applyRunning else { return }
             // Each screen keeps its image. One move at a time; a choice of the user in between ends it.
             if let first = shown.first ?? nil, shown.allSatisfy({ $0?.id == first.id }) {
                 await apply([first], reason: .user, anySize: true)

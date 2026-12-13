@@ -135,6 +135,8 @@ import Testing
         #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic"), ownFolders: own))
         #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/Wallpapers/.default/DefaultAerial.heic"), ownFolders: own))
         #expect(Desktop.isReplaceable(dir.appending(path: "gone.jpg"), ownFolders: own), "really missing")
+        let unmounted = URL(filePath: "/Volumes/\(UUID().uuidString)/Photos/holiday.jpg")
+        #expect(!Desktop.isReplaceable(unmounted, ownFolders: own), "on a drive that isn't mounted: still the user's picture")
         #expect(Desktop.isReplaceable(dir.appending(path: "2026-12-09_bing_TempleApollo.jpg"), ownFolders: own), "own, legacy name")
         #expect(!Desktop.isReplaceable(mine, ownFolders: own), "the user's picture")
         #expect(

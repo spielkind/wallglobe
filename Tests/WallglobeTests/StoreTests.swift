@@ -452,6 +452,24 @@ extension TestSandbox {
         #expect(await eventually { service.started == 2 })
     }
 
+    @Test func sleepKeepsARefreshTheUserAskedForBehindABackgroundCheck() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let gate = Gate()
+        defer { gate.open() }
+        let service = ScriptedService(feed: [sample("a")], fetchGate: gate)
+        let store = sandbox.store(client: service)
+        store.startWork()
+        try #require(await eventually { service.fetches == 1 }, "the background check at launch")
+        store.refresh(force: true)  // waits behind it
+
+        sandbox.system.post(NSWorkspace.willSleepNotification)
+        #expect(await eventually { service.fetches == 2 }, "the background check stops, the user's refresh runs")
+        gate.open()
+        #expect(await eventually { !store.refreshing })
+        #expect(store.history.map(\.name) == ["a"])
+    }
+
     @Test func aCheckFailingWhileTheNetworkComesBackIsRetried() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -756,6 +774,49 @@ extension TestSandbox {
         #expect(store.prefs.string(.appliedPath) == sandbox.file(a).path)
         store.dimInDarkMode = true
         #expect(await eventually { sandbox.desktop.shown == [heic] })
+    }
+
+    /// An image being set while dimming is switched keeps its own bookkeeping – otherwise the switch wrote the
+    /// previous image's variant, and the next Space switch brought that image back.
+    @Test func switchingDimmingWhileAnImageIsBeingSetKeepsTheNewImage() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let (x, o) = (sample("x"), sample("o", day: "2026-12-08"))
+        let service = ControlledService(feed: [x, o], image: try testJPEG())
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        await store.refreshAndWait(force: true)
+        store.select(offset: 1)
+        store.applyCurrent()
+        service.release(1)
+        try #require(await eventually { sandbox.desktop.shown == [o.fileName(uhd: true)] })
+
+        store.select(offset: -1)
+        store.applyCurrent()  // x, held
+        try #require(await eventually { service.started == 2 })
+        let gate = Gate()
+        final class Count { var resumed = 0 }
+        let count = Count()
+        store.beforeDimmingBookkeeping = {
+            await gate.wait()
+            count.resumed += 1
+        }
+        store.dimInDarkMode = true
+        try #require(await eventually { gate.isWaiting })
+        service.release(2)
+        let xDimmed = Desktop.dimmedName(x.fileName(uhd: true))
+        try #require(await eventually { sandbox.desktop.shown == [xDimmed] })
+        gate.open()
+        // The switch records what it made right after the hook, without waiting again
+        try #require(await eventually { count.resumed >= 1 })
+        try await Task.sleep(for: .milliseconds(300))
+
+        let path = sandbox.folder.appending(path: xDimmed).path
+        #expect(store.prefs.string(.appliedPath) == path, "the new image's variant, not the old one's")
+        sandbox.system.post(NSWorkspace.activeSpaceDidChangeNotification)
+        try await Task.sleep(for: .seconds(1))
+        #expect(sandbox.desktop.shown == [xDimmed], "a Space switch keeps it")
     }
 
     @Test func anImageThatCantBeDimmedIsSetAsItIs() async throws {
