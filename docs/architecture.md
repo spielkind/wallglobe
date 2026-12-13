@@ -573,7 +573,8 @@ flowchart LR
   that takes the keyboard from the non-activating gallery panel, which would close it (and the picker with
   it). `SharePicker` holds the gallery until the picker is dismissed or the service is done, at the latest
   until the gallery closes. Dismissed with Esc or a click in the gallery (seen by a local event monitor while
-  the picker is up), the gallery stays and gets the keyboard back; dismissed any other way – a click in
+  the picker is up), the gallery stays and gets the keyboard back (where the picker doesn't take the
+  keyboard, Esc reaches the gallery and closes both); dismissed any other way – a click in
   another app, ⌘-Tab, Spotlight or another app's panel, which may not even activate its app, or VoiceOver,
   which leaves no such event – it closes the gallery too. Once a chosen service has shared or was cancelled, the gallery
   closes like a menu after a choice – never handing the keyboard back behind another app. Not in
