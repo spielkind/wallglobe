@@ -572,10 +572,10 @@ flowchart LR
   (`SharePicker`), not SwiftUI's `ShareLink`: the picker – and services such as Messages – open a popover
   that takes the keyboard from the non-activating gallery panel, which would close it (and the picker with
   it). `SharePicker` holds the gallery until the picker is dismissed or the service is done, at the latest
-  until the gallery closes. Dismissed by a click in another app (seen by a global mouse monitor while the
-  picker is up), it closes the gallery too; otherwise (Esc, VoiceOver, a click in the gallery) the gallery
-  stays and gets the keyboard back – a click reported only after the dismissal closes the gallery panel
-  through its own outside-click monitor. Once a chosen service has shared or was cancelled, the gallery
+  until the gallery closes. Dismissed with Esc or a click in the gallery (seen by a local event monitor while
+  the picker is up), or with VoiceOver on, the gallery stays and gets the keyboard back; dismissed any other
+  way – a click in another app, ⌘-Tab, Spotlight or another app's panel, which may not even activate its
+  app – it closes the gallery too. Once a chosen service has shared or was cancelled, the gallery
   closes like a menu after a choice – never handing the keyboard back behind another app. Not in
   the right-click menu: a picker shown from the menu bar icon sits in the menu bar, and Bartender recorded
   it as another Wallglobe item (`ShareSheet.Popover`).

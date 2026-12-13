@@ -13,13 +13,11 @@ import AppKit
     private let hold: (Bool) -> Void
     private var holding = false
     private var windowClose: NSObjectProtocol?
-    /// Clicks in other apps while the picker is up: a dismissal by such a click closes the gallery, too.
-    private var outsideClicks: Any?
-    private var clickedElsewhere = false
+    /// Esc and clicks in the gallery while the picker is up: a dismissal by one of them keeps the gallery.
+    private var ownEvents: Any?
+    private var dismissedHere = false
     /// The gallery's panel or window.
     private weak var window: NSWindow?
-    /// Another app activated while the picker is up (⌘-Tab, the Dock): the user went there, as with a click.
-    private var appActivated: Any?
 
     private init(hold: @escaping (Bool) -> Void) {
         self.hold = hold
@@ -38,18 +36,17 @@ import AppKit
         ) { [weak sharing] _ in
             MainActor.assumeIsolated { sharing?.end() }
         }
-        // Posted on the main queue
-        sharing.appActivated = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak sharing] note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            let other = app.map { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier } ?? false
-            MainActor.assumeIsolated { if other { sharing?.clickedElsewhere = true } }
-        }
-        sharing.outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
-            [weak sharing] _ in
-            // The monitor's thread isn't documented: to the main actor
-            Task { @MainActor in sharing?.clickedElsewhere = true }
+        // Local events, handled on the main thread: Esc in the picker, a click in the gallery
+        sharing.ownEvents = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) {
+            [weak sharing] event in
+            MainActor.assumeIsolated {
+                guard let sharing else { return }
+                let gallery = event.window != nil && event.window === sharing.window
+                if (event.type == .keyDown && event.keyCode == 53) || (event.type != .keyDown && gallery) {
+                    sharing.dismissedHere = true
+                }
+            }
+            return event
         }
         let picker = NSSharingServicePicker(items: [file])
         picker.delegate = sharing
@@ -59,10 +56,8 @@ import AppKit
     private func end() {
         if let windowClose { NotificationCenter.default.removeObserver(windowClose) }
         windowClose = nil
-        if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
-        outsideClicks = nil
-        if let appActivated { NSWorkspace.shared.notificationCenter.removeObserver(appActivated) }
-        appActivated = nil
+        if let ownEvents { NSEvent.removeMonitor(ownEvents) }
+        ownEvents = nil
         if holding {
             holding = false
             hold(false)
@@ -95,24 +90,15 @@ import AppKit
         end()
     }
 
-    /// Dismissed without a choice. With a click in another app (or a switch to one) the gallery goes too, as it would without the
-    /// picker – closed while still held, so it isn't given the keyboard back first. Otherwise (Esc, VoiceOver,
-    /// a click in the gallery) it stays and gets the keyboard back. The click's report may come in after
-    /// this, so a button still down outside the gallery counts, too.
+    /// Dismissed without a choice. Only with Esc or a click in the gallery – or with VoiceOver, which
+    /// dismisses it without such an event – the gallery stays and gets the keyboard back. Anything else took
+    /// the user elsewhere (a click in another app, ⌘-Tab, Spotlight or another app's panel, which may not even
+    /// activate its app): the gallery goes too, as it would without the picker – closed while still held, so
+    /// it isn't given the keyboard back first.
     private func dismissed() {
         guard let window, window.isVisible else { return end() }
-        if Self.closesGallery(
-            clickedElsewhere: clickedElsewhere, buttonsDown: NSEvent.pressedMouseButtons != 0,
-            at: NSEvent.mouseLocation, gallery: window.frame)
-        {
-            window.close()
-        }
+        if !dismissedHere, !NSWorkspace.shared.isVoiceOverEnabled { window.close() }
         end()
     }
 
-    /// A dismissal by a click in another app: reported by the monitor, or – its report may come in later – a
-    /// button still down outside the gallery.
-    nonisolated static func closesGallery(clickedElsewhere: Bool, buttonsDown: Bool, at mouse: NSPoint, gallery: NSRect) -> Bool {
-        clickedElsewhere || (buttonsDown && !gallery.contains(mouse))
-    }
 }

@@ -175,19 +175,6 @@ import Testing
     }
 }
 
-@Suite struct SharePickerTests {
-    @Test func onlyAClickInAnotherAppClosesTheGallery() {
-        let gallery = NSRect(x: 100, y: 100, width: 400, height: 500)
-        let inside = NSPoint(x: 200, y: 200), outside = NSPoint(x: 900, y: 200)
-        #expect(!SharePicker.closesGallery(clickedElsewhere: false, buttonsDown: false, at: outside, gallery: gallery), "Esc")
-        #expect(
-            !SharePicker.closesGallery(clickedElsewhere: false, buttonsDown: true, at: inside, gallery: gallery), "a click in the gallery")
-        #expect(SharePicker.closesGallery(clickedElsewhere: true, buttonsDown: false, at: inside, gallery: gallery), "reported click")
-        #expect(
-            SharePicker.closesGallery(clickedElsewhere: false, buttonsDown: true, at: outside, gallery: gallery), "report still to come")
-    }
-}
-
 @Suite struct MarketTests {
     @Test(arguments: [
         ("de_DE", "de-DE"), ("en_DE", "de-DE"), ("fr_CA", "fr-CA"), ("en_CA", "en-CA"),
