@@ -11,9 +11,9 @@
 A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 **Windows Spotlight** image on your desktop – every day, on every display.
 
-- **Small and frugal:** a 0.7 MB binary (2.5 MB with the icon), written in Swift/SwiftUI, no
-  third-party code at all. One or two small requests a day, no timers, ~0 % CPU when idle, and it
-  never keeps your Mac awake.
+- **Small and frugal:** a 2.5 MB download (the app holds the code for Apple silicon and Intel, about
+  1.2 MB each), written in Swift/SwiftUI, no third-party code at all. About 50 MB of memory, one or two
+  small requests a day, no timers, ~0 % CPU when idle, and it never keeps your Mac awake.
 - **Private:** talks only to Microsoft's image endpoints, sends no identifiers or cookies, no
   analytics, no accounts. Runs in the macOS App Sandbox. Details in [SECURITY.md](SECURITY.md).
 - **Verifiable:** every release is built by GitHub Actions from this repository and carries a
@@ -37,7 +37,8 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
   add the wallpaper to the favorites, get the current wallpaper
 - Title, description and credit of each image, **Learn more** link; the title also as tooltip of the
   menu bar icon
-- **Save a copy**, **Show in Finder**, choose the **image folder** (default `~/Pictures/Wallglobe`),
+- **Open full size**, **Save a copy**, **Share** (AirDrop, Messages, Mail, …), **Show in Finder**,
+  choose the **image folder** (default `~/Pictures/Wallglobe`),
   optionally delete old images
 - **Launch at login**, optional **Dock icon**, a choice of **menu bar symbols**, light and dark mode,
   English and German
@@ -86,6 +87,10 @@ shows the wallpaper of the main display, as macOS does for any wallpaper.
 brew install --cask spielkind/tap/wallglobe
 ```
 
+Updates come with `brew upgrade` (Wallglobe has no updater of its own that would download and replace
+code); `brew autoupdate` from [homebrew-autoupdate](https://github.com/DomT4/homebrew-autoupdate) can run
+that regularly.
+
 ### Download
 
 Get `Wallglobe-X.Y.Z.zip` from the [releases](https://github.com/spielkind/wallglobe/releases).
@@ -123,8 +128,8 @@ Click the Wallglobe icon in the menu bar (a picture; you can pick another symbol
 Use ‹ › or the arrow keys to browse earlier images, double-click the preview (or use ⤢) to open it
 full size and **Set as Wallpaper** (↩) to use one – with several displays, the display button next
 to it sets it on just one. ☆ (⌘D) adds an image to the favorites, ⤨ sets a random one, ⌘R checks
-for new images and ⌘S saves a copy. Everything else is under **Settings…** (⌘,), which opens the
-settings window.
+for new images, ⌘S saves a copy and the share button passes the image on. Everything else is under
+**Settings…** (⌘,), which opens the settings window.
 
 **Right-click** the icon for a short menu: add the current wallpaper to the favorites, the image of
 the day, a random wallpaper, refresh, settings and quit.
@@ -135,7 +140,8 @@ Finder) to get the same menu in a window – or, while the settings window is op
 front.
 
 The Shortcuts actions are in the Shortcuts app under *Apps → Wallglobe* and can run on a schedule
-with personal automations.
+with personal automations. For a **global keyboard shortcut** (e.g. a random wallpaper), make a
+shortcut with the action and give it a key combination in its details (ⓘ → *Add Keyboard Shortcut*).
 
 Logs go to the unified log:
 

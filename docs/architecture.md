@@ -1,7 +1,7 @@
 # Architecture
 
-Wallglobe is a single SwiftPM executable target of about 4,000 lines of Swift, without any third-party
-code. This document explains how it is put together, how data flows through it and which rules keep it
+Wallglobe is a single SwiftPM executable target of about 4,000 lines of Swift code (not counting comments,
+blank lines and the debug-only tools), without any third-party code. This document explains how it is put together, how data flows through it and which rules keep it
 correct, private and cheap to run. For building and contributing see [CONTRIBUTING.md](../CONTRIBUTING.md),
 for the security model [SECURITY.md](../SECURITY.md).
 
@@ -11,7 +11,7 @@ for the security model [SECURITY.md](../SECURITY.md).
 flowchart LR
     subgraph App["Wallglobe.app (App Sandbox)"]
         direction TB
-        Item["StatusItemController<br/><i>NSStatusItem · popover · menu</i>"]
+        Item["StatusItemController<br/><i>NSStatusItem · MenuPanel · menu</i>"]
         UI["MenuView · SettingsView<br/><i>SwiftUI</i>"]
         Intents["App Intents<br/><i>Shortcuts</i>"]
         Store["WallpaperStore<br/><i>@Observable, MainActor</i>"]
@@ -38,7 +38,11 @@ flowchart LR
 | File | Responsibility |
 |---|---|
 | [`WallglobeApp.swift`](../Sources/Wallglobe/WallglobeApp.swift) | `@main` app; `AppDelegate` creates the store and the status item, registers the store for App Intents, owns the settings window (`SettingsWindow`) and shows the menu in a window when the running app is opened again |
-| [`StatusItem.swift`](../Sources/Wallglobe/StatusItem.swift) | The menu bar item (`NSStatusItem`): icon and tooltip, popover with `MenuView` on click, menu on right-click; *Settings…* hands over to the settings window |
+| [`StatusItem.swift`](../Sources/Wallglobe/StatusItem.swift) | The menu bar item (`NSStatusItem`): icon and tooltip, the gallery panel with `MenuView` on click and when it closes, menu on right-click; *Settings…* hands over to the settings window |
+| [`MenuPanel.swift`](../Sources/Wallglobe/MenuPanel.swift) | The gallery's own borderless, non-activating panel under the icon: popover material, sizes itself to the gallery, Esc closes it |
+| [`SharePicker.swift`](../Sources/Wallglobe/SharePicker.swift) | The share picker shown from the gallery; holds the gallery open while it or the chosen service is up |
+| [`DockIcon.swift`](../Sources/Wallglobe/DockIcon.swift), [`LoginItem.swift`](../Sources/Wallglobe/LoginItem.swift) | The Dock icon (activation policy; brings the settings window back after switching) and launch at login (`SMAppService`); the store gets both through `SystemHooks`, tests have stand-ins |
+| [`FilePanels.swift`](../Sources/Wallglobe/FilePanels.swift) | The save and open panels (one at a time, brought to the front); the store gets them through `SystemHooks`, tests answer them |
 | [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
 | [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: settings, history, favorites, refresh and rotation scheduling, applying (per display, dimmed), downloads, cleanup, folder access |
 | [`Library.swift`](../Sources/Wallglobe/Library.swift) | `Library`: histories, favorites and archive as JSON. `Plan`: decisions without side effects (cleanup, random picks, daily images per display, rotation due) |
@@ -480,27 +484,37 @@ flowchart LR
 
 - **The menu bar item is an `NSStatusItem`, not SwiftUI's `MenuBarExtra`.** `MenuBarExtra` can't
   react to a right-click or set a tooltip, and menu bar managers such as Bartender showed its item
-  with a black background. The popover hosts `MenuView` in an `NSHostingController` that is created on
-  each opening and released on closing; the icon is a template image whose accessibility description
+  with a black background. The gallery opens in a panel of its own (`MenuPanel`), not an `NSPopover`: a
+  popover shown from the icon takes part in the menu bar's presentation of it, and Bartender (on macOS 26)
+  recorded that as a second Wallglobe item for good. The panel hosts `MenuView` in an `NSHostingController`
+  and is created on each opening and released on closing; the icon is a template image whose accessibility description
   is "Wallglobe" (what VoiceOver reads), with no extra accessibility title. The item keeps the system's
   own autosave name: menu bar managers like Bartender identify items by bundle id and that name, and
   0.2's rename to "Wallglobe" left them a second, orphaned entry. Builds without a bundle identifier
   (`swift run`) create no status item at all – a manager would remember it for good – and show the window;
   they run on temporary settings and folders of their own per run (`WallpaperStore.temporary`; leftovers of
   runs older than a day are removed, unless the run still holds the `flock` on its folder's `.lock`) with `dryRun`: the desktop and the login item are never changed.
-  `applicationShouldTerminateAfterLastWindowClosed` returns `false` – otherwise closing the popover would
-  quit the app. The popover window is raised to the pop-up menu level; at the status bar level, managers
-  took it for another menu bar item. While its own save or open panel is up (or the Dock icon is being
-  switched) it steps down to the normal level, so it doesn't cover the panel; it is never at the status
+  `applicationShouldTerminateAfterLastWindowClosed` returns `false` – otherwise closing the panel would
+  quit the app. The panel is at the pop-up menu level; at the status bar level, managers
+  took it for another menu bar item. While its own save, open or share panel is up it steps down to the normal level, so it doesn't cover the panel; it is never at the status
   bar level.
-- **Popover and window views get no reliable size proposal.** Anything that only has an aspect ratio or
+- **The gallery panel** is borderless and non-activating: it takes the keyboard (← / →, ↩, the shortcuts)
+  without making Wallglobe the active app, centered under the icon and below the menu bar (also when the bar
+  is hidden). It closes when it loses the keyboard (a click in another app or window, another menu bar
+  item's menu), on a click outside Wallglobe that doesn't take the keyboard (empty menu bar, desktop – a
+  global mouse monitor, which ignores the press on Wallglobe's own icon: the icon's action toggles the
+  panel), with Esc, a click on the icon, and when the displays change or another Space comes up. Pressing
+  the icon opens it, the right-click (or ctrl-click) menu opens on the release. Windows opened from it – the
+  settings, a save or open panel – activate the app with `activate(ignoringOtherApps:)`: the cooperative
+  `activate()` is declined while another app is active, and they would open behind its windows.
+- **Panel and window views get no reliable size proposal.** Anything that only has an aspect ratio or
   is a scroll view (`Form`, `List`) can collapse to zero height. The preview therefore has a fixed
   frame (`Layout.previewWidth` × 9/16).
-- **Settings window:** the settings are not in the popover but in an ordinary window (*Wallglobe
+- **Settings window:** the settings are not in the gallery but in an ordinary window (*Wallglobe
   Settings*, titled and closable only) that `AppDelegate` creates on first use and keeps, centered on the
   screen in use. All entry points – the menu's *Settings…*, the right-click menu (on the next main-queue
-  turn, once the menu's tracking has ended), ⌘, in the app menu and in the gallery (popover or window –
-  without the Dock icon there is no app menu) – close the popover, activate the app
+  turn, once the menu's tracking has ended), ⌘, in the app menu and in the gallery (panel or window –
+  without the Dock icon there is no app menu) – close the gallery panel, activate the app
   and bring the window to the front. It is not SwiftUI's `Settings` scene, which opens behind other apps
   for an app without a Dock icon. Unlike the menu it stays open when another window becomes key; Esc and
   ⌘W close it (⌘W only while it is the key window, so it never takes the shortcut from the gallery). `SettingsView` is a grouped `Form` (Images, Wallpaper, Storage, General, version and link
@@ -513,7 +527,7 @@ flowchart LR
   its first opening it stays transparent until the first height arrives (at most 0.5 s) and is then
   centered at that height, so it doesn't visibly grow. Opening it and the app becoming active (e.g. back
   from System Settings) read the login item's state again, so *Allow in System Settings* disappears once
-  approved. The open and save panels stay non-modal (`present`).
+  approved. The open and save panels stay non-modal (`FilePanels`).
 - **No pop-up menus.** A pop-up button puts the selected item over the control, so its menu can reach up
   over the menu bar – menu bar managers like Bartender took that window for another Wallglobe item and
   remembered it for good. Choices are radio groups (source, rotation pool), segmented controls (menu bar
@@ -524,22 +538,31 @@ flowchart LR
   standard, but a pop-up's menu over the menu bar made Bartender record a phantom Wallglobe item.
 - The pager buttons have a large transparent hit area. ← / → browse: the preview is the focusable paging
   target (without the system focus ring – it isn't a control; with Keyboard navigation on it shows a
-  tinted border while focused) and takes the focus when the gallery appears and once when the popover or
+  tinted border while focused) and takes the focus when the gallery appears and once when the panel or
   window first becomes key – not again after switching to a panel or another app; the keys also reach the
   gallery from a focused button or text that doesn't use them. Buttons keep their focus rings. A single
   click on the preview only takes the focus back (e.g. from the selectable caption); a double-click
   opens it, so near-misses don't open the image. A 4K Spotlight preview that is loading shows a spinner,
   also after browsing away and back or reopening the menu, and the preview once the download has ended; it
   keeps loading until the menu closes.
-- The actions row is tight (seven icons, the title, the display menu, the spinner in 392 pt): the icons
+- The actions row is tight (eight icons, the title, the display menu, the spinner in 392 pt): the icons
   sit close together and the title may shrink slightly rather than be cut off.
 - *Set Image of the Day* (the sun) is in the gallery's actions as well as in the right-click menu.
-- Switching the Dock icon keeps the popover or window open until the app is active again (at the latest
-  after 2 s); the window that was key – the settings window, where the switch is – is brought to the
-  front and made key again then, in both directions.
+- **Share:** the gallery's button downloads the image if needed and shows `NSSharingServicePicker`
+  (`SharePicker`), not SwiftUI's `ShareLink`: the picker – and services such as Messages – open a popover
+  that takes the keyboard from the non-activating gallery panel, which would close it (and the picker with
+  it). `SharePicker` holds the gallery until the picker is dismissed or the service is done, at the latest
+  until the gallery closes; dismissed with a click outside the gallery, it closes the gallery too. Not in
+  the right-click menu: a picker shown from the menu bar icon sits in the menu bar, and Bartender recorded
+  it as another Wallglobe item (`ShareSheet.Popover`).
+- Switching the Dock icon (in the settings window – the gallery panel and the reopen window have closed when
+  it took the keyboard) asks to be active again with `activate(ignoringOtherApps:)`: without the icon, macOS
+  hands the activation to another app a moment later. The settings window comes back when the app is active
+  again (`applicationDidBecomeActive`), unless it was closed or another window has the keyboard by then.
+  Nothing waits for it – no hold, no timer: if the activation never comes, the window stays where it is.
 - **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` (the gallery) in a normal window –
   for menu bars where the icon is hidden behind the notch or by a menu bar manager; while the settings
-  window is open, it brings that to the front instead. Like the popover it
+  window is open, it brings that to the front instead. Like the panel it
   closes when another window becomes key (not while its own save or open panel is in front) and is
   released when closed.
 - **Keyboard:** ↩ sets the image, ⌘D toggles the favorite, ⌘R refreshes, ⌘S saves a copy, ⌘, opens the
@@ -611,7 +634,9 @@ switch, switched-off automatic changes, changed rotation settings), refresh fail
 network, sleep, wake and network changes, re-applying on new Spaces and displays, rotation, random picks
 offline, folder changes, dimming, previews, cleanup and the Shortcuts actions. The store reaches the
 screens through `DesktopEnvironment` (`SystemDesktop` in the app, `FakeDesktop` in tests) and system
-notifications, network changes and background schedulers through `SystemHooks` (`TestSystem` in tests).
+notifications, network changes, background schedulers, the save and open panels, the Dock icon and the
+login item through `SystemHooks`
+(`TestSystem` in tests, which answers the panels: saving a copy, cancelling, the folder in use).
 `ClientTests` checks `WallpaperClient` against a `URLProtocol` stub: allowlist and redirects, status,
 size limits while receiving, the HD fallback and cancellation. CI fails when the line coverage of the
 logic drops below a minimum (see [CONTRIBUTING.md](../CONTRIBUTING.md#tests)).

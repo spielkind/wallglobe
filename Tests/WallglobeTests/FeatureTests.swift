@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import ImageIO
+import ServiceManagement
 import Testing
 import UniformTypeIdentifiers
 
@@ -218,6 +219,17 @@ final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable 
     private(set) var networkHandled = 0
     /// Runs right after the store handled a network change, before anything else on the main actor.
     var afterNetworkChange: (() -> Void)?
+    /// The Dock icon as the store asked for it: (shown, activate).
+    private(set) var dockIconRequests: [(shown: Bool, activate: Bool)] = []
+    /// The login item's state, what registering does, and how often its settings were opened.
+    var loginStatus: SMAppService.Status = .notRegistered
+    var loginRegisterError: Error?
+    var statusAfterRegistering: SMAppService.Status = .enabled
+    private(set) var loginSettingsOpened = 0
+    /// What the save and open panels answer (`nil`: cancelled), and what the store held while one was up.
+    var panelAnswer: URL?
+    private(set) var panelsShown = 0
+    var whilePanelUp: (() -> Void)?
 
     init() { (network, networkInput) = AsyncStream.makeStream() }
 
@@ -235,7 +247,27 @@ final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable 
                 let scheduler = ManualScheduler(identifier: identifier)
                 self?.schedulers[identifier.components(separatedBy: ".").last ?? identifier] = scheduler
                 return scheduler
-            })
+            },
+            dockIcon: { [weak self] shown, activate in self?.dockIconRequests.append((shown, activate)) },
+            loginItem: LoginItem(
+                status: { [weak self] in self?.loginStatus ?? .notFound },
+                register: { [weak self] in
+                    guard let self else { return }
+                    if let loginRegisterError { throw loginRegisterError }
+                    loginStatus = statusAfterRegistering
+                },
+                unregister: { [weak self] in self?.loginStatus = .notRegistered },
+                openSettings: { [weak self] in self?.loginSettingsOpened += 1 }),
+            saveLocation: { [weak self] _, hold in self?.answerPanel(hold) },
+            folderLocation: { [weak self] _, hold in self?.answerPanel(hold) })
+    }
+
+    private func answerPanel(_ hold: (Bool) -> Void) -> URL? {
+        panelsShown += 1
+        hold(true)
+        defer { hold(false) }
+        whilePanelUp?()
+        return panelAnswer
     }
 
     func post(_ name: Notification.Name) { workspace.post(name: name, object: nil) }
@@ -444,6 +476,54 @@ nonisolated final class Gate: @unchecked Sendable {
             [sample("a", day: "2026-12-01")], into: [sample("a"), sample("b", day: "2026-12-05"), sample("c", day: "2026-11-01")], limit: 2)
         #expect(merged.map(\.name) == ["a", "b"])
         #expect(merged[0].day == "2026-12-09", "an archived image keeps its entry – its file is named after that day")
+    }
+}
+
+/// The save and open panels, answered by the test: the store holds the gallery open while one is up.
+@Suite @MainActor struct FilePanelTests {
+    @Test func savingACopyHoldsTheGalleryAndWritesTheImage() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store(feed: [sample("a")], image: Data("jpeg".utf8))
+        await store.refreshAndWait(force: true)
+        let target = sandbox.directory.appending(path: "copy.jpg")
+        sandbox.system.panelAnswer = target
+        var held = false
+        sandbox.system.whilePanelUp = { held = store.holdingUI > 0 }
+
+        await store.saveCopy()
+        #expect(held && store.holdingUI == 0, "held only while the panel is up")
+        #expect(try Data(contentsOf: target) == Data("jpeg".utf8))
+        #expect(store.errorMessage == nil)
+    }
+
+    @Test func cancellingOrSavingOverTheImageItselfChangesNothing() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store(feed: [sample("a")], image: Data("jpeg".utf8))
+        await store.refreshAndWait(force: true)
+
+        await store.saveCopy()
+        #expect(sandbox.system.panelsShown == 1 && store.errorMessage == nil, "cancelled")
+
+        let file = sandbox.folder.appending(path: sample("a").fileName(uhd: true))
+        sandbox.system.panelAnswer = file
+        await store.saveCopy()
+        #expect(store.errorMessage != nil, "the image is already there")
+        #expect(try Data(contentsOf: file) == Data("jpeg".utf8))
+    }
+
+    @Test func choosingTheFolderInUseAgainChangesNothing() async {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        let folder = store.folder
+
+        await store.chooseFolder()
+        sandbox.system.panelAnswer = folder
+        await store.chooseFolder()
+        #expect(sandbox.system.panelsShown == 2 && !store.hasCustomFolder && store.folder == folder)
+        #expect(store.holdingUI == 0)
     }
 }
 

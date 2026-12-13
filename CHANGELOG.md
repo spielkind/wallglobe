@@ -6,6 +6,21 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-13
+
+### Added
+- **Share** an image – AirDrop, Messages, Mail and the other macOS share services – with the share button
+  in the gallery. The gallery stays open while you pick where to share it.
+
+### Changed
+- The README explains how to give a Shortcuts action a global keyboard shortcut, and that updates come
+  with `brew upgrade`. Sizes and memory use are up to date, and the architecture notes describe the
+  gallery panel instead of the popover.
+- Internal: the save and open panels, the Dock icon and the login item moved out of the store (and are now
+  covered by tests), the cleanup is split into named steps, and AppKit callbacks whose thread isn't
+  documented go to the main actor explicitly. Switching the Dock icon no longer holds the gallery with a
+  2-second timer: the settings window comes back once the app is active again.
+
 ## [0.5.0] - 2026-12-12
 
 ### Changed
@@ -262,7 +277,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/spielkind/wallglobe/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/spielkind/wallglobe/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/spielkind/wallglobe/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/spielkind/wallglobe/compare/v0.4.2...v0.4.3

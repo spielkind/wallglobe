@@ -1,7 +1,6 @@
 import AppKit
 import Network
 import Observation
-import ServiceManagement
 
 /// The app's state and everything it does: fetching feeds, downloading, setting wallpapers, scheduling.
 /// Persistence lives in `Preferences` and `Library`, decisions without side effects in `Plan`.
@@ -45,7 +44,7 @@ final class WallpaperStore {
         didSet { prefs.set(menuBarSymbol, .menuBarSymbol) }
     }
     var showDockIcon: Bool {
-        didSet { prefs.set(showDockIcon, .showDockIcon); applyDockPolicy(activate: true) }
+        didSet { prefs.set(showDockIcon, .showDockIcon); system.dockIcon(showDockIcon, true) }
     }
     /// Minutes between changes (0: off).
     var rotation: Int {
@@ -70,20 +69,21 @@ final class WallpaperStore {
     /// The login item waits for approval in System Settings → General → Login Items & Extensions.
     var launchAtLoginNeedsApproval: Bool {
         _ = loginItemCheck
-        return SMAppService.mainApp.status == .requiresApproval
+        return system.loginItem.status() == .requiresApproval
     }
     var launchAtLogin: Bool {
         get {
             access(keyPath: \.launchAtLogin)
             _ = loginItemCheck
-            return SMAppService.mainApp.status != .notRegistered && SMAppService.mainApp.status != .notFound
+            let status = system.loginItem.status()
+            return status != .notRegistered && status != .notFound
         }
         set {
             guard !dryRun else { return }  // never registers a temporary build as login item
             withMutation(keyPath: \.launchAtLogin) {
                 do {
-                    if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-                    if newValue, SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+                    if newValue { try system.loginItem.register() } else { try system.loginItem.unregister() }
+                    if newValue, system.loginItem.status() == .requiresApproval { system.loginItem.openSettings() }
                 } catch {
                     report(error, String(localized: "Launch at login"))
                 }
@@ -123,7 +123,7 @@ final class WallpaperStore {
     private(set) var loadingPreviewDownload: Set<String> = []
     /// What the screens show right now (refreshed on events, not on every redraw); `nil`: unreadable.
     private(set) var shownWallpapers: [URL?] = []
-    /// While > 0 (an open or save panel is up, the Dock icon is being switched), the gallery panel and the
+    /// While > 0 (an open, save or share panel is up), the gallery panel and the
     /// window stay open even though they lose focus.
     private(set) var holdingUI = 0 {
         // Synchronously, before the panel or the policy switch takes the focus
@@ -223,12 +223,8 @@ final class WallpaperStore {
     @ObservationIgnored private var favoritesReload: Task<Void, Never>?
     /// Favorites changes waiting for that read; quitting waits for them (see `AppDelegate`).
     @ObservationIgnored private(set) var waitingFavoriteChanges = 0
-    /// Releases the hold of a Dock icon switch (see `applyDockPolicy`).
     /// Files that block an image (see `reportBlocked`), logged and reported already.
     @ObservationIgnored private var blockedFiles: Set<String> = []
-    @ObservationIgnored private var dockSwitchHold: (observer: NSObjectProtocol, fallback: Task<Void, Never>)?
-    /// The window that was key when the Dock icon was switched (the settings window): key again afterwards.
-    @ObservationIgnored private weak var dockSwitchWindow: NSWindow?
 
     init(
         preferences: Preferences = Preferences(), library: Library = Library(), client: any WallpaperService = WallpaperClient(),
@@ -263,7 +259,7 @@ final class WallpaperStore {
     // MARK: Lifecycle
 
     func start() {
-        applyDockPolicy(activate: false)
+        system.dockIcon(showDockIcon, false)
         startWork()
     }
 
@@ -665,6 +661,8 @@ final class WallpaperStore {
     /// The login item may have been approved or removed in System Settings: read it again.
     func checkLoginItem() { loginItemCheck += 1 }
 
+    func openLoginItemSettings() { system.loginItem.openSettings() }
+
     /// Called when the menu closes: decoded previews are the app's biggest memory use.
     /// Keeps the current image's preview (re-creating it on every open costs more than its ~1.4 MB).
     func releasePreviews() {
@@ -940,10 +938,7 @@ final class WallpaperStore {
 
     func saveCopy() async {
         guard let current, let file = await ensureDownloaded(current) else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(current.day) \(current.title).jpg"
-        panel.allowedContentTypes = [.jpeg]
-        guard await present(panel) == .OK, let target = panel.url else { return }
+        guard let target = await system.saveLocation("\(current.day) \(current.title).jpg", hold) else { return }
         guard target.resolvingSymlinksInPath().standardizedFileURL != file.resolvingSymlinksInPath().standardizedFileURL else {
             errorMessage = String(localized: "The image is already saved at this location.")
             return
@@ -994,13 +989,7 @@ final class WallpaperStore {
     }
 
     func chooseFolder() async {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.directoryURL = folder
-        panel.prompt = String(localized: "Choose")
-        guard await present(panel) == .OK, let url = panel.url else { return }
+        guard let url = await system.folderLocation(folder, hold) else { return }
         // The folder in use chosen again: nothing changes (and its access must not end)
         guard !Self.isSameFolder(url, folder) else { return }
         do {
@@ -1548,36 +1537,7 @@ final class WallpaperStore {
         // Off the main thread: a file check per recorded file and the stored histories (the folder may
         // be on a network drive)
         let scan = await Self.scan(owned: ownedFiles.files, historiesIn: keepArchive ? nil : library.directory, dataIn: library.directory)
-        // Rechecked here: files may have been written, applied or recorded meanwhile
-        var removable: [String: String] = [:]
-        // Nothing is deleted on an incomplete picture: a history or the favorites that can't be read might
-        // name the file, an image being set might be one of them, and the record of what is Wallglobe's may
-        // be incomplete. Images that lists only partly read or set aside may name are kept (`protection`)
-        if !keepArchive, let protection = scan.protection, !library.hasUnreadableLists, !isApplying, !ownedFiles.isUnreadable {
-            let keepNames = Set((protection.images + history + favorites).flatMap(\.allFileNames)).union(library.retainedFileNames)
-            let shown = Desktop.shownWallpapers(on: desktop).compactMap { $0?.path(percentEncoded: false) }
-            let inUse =
-                shown + prefs.strings(.appliedFiles) + prefs.screenFiles.values + [prefs.string(.appliedPath)].compactMap { $0 }
-            // Both variants of an image in use: dimming may have been switched on another Space meanwhile, and
-            // the JPEG is needed to switch it off again
-            func variant(_ path: String, _ name: (String) -> String) -> String {
-                let url = URL(filePath: path)
-                return url.deletingLastPathComponent().appending(path: name(url.lastPathComponent)).path(percentEncoded: false)
-            }
-            // In the record's spelling: the screens and settings may spell a path differently (`/var` – `/private/var`)
-            let keepPaths = Set(
-                (inUse + inUse.map { variant($0, Desktop.dimmedName) } + inUse.map { variant($0, Desktop.undimmedName) })
-                    .map { Desktop.canonicalPath(URL(filePath: $0)) })
-            let candidates = ownedFiles.files.filter {
-                writers[$0.key] == nil && checking[$0.key] == nil && !publishedSinceScan.contains($0.key)
-            }
-            for path in Plan.removableFiles(
-                owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths,
-                identity: { scan.identities[$0.path(percentEncoded: false)] }, isOwnFile: { Desktop.isOwnFileName($0.lastPathComponent) })
-            {
-                removable[path] = candidates[path]
-            }
-        }
+        let removable = removableFiles(after: scan)
         // Off the main actor; the identity is checked once more while deleting, and never recursively.
         // Downloads and writes wait until it is done.
         var removed: Set<String> = []
@@ -1587,6 +1547,46 @@ final class WallpaperStore {
             removed = await task.value
             if deletion == task { deletion = nil }
         }
+        await updateOwnedFiles(after: scan, removable: removable, removed: removed)
+    }
+
+    /// The recorded files to delete, rechecked after the scan: files may have been written, applied or
+    /// recorded meanwhile.
+    private func removableFiles(after scan: OwnedFilesScan) -> [String: String] {
+        // Nothing is deleted on an incomplete picture: a history or the favorites that can't be read might
+        // name the file, an image being set might be one of them, and the record of what is Wallglobe's may
+        // be incomplete. Images that lists only partly read or set aside may name are kept (`protection`)
+        guard !keepArchive, let protection = scan.protection, !library.hasUnreadableLists, !isApplying, !ownedFiles.isUnreadable
+        else { return [:] }
+        let keepNames = Set((protection.images + history + favorites).flatMap(\.allFileNames)).union(library.retainedFileNames)
+        let shown = Desktop.shownWallpapers(on: desktop).compactMap { $0?.path(percentEncoded: false) }
+        let inUse =
+            shown + prefs.strings(.appliedFiles) + prefs.screenFiles.values + [prefs.string(.appliedPath)].compactMap { $0 }
+        // Both variants of an image in use: dimming may have been switched on another Space meanwhile, and
+        // the JPEG is needed to switch it off again
+        func variant(_ path: String, _ name: (String) -> String) -> String {
+            let url = URL(filePath: path)
+            return url.deletingLastPathComponent().appending(path: name(url.lastPathComponent)).path(percentEncoded: false)
+        }
+        // In the record's spelling: the screens and settings may spell a path differently (`/var` – `/private/var`)
+        let keepPaths = Set(
+            (inUse + inUse.map { variant($0, Desktop.dimmedName) } + inUse.map { variant($0, Desktop.undimmedName) })
+                .map { Desktop.canonicalPath(URL(filePath: $0)) })
+        let candidates = ownedFiles.files.filter {
+            writers[$0.key] == nil && checking[$0.key] == nil && !publishedSinceScan.contains($0.key)
+        }
+        var removable: [String: String] = [:]
+        for path in Plan.removableFiles(
+            owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths,
+            identity: { scan.identities[$0.path(percentEncoded: false)] }, isOwnFile: { Desktop.isOwnFileName($0.lastPathComponent) })
+        {
+            removable[path] = candidates[path]
+        }
+        return removable
+    }
+
+    /// Updates the record of Wallglobe's files after a cleanup.
+    private func updateOwnedFiles(after scan: OwnedFilesScan, removable: [String: String], removed: Set<String>) async {
         // Forget entries whose file is gone or was replaced by another file – unless it is being written
         // or got its name while the scan ran (entries in a folder that is unavailable are never "gone")
         try? await ownedFiles.update { owned in
@@ -1787,72 +1787,9 @@ final class WallpaperStore {
         return nil
     }
 
-    /// Keeps the gallery panel or window open while a panel is up (it takes the focus from them).
-    /// The open or save panel that is up, if any – only one at a time.
-    @ObservationIgnored private var activePanel: NSSavePanel?
-
-    /// Not modal: the app keeps working (downloads, Shortcuts) while the panel is open. A second request
-    /// brings the open panel forward instead of stacking another one.
-    /// Wallglobe isn't the active app when this comes from the gallery panel or the menu bar icon's menu, and
-    /// the cooperative `activate()` is declined then: the panel would open behind the active app's windows.
-    private func present(_ panel: NSSavePanel) async -> NSApplication.ModalResponse {
-        if let activePanel {
-            NSApp.activate(ignoringOtherApps: true)
-            activePanel.makeKeyAndOrderFront(nil)
-            return .cancel
-        }
-        activePanel = panel
-        holdingUI += 1
-        defer {
-            holdingUI -= 1
-            activePanel = nil
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        return await withCheckedContinuation { continuation in
-            panel.begin { continuation.resume(returning: $0) }
-        }
-    }
-
-    /// `activate`: when switched in Settings – never at launch, which may be in the background (login, Shortcuts).
-    private func applyDockPolicy(activate: Bool) {
-        let policy: NSApplication.ActivationPolicy = showDockIcon ? .regular : .accessory
-        guard NSApp.activationPolicy() != policy else { return }
-        guard activate else {
-            NSApp.setActivationPolicy(policy)
-            return
-        }
-        // Switching the policy deactivates the app for a moment, which would close the gallery panel or window:
-        // they stay until the app is active again (at the latest after 2 seconds)
-        if dockSwitchHold == nil {
-            holdingUI += 1
-            dockSwitchWindow = NSApp.keyWindow
-            let observer = NotificationCenter.default.addObserver(
-                forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.releaseDockSwitchHold() }
-            }
-            let fallback = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(2))
-                self?.releaseDockSwitchHold()
-            }
-            dockSwitchHold = (observer, fallback)
-        }
-        NSApp.setActivationPolicy(policy)
-        NSApp.activate()
-    }
-
-    private func releaseDockSwitchHold() {
-        guard let hold = dockSwitchHold else { return }
-        dockSwitchHold = nil
-        NotificationCenter.default.removeObserver(hold.observer)
-        hold.fallback.cancel()
-        holdingUI -= 1
-        if let window = dockSwitchWindow, window.isVisible {
-            NSApp.activate()
-            window.makeKeyAndOrderFront(nil)
-        }
-        dockSwitchWindow = nil
-    }
+    /// A save, open or share panel is up or gone: it takes the focus from the gallery panel or window, which
+    /// stay open.
+    func hold(_ up: Bool) { holdingUI += up ? 1 : -1 }
 
     private func report(_ error: Error, _ context: String) {
         errorMessage = "\(context): \(error.localizedDescription)"
@@ -1953,6 +1890,12 @@ struct SystemHooks {
     /// Network changes: whether there is one, and whether background downloads may use it.
     var network: () -> any AsyncSequence<(satisfied: Bool, usable: Bool), Never>
     var makeScheduler: (_ identifier: String) -> NSBackgroundActivityScheduler
+    /// The Dock icon: shown or not, `activate` when switched in Settings.
+    var dockIcon: @MainActor (_ shown: Bool, _ activate: Bool) -> Void = DockIcon.show
+    var loginItem: LoginItem = .main
+    /// Where to save a copy, and which folder to use: `nil` when cancelled. `hold` is told while the panel is up.
+    var saveLocation: @MainActor (_ suggestedName: String, _ hold: (Bool) -> Void) async -> URL? = FilePanels.saveLocation
+    var folderLocation: @MainActor (_ start: URL, _ hold: (Bool) -> Void) async -> URL? = FilePanels.folder
 
     static var live: SystemHooks {
         SystemHooks(

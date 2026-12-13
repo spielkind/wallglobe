@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ServiceManagement
 import Testing
 
 @testable import Wallglobe
@@ -486,6 +487,45 @@ extension TestSandbox {
         sandbox.desktop.setScreens(["Main", "Side"])
         store.menuOpened()
         #expect(store.applied?.id == b.id && store.isShown(b) && !store.isOnDesktop(b) && store.displays.count == 2)
+    }
+
+    @Test func theLoginItemIsRegisteredAndWaitsForApproval() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        #expect(!store.launchAtLogin && !store.launchAtLoginNeedsApproval)
+
+        sandbox.system.statusAfterRegistering = .requiresApproval
+        store.launchAtLogin = true
+        #expect(store.launchAtLogin && store.launchAtLoginNeedsApproval)
+        #expect(sandbox.system.loginSettingsOpened == 1, "System Settings opened to allow it")
+        store.launchAtLogin = false
+        #expect(!store.launchAtLogin && sandbox.system.loginSettingsOpened == 1)
+
+        sandbox.system.loginRegisterError = CocoaError(.featureUnsupported)
+        store.launchAtLogin = true
+        #expect(!store.launchAtLogin && store.errorMessage != nil, "a failure is reported, nothing pretends to be on")
+    }
+
+    @Test func aTemporaryStoreNeverRegistersALoginItem() {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        store.dryRun = true
+        store.launchAtLogin = true
+        #expect(sandbox.system.loginStatus == .notRegistered)
+    }
+
+    @Test func theDockIconIsSwitchedWithoutHoldingTheGallery() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        store.start()
+        #expect(sandbox.system.dockIconRequests.map(\.activate) == [false], "at launch: never activated")
+
+        store.showDockIcon = true
+        #expect(sandbox.system.dockIconRequests.last.map { $0.shown && $0.activate } == true, "in Settings: activated")
+        #expect(store.holdingUI == 0, "the gallery is closed while Settings has the keyboard: nothing to hold")
     }
 
     @Test func theLoginItemIsReadAgainWhenTheAppBecomesActive() async throws {

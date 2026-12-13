@@ -1,4 +1,3 @@
-import ServiceManagement
 import SwiftUI
 
 enum Layout {
@@ -60,6 +59,8 @@ private struct Messages: View {
 
 private struct Gallery: View {
     @Environment(WallpaperStore.self) private var store
+    /// Where the share picker opens.
+    @State private var shareAnchor = ViewAnchorBox()
     /// Previews loaded on request; all cancelled when the menu closes.
     @State private var previewTasks: [Task<Void, Never>] = []
     /// The preview takes the keyboard focus when the gallery appears, so ← / → browse right away.
@@ -266,7 +267,7 @@ private struct Gallery: View {
             }
             Spacer(minLength: 0)
             if store.busy { ProgressView().controlSize(.small) }
-            // Close together: seven icons, the title and the display menu share the width
+            // Close together: eight icons, the title and the display menu share the width
             HStack(spacing: 2) {
                 iconButton("sun.max", "Set Image of the Day") { Task { await store.applyNewest() } }
                 iconButton("shuffle", "Random Wallpaper") { Task { await store.applyRandom() } }
@@ -275,6 +276,13 @@ private struct Gallery: View {
                     .disabled(wallpaper.infoURL == nil)
                 iconButton("square.and.arrow.down", "Save a copy… (⌘S)") { Task { await store.saveCopy() } }
                     .keyboardShortcut("s")
+                iconButton("square.and.arrow.up", "Share…") { [store, shareAnchor] in
+                    Task {
+                        guard let file = await store.ensureDownloaded(wallpaper), let view = shareAnchor.view else { return }
+                        SharePicker.show(file, from: view, hold: store.hold)
+                    }
+                }
+                .background(ViewAnchor(anchor: shareAnchor))
                 iconButton("folder", "Show in Finder") { Task { await store.revealInFinder() } }
                 iconButton("arrow.clockwise", "Refresh now (⌘R)") { store.refresh(force: true) }
                     .keyboardShortcut("r")
@@ -399,7 +407,7 @@ struct SettingsView: View {
                     .explained("Starts Wallglobe when you log in, so new images arrive without opening it.")
                 if store.launchAtLoginNeedsApproval {
                     Button("Allow in System Settings → Login Items & Extensions…", systemImage: "exclamationmark.circle") {
-                        SMAppService.openSystemSettingsLoginItems()
+                        store.openLoginItemSettings()
                     }
                     .buttonStyle(.link)
                     .font(.caption)
@@ -493,4 +501,21 @@ extension View {
     fileprivate func explained(_ help: LocalizedStringKey) -> some View {
         self.help(help).accessibilityHint(help)
     }
+}
+
+/// The AppKit view behind a SwiftUI view, for what AppKit shows relative to a view (the share picker).
+final class ViewAnchorBox {
+    weak var view: NSView?
+}
+
+struct ViewAnchor: NSViewRepresentable {
+    let anchor: ViewAnchorBox
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        anchor.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { anchor.view = view }
 }
