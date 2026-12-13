@@ -17,8 +17,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - The README explains how to give a Shortcuts action a global keyboard shortcut, and that updates come
   with `brew upgrade`. Sizes and memory use are up to date, and the architecture notes describe the
   gallery panel instead of the popover.
-- Internal: the save and open panels moved out of the store (and are now covered by tests), and the cleanup
-  is split into named steps.
+- Internal: the save and open panels, the Dock icon and the login item moved out of the store (and are now
+  covered by tests), the cleanup is split into named steps, and AppKit callbacks whose thread isn't
+  documented go to the main actor explicitly.
 
 ## [0.5.0] - 2026-12-12
 

@@ -1,7 +1,6 @@
 import AppKit
 import Network
 import Observation
-import ServiceManagement
 
 /// The app's state and everything it does: fetching feeds, downloading, setting wallpapers, scheduling.
 /// Persistence lives in `Preferences` and `Library`, decisions without side effects in `Plan`.
@@ -45,7 +44,7 @@ final class WallpaperStore {
         didSet { prefs.set(menuBarSymbol, .menuBarSymbol) }
     }
     var showDockIcon: Bool {
-        didSet { prefs.set(showDockIcon, .showDockIcon); applyDockPolicy(activate: true) }
+        didSet { prefs.set(showDockIcon, .showDockIcon); system.dockIcon(showDockIcon, true) { [weak self] in self?.hold($0) } }
     }
     /// Minutes between changes (0: off).
     var rotation: Int {
@@ -70,20 +69,21 @@ final class WallpaperStore {
     /// The login item waits for approval in System Settings → General → Login Items & Extensions.
     var launchAtLoginNeedsApproval: Bool {
         _ = loginItemCheck
-        return SMAppService.mainApp.status == .requiresApproval
+        return system.loginItem.status() == .requiresApproval
     }
     var launchAtLogin: Bool {
         get {
             access(keyPath: \.launchAtLogin)
             _ = loginItemCheck
-            return SMAppService.mainApp.status != .notRegistered && SMAppService.mainApp.status != .notFound
+            let status = system.loginItem.status()
+            return status != .notRegistered && status != .notFound
         }
         set {
             guard !dryRun else { return }  // never registers a temporary build as login item
             withMutation(keyPath: \.launchAtLogin) {
                 do {
-                    if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-                    if newValue, SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+                    if newValue { try system.loginItem.register() } else { try system.loginItem.unregister() }
+                    if newValue, system.loginItem.status() == .requiresApproval { system.loginItem.openSettings() }
                 } catch {
                     report(error, String(localized: "Launch at login"))
                 }
@@ -223,12 +223,8 @@ final class WallpaperStore {
     @ObservationIgnored private var favoritesReload: Task<Void, Never>?
     /// Favorites changes waiting for that read; quitting waits for them (see `AppDelegate`).
     @ObservationIgnored private(set) var waitingFavoriteChanges = 0
-    /// Releases the hold of a Dock icon switch (see `applyDockPolicy`).
     /// Files that block an image (see `reportBlocked`), logged and reported already.
     @ObservationIgnored private var blockedFiles: Set<String> = []
-    @ObservationIgnored private var dockSwitchHold: (observer: NSObjectProtocol, fallback: Task<Void, Never>)?
-    /// The window that was key when the Dock icon was switched (the settings window): key again afterwards.
-    @ObservationIgnored private weak var dockSwitchWindow: NSWindow?
 
     init(
         preferences: Preferences = Preferences(), library: Library = Library(), client: any WallpaperService = WallpaperClient(),
@@ -263,7 +259,7 @@ final class WallpaperStore {
     // MARK: Lifecycle
 
     func start() {
-        applyDockPolicy(activate: false)
+        system.dockIcon(showDockIcon, false) { [weak self] in self?.hold($0) }
         startWork()
     }
 
@@ -664,6 +660,8 @@ final class WallpaperStore {
 
     /// The login item may have been approved or removed in System Settings: read it again.
     func checkLoginItem() { loginItemCheck += 1 }
+
+    func openLoginItemSettings() { system.loginItem.openSettings() }
 
     /// Called when the menu closes: decoded previews are the app's biggest memory use.
     /// Keeps the current image's preview (re-creating it on every open costs more than its ~1.4 MB).
@@ -1793,50 +1791,9 @@ final class WallpaperStore {
         return nil
     }
 
-    /// A save, open or share panel is up or gone: it takes the focus from the gallery panel or window, which
-    /// stay open.
+    /// A save, open or share panel is up or gone, or the Dock icon is being switched: it takes the focus from the
+    /// gallery panel or window, which stay open.
     func hold(_ up: Bool) { holdingUI += up ? 1 : -1 }
-
-    /// `activate`: when switched in Settings – never at launch, which may be in the background (login, Shortcuts).
-    private func applyDockPolicy(activate: Bool) {
-        let policy: NSApplication.ActivationPolicy = showDockIcon ? .regular : .accessory
-        guard NSApp.activationPolicy() != policy else { return }
-        guard activate else {
-            NSApp.setActivationPolicy(policy)
-            return
-        }
-        // Switching the policy deactivates the app for a moment, which would close the gallery panel or window:
-        // they stay until the app is active again (at the latest after 2 seconds)
-        if dockSwitchHold == nil {
-            holdingUI += 1
-            dockSwitchWindow = NSApp.keyWindow
-            let observer = NotificationCenter.default.addObserver(
-                forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.releaseDockSwitchHold() }
-            }
-            let fallback = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(2))
-                self?.releaseDockSwitchHold()
-            }
-            dockSwitchHold = (observer, fallback)
-        }
-        NSApp.setActivationPolicy(policy)
-        NSApp.activate()
-    }
-
-    private func releaseDockSwitchHold() {
-        guard let hold = dockSwitchHold else { return }
-        dockSwitchHold = nil
-        NotificationCenter.default.removeObserver(hold.observer)
-        hold.fallback.cancel()
-        holdingUI -= 1
-        if let window = dockSwitchWindow, window.isVisible {
-            NSApp.activate()
-            window.makeKeyAndOrderFront(nil)
-        }
-        dockSwitchWindow = nil
-    }
 
     private func report(_ error: Error, _ context: String) {
         errorMessage = "\(context): \(error.localizedDescription)"
@@ -1937,6 +1894,9 @@ struct SystemHooks {
     /// Network changes: whether there is one, and whether background downloads may use it.
     var network: () -> any AsyncSequence<(satisfied: Bool, usable: Bool), Never>
     var makeScheduler: (_ identifier: String) -> NSBackgroundActivityScheduler
+    /// The Dock icon: shown or not, `activate` when switched in Settings; `hold` is told while switching.
+    var dockIcon: @MainActor (_ shown: Bool, _ activate: Bool, _ hold: @escaping (Bool) -> Void) -> Void = DockIcon.show
+    var loginItem: LoginItem = .main
     /// Where to save a copy, and which folder to use: `nil` when cancelled. `hold` is told while the panel is up.
     var saveLocation: @MainActor (_ suggestedName: String, _ hold: (Bool) -> Void) async -> URL? = FilePanels.saveLocation
     var folderLocation: @MainActor (_ start: URL, _ hold: (Bool) -> Void) async -> URL? = FilePanels.folder

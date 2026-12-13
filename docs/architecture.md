@@ -41,6 +41,7 @@ flowchart LR
 | [`StatusItem.swift`](../Sources/Wallglobe/StatusItem.swift) | The menu bar item (`NSStatusItem`): icon and tooltip, the gallery panel with `MenuView` on click and when it closes, menu on right-click; *Settings…* hands over to the settings window |
 | [`MenuPanel.swift`](../Sources/Wallglobe/MenuPanel.swift) | The gallery's own borderless, non-activating panel under the icon: popover material, sizes itself to the gallery, Esc closes it |
 | [`SharePicker.swift`](../Sources/Wallglobe/SharePicker.swift) | The share picker shown from the gallery; holds the gallery open while it or the chosen service is up |
+| [`DockIcon.swift`](../Sources/Wallglobe/DockIcon.swift), [`LoginItem.swift`](../Sources/Wallglobe/LoginItem.swift) | The Dock icon (activation policy; holds the gallery while switching) and launch at login (`SMAppService`); the store gets both through `SystemHooks`, tests have stand-ins |
 | [`FilePanels.swift`](../Sources/Wallglobe/FilePanels.swift) | The save and open panels (one at a time, brought to the front); the store gets them through `SystemHooks`, tests answer them |
 | [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
 | [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: settings, history, favorites, refresh and rotation scheduling, applying (per display, dimmed), downloads, cleanup, folder access |
@@ -631,7 +632,8 @@ switch, switched-off automatic changes, changed rotation settings), refresh fail
 network, sleep, wake and network changes, re-applying on new Spaces and displays, rotation, random picks
 offline, folder changes, dimming, previews, cleanup and the Shortcuts actions. The store reaches the
 screens through `DesktopEnvironment` (`SystemDesktop` in the app, `FakeDesktop` in tests) and system
-notifications, network changes, background schedulers and the save and open panels through `SystemHooks`
+notifications, network changes, background schedulers, the save and open panels, the Dock icon and the
+login item through `SystemHooks`
 (`TestSystem` in tests, which answers the panels: saving a copy, cancelling, the folder in use).
 `ClientTests` checks `WallpaperClient` against a `URLProtocol` stub: allowlist and redirects, status,
 size limits while receiving, the HD fallback and cancellation. CI fails when the line coverage of the

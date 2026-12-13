@@ -1,4 +1,3 @@
-import ServiceManagement
 import SwiftUI
 
 enum Layout {
@@ -408,7 +407,7 @@ struct SettingsView: View {
                     .explained("Starts Wallglobe when you log in, so new images arrive without opening it.")
                 if store.launchAtLoginNeedsApproval {
                     Button("Allow in System Settings → Login Items & Extensions…", systemImage: "exclamationmark.circle") {
-                        SMAppService.openSystemSettingsLoginItems()
+                        store.openLoginItemSettings()
                     }
                     .buttonStyle(.link)
                     .font(.caption)
