@@ -710,6 +710,7 @@ extension TestSandbox {
         // Shortcuts get the JPEG behind it
         let (image, file) = try await GetCurrentWallpaperIntent.run(store)
         #expect(image.id == a.id && file.lastPathComponent == jpeg)
+        #expect(store.shownAppliedFile?.lastPathComponent == jpeg, "and so does sharing from the menu")
 
         store.dimInDarkMode = false
         #expect(await eventually { sandbox.desktop.shown == [jpeg] })

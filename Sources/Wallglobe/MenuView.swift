@@ -60,6 +60,8 @@ private struct Messages: View {
 
 private struct Gallery: View {
     @Environment(WallpaperStore.self) private var store
+    /// Where the share picker opens.
+    @State private var shareAnchor = ViewAnchorBox()
     /// Previews loaded on request; all cancelled when the menu closes.
     @State private var previewTasks: [Task<Void, Never>] = []
     /// The preview takes the keyboard focus when the gallery appears, so ← / → browse right away.
@@ -275,12 +277,13 @@ private struct Gallery: View {
                     .disabled(wallpaper.infoURL == nil)
                 iconButton("square.and.arrow.down", "Save a copy… (⌘S)") { Task { await store.saveCopy() } }
                     .keyboardShortcut("s")
-                ShareLink(item: SharedImage(store: store, wallpaper: wallpaper), preview: sharePreview(wallpaper)) {
-                    Image(systemName: "square.and.arrow.up").frame(width: 22, height: 22)
+                iconButton("square.and.arrow.up", "Share…") { [store, shareAnchor] in
+                    Task {
+                        guard let file = await store.ensureDownloaded(wallpaper), let view = shareAnchor.view else { return }
+                        SharePicker.show(file, from: view, hold: store.hold)
+                    }
                 }
-                .buttonStyle(.borderless)
-                .help("Share…")
-                .accessibilityLabel("Share…")
+                .background(ViewAnchor(anchor: shareAnchor))
                 iconButton("folder", "Show in Finder") { Task { await store.revealInFinder() } }
                 iconButton("arrow.clockwise", "Refresh now (⌘R)") { store.refresh(force: true) }
                     .keyboardShortcut("r")
@@ -289,10 +292,6 @@ private struct Gallery: View {
             .fixedSize()
         }
         .font(.callout)
-    }
-
-    private func sharePreview(_ wallpaper: Wallpaper) -> SharePreview<Image, Never> {
-        SharePreview(wallpaper.title, image: store.previews[wallpaper.id].map { Image(nsImage: $0) } ?? Image(systemName: "photo"))
     }
 
     private func iconButton(_ symbol: String, _ help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
@@ -505,15 +504,19 @@ extension View {
     }
 }
 
-/// An image to share (gallery and the menu bar icon's menu): its file is only downloaded once it is shared.
-struct SharedImage: Transferable {
-    let store: WallpaperStore
-    let wallpaper: Wallpaper
+/// The AppKit view behind a SwiftUI view, for what AppKit shows relative to a view (the share picker).
+final class ViewAnchorBox {
+    weak var view: NSView?
+}
 
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: .jpeg) { image in
-            guard let file = await image.store.ensureDownloaded(image.wallpaper) else { throw CocoaError(.fileReadNoSuchFile) }
-            return SentTransferredFile(file)
-        }
+struct ViewAnchor: NSViewRepresentable {
+    let anchor: ViewAnchorBox
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        anchor.view = view
+        return view
     }
+
+    func updateNSView(_ view: NSView, context: Context) { anchor.view = view }
 }

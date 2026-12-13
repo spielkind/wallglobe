@@ -82,7 +82,7 @@ only clears away the leftovers of runs that have ended.
 
 CI measures line coverage and shows it per file and in total in the job summary; the covered lines
 are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
-`MenuPanel`, `FilePanels`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue checked with
+`MenuPanel`, `FilePanels`, `SharePicker`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue checked with
 `--snapshot` and `--ui-check` instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 89 %). Keep it one to two points below the measured total
 (90.33 % for 0.5.0), so that small changes in how lines are counted don't fail the build, and raise it
@@ -97,7 +97,7 @@ native one, `.build/out/Products/Debug/WallglobeTests.xctest` with Swift Build):
 swift test --enable-code-coverage
 xcrun llvm-cov report "$(find .build -path '*.xctest/Contents/MacOS/*' -type f -perm -u+x | head -1)" \
   -instr-profile "$(find .build -name default.profdata | head -1)" \
-  -ignore-filename-regex='(\.build|Tests)/|(MenuView|MenuPanel|FilePanels|StatusItem|WallglobeApp|Snapshot|UICheck)\.swift$'
+  -ignore-filename-regex='(\.build|Tests)/|(MenuView|MenuPanel|FilePanels|SharePicker|StatusItem|WallglobeApp|Snapshot|UICheck)\.swift$'
 ```
 
 ## Pull requests

@@ -40,8 +40,9 @@ flowchart LR
 | [`WallglobeApp.swift`](../Sources/Wallglobe/WallglobeApp.swift) | `@main` app; `AppDelegate` creates the store and the status item, registers the store for App Intents, owns the settings window (`SettingsWindow`) and shows the menu in a window when the running app is opened again |
 | [`StatusItem.swift`](../Sources/Wallglobe/StatusItem.swift) | The menu bar item (`NSStatusItem`): icon and tooltip, the gallery panel with `MenuView` on click and when it closes, menu on right-click; *Settings…* hands over to the settings window |
 | [`MenuPanel.swift`](../Sources/Wallglobe/MenuPanel.swift) | The gallery's own borderless, non-activating panel under the icon: popover material, sizes itself to the gallery, Esc closes it |
+| [`SharePicker.swift`](../Sources/Wallglobe/SharePicker.swift) | The share picker shown from the gallery; holds the gallery open while it or the chosen service is up |
 | [`FilePanels.swift`](../Sources/Wallglobe/FilePanels.swift) | The save and open panels (one at a time, brought to the front); the store gets them through `SystemHooks`, tests answer them |
-| [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form; `SharedImage` for sharing. See [UI notes](#ui-notes) |
+| [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
 | [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: settings, history, favorites, refresh and rotation scheduling, applying (per display, dimmed), downloads, cleanup, folder access |
 | [`Library.swift`](../Sources/Wallglobe/Library.swift) | `Library`: histories, favorites and archive as JSON. `Plan`: decisions without side effects (cleanup, random picks, daily images per display, rotation due) |
 | [`Preferences.swift`](../Sources/Wallglobe/Preferences.swift) | Typed access to UserDefaults (injectable for tests) |
@@ -547,8 +548,12 @@ flowchart LR
 - The actions row is tight (eight icons, the title, the display menu, the spinner in 392 pt): the icons
   sit close together and the title may shrink slightly rather than be cut off.
 - *Set Image of the Day* (the sun) is in the gallery's actions as well as in the right-click menu.
-- **Share** (gallery: `ShareLink`; right-click menu: the system's share submenu) offers a `SharedImage`,
-  whose file is only downloaded once a service asks for it.
+- **Share:** the gallery's button downloads the image if needed and shows `NSSharingServicePicker`
+  (`SharePicker`), not SwiftUI's `ShareLink`: the picker – and services such as Messages – open a popover
+  that takes the keyboard from the non-activating gallery panel, which would close it (and the picker with
+  it). `SharePicker` holds the gallery until the picker is dismissed or the service is done, at the latest
+  until the gallery closes. The right-click menu offers the system's share submenu for the image on the
+  main display (a menu doesn't take the keyboard).
 - Switching the Dock icon keeps the gallery panel or window open until the app is active again (at the latest
   after 2 s); the window that was key – the settings window, where the switch is – is brought to the
   front and made key again then, in both directions.
