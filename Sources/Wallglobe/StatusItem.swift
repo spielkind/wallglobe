@@ -34,7 +34,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         store.onHoldChange = { [weak self] hold in
             guard let self, let panel else { return }
             setLevel(panel)
-            if !hold, panel.isVisible { panel.makeKey() }
+            if !hold, panel.isVisible, store.returnsKeyboard { panel.makeKey() }
         }
         update()
     }

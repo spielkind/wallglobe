@@ -285,7 +285,7 @@ private struct Gallery: View {
                 iconButton("square.and.arrow.up", "Share…") { [store, shareAnchor] in
                     Task {
                         guard let file = await store.ensureDownloaded(wallpaper), let view = shareAnchor.view else { return }
-                        SharePicker.show(file, from: view, hold: store.hold)
+                        SharePicker.show(file, from: view, hold: store.hold, releaseKeepingKeyboard: store.releaseKeepingKeyboard)
                     }
                 }
                 .background(ViewAnchor(anchor: shareAnchor))
