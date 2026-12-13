@@ -6,6 +6,7 @@
 # Wallglobe
 
 [![CI](https://github.com/spielkind/wallglobe/actions/workflows/ci.yml/badge.svg)](https://github.com/spielkind/wallglobe/actions/workflows/ci.yml)
+[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=spielkind_wallglobe&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=spielkind_wallglobe)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
