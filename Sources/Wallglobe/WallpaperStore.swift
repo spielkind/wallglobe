@@ -1210,7 +1210,17 @@ final class WallpaperStore {
             // Refused because it couldn't be read: read again, and what is in memory added to what is stored
             if library.isUnreadable(historyName) {
                 let stored = library.history(source: source, market: market)
-                if !library.isUnreadable(historyName) { history = Self.merge(history, into: stored, source: source) }
+                // Nothing in memory (read while it couldn't be) takes what is stored, never empties it; otherwise
+                // the order in memory stays (the selection and the image applied with it), Spotlight's stored
+                // images that aren't in it follow – Bing's history is just its feed
+                if !library.isUnreadable(historyName) {
+                    let known = Set(history.map(\.id))
+                    history =
+                        history.isEmpty
+                        ? stored
+                        : source == .spotlight
+                            ? Array((history + stored.filter { !known.contains($0.id) }).prefix(Self.historyLimit(source))) : history
+                }
             }
             library.saveHistory(history, source: source, market: market)
         }

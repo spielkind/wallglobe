@@ -15,8 +15,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   an image set on one display meanwhile the other displays' variants are remembered, too.
 - Favorites and histories are flushed to the drive before they replace the old file, so a power loss is
   far less likely to leave them empty (empty favorites let the cleanup delete their images). A save that
-  fails (or is refused because the file couldn't be read) is shown until the list is saved again;
-  temporary files of an interrupted save are removed.
+  fails (or is refused because the file couldn't be read) is shown until the list is saved again (a
+  history only while its feed is chosen); temporary files of an interrupted save are removed.
 - Sharing: after a chosen service (Messages, Mail, …) has shared or was cancelled, the gallery closes
   instead of taking the keyboard behind another app; so does switching to another app while the share menu
   is up (a click, ⌘-Tab); Esc in the share menu keeps the gallery open.
@@ -27,8 +27,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   to sleep (with another user active it still is: it could change that session's wallpaper).
 - Two folder changes in a row could put back the previous images over one you picked in between; a
   picture you set in System Settings while the folder changes stays, and the other displays still move.
-- A list that couldn't be saved (a full disk, say) is saved again with the next check – also offline or if
-  nothing in it changed.
+- The favorites, the current history and the archive (with the current images) are saved again with the
+  next check after a save failed (a full disk, say) – also offline or if nothing in them changed.
 - One malformed entry in the Windows Spotlight feed no longer drops the other images of that response.
 
 ### Changed
