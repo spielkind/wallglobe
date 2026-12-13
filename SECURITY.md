@@ -54,8 +54,11 @@ user takes over).
 "Learn more" only accepts `https` links and opens them in your browser – Wallglobe itself never
 loads web pages. There is no analytics, crash reporting, update check or account.
 
-**Your wallpaper.** Wallglobe only sets the wallpaper when you click *Set as Wallpaper*, or – with
-*Change wallpaper automatically* on – once when a new image is published. macOS lets apps change
+**Your wallpaper.** Wallglobe only sets the wallpaper when you ask for it (*Set as Wallpaper*, *Random
+Wallpaper*, the Shortcuts actions), for a setting you turned on (*Change wallpaper automatically*: once when
+a new image is published; rotation; *Dim in Dark Mode* swaps its own images for their variant), and when you
+change the image folder (its images on screen move along – not where you set another picture meanwhile).
+macOS lets apps change
 only the active Space of each display, so while that option is on Wallglobe also puts the image on
 other Spaces and newly connected displays when they become visible, but only where the macOS default
 desktop, an earlier Wallglobe image (in its folder) or a picture that no longer exists is shown – a
@@ -81,7 +84,8 @@ Downloads are written to a temporary file and moved into place only if no file o
 (on exFAT and FAT drives: copied into a new file that is created only if the name is free) – Wallglobe
 never overwrites a file on its own; *Save a copy* replaces a file only after you confirmed that in the save
 dialog. It only deletes files it downloaded itself (and its own temporary `.<name>.<UUID>.partial` files
-of an interrupted download, by name and once they are older than 10 minutes): it records each one with its file
+of an interrupted download, by name and once they are older than 10 minutes; in its own data folder also
+`.<list>.json.<UUID>.tmp` files of an interrupted save and set-aside `.broken-*` copies beyond the newest three): it records each one with its file
 identity (the drive's UUID, the file number and its creation time, all read from the open file itself) in a record
 that is on disk before the file gets its name (on exFAT and FAT drives: as soon as the copy is complete),
 so a file you put at the same path later is never deleted – also not on another drive mounted in the

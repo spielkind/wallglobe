@@ -331,6 +331,11 @@ final class Library {
     /// because the file couldn't be read – the change is only in memory); with the file's name.
     var onSave: (@MainActor @Sendable (_ name: String, _ saved: Bool) -> Void)?
 
+    /// On the main queue, which keeps the order the writes ended in (separate tasks might not).
+    nonisolated private static func tell(_ report: @escaping @MainActor @Sendable (String, Bool) -> Void, _ name: String, _ saved: Bool) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { report(name, saved) } }
+    }
+
     /// Encoded here, written in the background (durably, see `DurableFile`). Refused while the file's last
     /// read failed.
     @discardableResult
@@ -338,7 +343,7 @@ final class Library {
         let report = onSave, name = url.lastPathComponent
         // Through the writes' queue, so it is told in order with the writes before it
         func refused() -> Bool {
-            if report != nil { Self.io.async { Task { @MainActor in report?(name, false) } } }
+            if let report { Self.io.async { Self.tell(report, name, false) } }
             return false
         }
         guard !unreadable.contains(name) else {
@@ -360,10 +365,10 @@ final class Library {
         Self.io.async {
             do {
                 try DurableFile.write(data, to: url)
-                if report != nil { Task { @MainActor in report?(name, true) } }
+                if let report { Self.tell(report, name, true) }
             } catch {
                 log.error("Saving \(name, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
-                Task { @MainActor in report?(name, false) }
+                if let report { Self.tell(report, name, false) }
             }
         }
         return true

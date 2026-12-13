@@ -779,7 +779,26 @@ extension TestSandbox {
         service.release(3)
         try #require(await eventually { sandbox.desktop.shown == [u.fileName(uhd: true)] })
         service.release(2)  // the move ends without setting o
-        #expect(await !eventually(within: .milliseconds(800)) { sandbox.desktop.shown != [u.fileName(uhd: true)] }, "u stays")
+        await store.folderWork?.value
+        #expect(sandbox.desktop.shown == [u.fileName(uhd: true)], "u stays")
+    }
+
+    @Test func aPictureSetInSystemSettingsDuringAFolderChangeStays() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let a = sample("a")
+        let store = sandbox.store(feed: [a])
+        await store.refreshAndWait(force: true)
+        #expect(await store.applyNewest())
+        let mine = sandbox.directory.appending(path: "holiday.jpg")
+        try Data("mine".utf8).write(to: mine)
+
+        store.resetFolder()
+        sandbox.desktop.images["display-0"] = mine  // before the images have been copied
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images["display-0"] == mine)
     }
 
     /// An image being set while the folder changes: if it gets onto the desktop it wins, if it fails the
@@ -807,9 +826,8 @@ extension TestSandbox {
         store.resetFolder()
         if succeeds {
             service.release(2)
-            #expect(await eventually { sandbox.desktop.shown == [x.fileName(uhd: true)] })
-            #expect(
-                await !eventually(within: .milliseconds(500)) { sandbox.desktop.shown != [x.fileName(uhd: true)] }, "not moved back to o")
+            await store.folderWork?.value
+            #expect(sandbox.desktop.shown == [x.fileName(uhd: true)], "not moved back to o")
         } else {
             service.fail(2)
             #expect(await eventually { sandbox.desktop.images["display-0"]?.path.hasPrefix(sandbox.folder.path) == true })
@@ -884,7 +902,13 @@ extension TestSandbox {
         try #require(await eventually { service.started == 2 })
         final class Count { var recorded = 0 }
         let count = Count()
-        store.beforeDimmingBookkeeping = { count.recorded += 1 }
+        // x (still downloading) ends before the switch's bookkeeping: the order in which the switch could
+        // otherwise record the previous image over it
+        store.beforeDimmingBookkeeping = { [weak store] in
+            count.recorded += 1
+            _ = await eventually { store?.isApplying == false }
+        }
+        defer { store.beforeDimmingBookkeeping = nil }
         store.dimInDarkMode = true
         if setSucceeds { service.release(2) } else { service.fail(2) }
         try #require(await eventually { count.recorded == 1 })

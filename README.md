@@ -30,7 +30,7 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
   energy-efficiently when macOS schedules background work, on wake and on unlock
 - **Favorites** (☆ or ⌘D): kept offline, never cleaned up, browsable on their own
 - **Rotation** every 1, 3, 6 or 12 hours through the recent images, the favorites or everything
-  downloaded, and a **random wallpaper** from what is downloaded – both work offline
+  downloaded, and a **random wallpaper** from the downloaded and recent images – both work offline
 - **Dim in Dark Mode:** a darker variant that macOS itself switches to with the appearance, like its
   own light/dark wallpapers (no work for Wallglobe at runtime)
 - **Shortcuts** actions: set the image of the day, set a random wallpaper, check for new images,

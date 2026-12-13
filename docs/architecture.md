@@ -304,8 +304,9 @@ a tenth of it as tolerance, so macOS can batch it with other work). It applies o
 and picks at random from the chosen pool – avoiding what is on screen. Pools: the recent images (may
 download, like automatic downloads not on constrained or expensive networks), the favorites, or
 everything downloaded (the archive entries whose file exists). A new image of the day resets the
-interval, so it stays up for a full period. *Random wallpaper* (menu, right-click, Shortcuts) uses the
-downloaded images and works offline.
+interval, so it stays up for a full period. *Random wallpaper* (menu, right-click, Shortcuts) picks from
+the downloaded images and the current source's images of the last 30 days (downloading one if needed);
+without a network it falls back to a downloaded one.
 
 ### Dimming in Dark Mode
 
@@ -399,7 +400,7 @@ flowchart TB
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
 | State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `lastRotation` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests |
 | Owned files | `Application Support/Wallglobe/owned-files.json` | path → file identity of every file Wallglobe wrote, flushed to disk before each gets its final name. Taken over once from the UserDefaults key `ownedFiles` of earlier versions. Unreadable: never overwritten, changes (and so new files) are refused and nothing is deleted until it can be read again; not valid JSON: set aside as `.broken-<time>` |
-| Previews | memory only | 800 px thumbnails of the current image and its neighbours; released when the menu closes |
+| Previews | memory only | 800 px thumbnails of the current image and its neighbours; when the menu closes all but the current one are released |
 
 **Cleanup** (only with *Keep downloaded images* off; after applying and after the history changed)
 deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at

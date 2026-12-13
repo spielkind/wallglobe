@@ -89,8 +89,18 @@ import AppKit
     /// this, so a button still down outside the gallery counts, too.
     private func dismissed() {
         guard let window, window.isVisible else { return end() }
-        let pressedOutside = NSEvent.pressedMouseButtons != 0 && !window.frame.contains(NSEvent.mouseLocation)
-        if clickedElsewhere || pressedOutside { window.close() }
+        if Self.closesGallery(
+            clickedElsewhere: clickedElsewhere, buttonsDown: NSEvent.pressedMouseButtons != 0, at: NSEvent.mouseLocation,
+            gallery: window.frame)
+        {
+            window.close()
+        }
         end()
+    }
+
+    /// A dismissal by a click in another app: reported by the monitor, or – its report may come in later – a
+    /// button still down outside the gallery.
+    nonisolated static func closesGallery(clickedElsewhere: Bool, buttonsDown: Bool, at mouse: NSPoint, gallery: NSRect) -> Bool {
+        clickedElsewhere || (buttonsDown && !gallery.contains(mouse))
     }
 }

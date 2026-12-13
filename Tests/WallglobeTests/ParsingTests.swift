@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 
@@ -124,6 +125,33 @@ import Testing
         #expect(!Desktop.isOwnFile(link))
     }
 
+    @Test func aMissingPictureIsGoneOnlyWhereItsDriveIsThere() throws {
+        let mounted: dev_t = 7, volumes: dev_t = 1
+        func gone(_ folder: String, parent: Bool = true, type: String = "apfs", device: dev_t = 1) -> Bool {
+            Desktop.isGone(nearestFolder: folder, isParent: parent, fileSystem: type, device: device, volumesDevice: volumes)
+        }
+        #expect(gone("/Users/me/Pictures"), "deleted on the startup disk")
+        #expect(gone("/Users/me", parent: false), "deleted with its folder")
+        #expect(!gone("/net/nas", type: "autofs"), "an automounted share that isn't reachable")
+        #expect(!gone("/Volumes", parent: false), "the drive isn't mounted")
+        #expect(!gone("/Volumes/NAS"), "the empty mount folder an unmounted share left behind")
+        #expect(gone("/Volumes/Card/DCIM", device: mounted), "deleted on a mounted drive")
+        #expect(!gone("/Volumes/NO NAME", parent: false, device: mounted), "another drive of the same name")
+        #expect(
+            !Desktop.isGone(nearestFolder: "/Volumes/Card", isParent: true, fileSystem: "msdos", device: mounted, volumesDevice: nil),
+            "can't be compared")
+    }
+
+    @Test func aLinkToADriveThatIsntThereKeepsThePicture() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let link = dir.appending(path: "NAS")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/Volumes/\(UUID().uuidString)")
+        #expect(!Desktop.isGone(link.appending(path: "Photos/holiday.jpg")))
+        #expect(Desktop.isGone(dir.appending(path: "Photos/holiday.jpg")), "a real folder: deleted with its folder")
+    }
+
     @Test func onlyDefaultMissingOrOwnWallpapersAreReplacedOnOtherSpaces() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -153,6 +181,19 @@ import Testing
     @Test func slugIsFilesystemSafe() {
         #expect(Wallpaper.slug("Hoch über/../Plateliai!") == "HochberPlateliai")
         #expect(Wallpaper.slug("///") == "image")
+    }
+}
+
+@Suite struct SharePickerTests {
+    @Test func onlyAClickInAnotherAppClosesTheGallery() {
+        let gallery = NSRect(x: 100, y: 100, width: 400, height: 500)
+        let inside = NSPoint(x: 200, y: 200), outside = NSPoint(x: 900, y: 200)
+        #expect(!SharePicker.closesGallery(clickedElsewhere: false, buttonsDown: false, at: outside, gallery: gallery), "Esc")
+        #expect(
+            !SharePicker.closesGallery(clickedElsewhere: false, buttonsDown: true, at: inside, gallery: gallery), "a click in the gallery")
+        #expect(SharePicker.closesGallery(clickedElsewhere: true, buttonsDown: false, at: inside, gallery: gallery), "reported click")
+        #expect(
+            SharePicker.closesGallery(clickedElsewhere: false, buttonsDown: true, at: outside, gallery: gallery), "report still to come")
     }
 }
 

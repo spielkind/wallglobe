@@ -128,26 +128,46 @@ enum Desktop {
 
     /// Gone for good: missing on a drive that is there. On one that isn't mounted right now (a network share
     /// after wake) the picture looks just as missing, and is the user's choice all the same: the nearest
-    /// folder still there decides – under /Volumes it has to be on a mounted drive (an unmounted share may
-    /// leave its empty mount folder behind), and it may not be an automounter's (/net, /Network, …).
-    /// Anything that can't be looked at keeps it the user's.
+    /// folder still there decides (see `isGone(nearestFolder:…)`), with links resolved. Anything that can't be
+    /// looked at keeps it the user's.
     nonisolated static func isGone(_ url: URL) -> Bool {
         guard isMissing(url) else { return false }
-        var folder = url.standardizedFileURL.deletingLastPathComponent()
+        // Without a trailing slash, which would make `lstat` follow a link
+        func path(_ url: URL) -> String {
+            let path = url.path(percentEncoded: false)
+            return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        }
+        let parent = url.standardizedFileURL.deletingLastPathComponent()
+        var folder = parent
         var info = stat()
-        while lstat(folder.path(percentEncoded: false), &info) != 0 {
+        while lstat(path(folder), &info) != 0 {
             guard errno == ENOENT, folder.pathComponents.count > 1 else { return false }
             folder = folder.deletingLastPathComponent()
         }
-        var volume = statfs()
-        guard statfs(folder.path(percentEncoded: false), &volume) == 0 else { return false }
+        // A link (`~/NAS` → `/Volumes/NAS`) is judged by where it leads
+        guard let resolved = realpath(path(folder), nil) else { return false }
+        let target = String(cString: resolved)
+        free(resolved)
+        var resolvedInfo = stat(), volume = statfs(), volumes = stat()
+        guard stat(target, &resolvedInfo) == 0, statfs(target, &volume) == 0 else { return false }
         let type = withUnsafeBytes(of: volume.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        if type == "autofs" { return false }
-        let parts = folder.pathComponents
-        guard parts.count > 1, parts[1] == "Volumes" else { return true }
-        // /Volumes itself, or a folder on its device (not a mounted drive's): the drive isn't mounted
-        var volumes = stat()
-        return parts.count > 2 && lstat("/Volumes", &volumes) == 0 && info.st_dev != volumes.st_dev
+        return isGone(
+            nearestFolder: target, isParent: path(folder) == path(parent),
+            fileSystem: type, device: resolvedInfo.st_dev, volumesDevice: lstat("/Volumes", &volumes) == 0 ? volumes.st_dev : nil)
+    }
+
+    /// For a missing picture, from the nearest folder still there (links resolved): an automounter's folder
+    /// (/net, /Network, …) may stand for a share that isn't reachable. Under /Volumes only the picture's own
+    /// folder on a mounted drive tells it is gone – an unmounted share may leave its empty mount folder
+    /// behind, and another drive of the same name ("NO NAME", "Untitled") may be mounted in its place.
+    nonisolated static func isGone(nearestFolder: String, isParent: Bool, fileSystem: String, device: dev_t, volumesDevice: dev_t?)
+        -> Bool
+    {
+        if fileSystem == "autofs" { return false }
+        let parts = nearestFolder.split(separator: "/")
+        guard parts.first == "Volumes" else { return true }
+        guard parts.count > 1, isParent, let volumesDevice else { return false }
+        return device != volumesDevice
     }
 
     /// A folder that can be opened and listed right now (not on an unmounted volume or out of the sandbox's reach).

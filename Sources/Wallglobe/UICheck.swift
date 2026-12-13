@@ -246,6 +246,13 @@ extension View {
                 }
             }
             defer { NotificationCenter.default.removeObserver(begin) }
+            // A gallery that opens only until the menu closes it is still seen: closing it posts this
+            let panelClosed = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) {
+                note in
+                let window = note.object as? NSWindow
+                MainActor.assumeIsolated { if window is MenuPanel { state.galleryOpened = true } }
+            }
+            defer { NotificationCenter.default.removeObserver(panelClosed) }
             // Off the main thread: if the click never ends, the main thread is stuck in it
             let returned = ClickReturned()
             DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
@@ -263,15 +270,21 @@ extension View {
             let (downType, upType): (NSEvent.EventType, NSEvent.EventType) =
                 control ? (.leftMouseDown, .leftMouseUp) : (.rightMouseDown, .rightMouseUp)
             guard let down = event(downType, 0), let up = event(upType, 0.05) else { return "status item: no events" }
-            NSApp.postEvent(up, atStart: false)
-            window.sendEvent(down)
-            returned.value = true
-            // Before the menu, which closes a panel that is open – so asked right after the click
-            let galleryOpened = controller.uiCheckPanel != nil
+            if control {
+                // Through the queue, like a real click: the button reads the press from `NSApp.currentEvent`,
+                // which an event handed straight to the window doesn't set
+                NSApp.postEvent(down, atStart: false)
+                NSApp.postEvent(up, atStart: false)
+            } else {
+                NSApp.postEvent(up, atStart: false)
+                window.sendEvent(down)
+                returned.value = true
+            }
             let deadline = ContinuousClock.now + .seconds(5)
             while ContinuousClock.now < deadline, state.opened == nil { try? await Task.sleep(for: .milliseconds(50)) }
+            returned.value = true  // the main thread runs again
             guard let opened = state.opened else { return "status item: the right-click menu didn't open" }
-            if control, galleryOpened || controller.uiCheckPanel != nil { return "status item: the gallery opened, too" }
+            if control, state.galleryOpened || controller.uiCheckPanel != nil { return "status item: the gallery opened, too" }
             return opened.items == 0 ? "status item: the menu has no items" : nil
         }
 
@@ -292,6 +305,7 @@ extension View {
 
         private final class Tracking {
             var opened: OpenedMenu?
+            var galleryOpened = false
             var openedAt = ContinuousClock.now
             var closed = false
         }
