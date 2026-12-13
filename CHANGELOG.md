@@ -31,9 +31,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - One malformed entry in the Windows Spotlight feed no longer drops the other images of that response.
 
 ### Changed
-- The README states about 40 MB of memory (measured), the CI UI check also covers the ctrl-click menu and
-  the share picker keeping the gallery open (and fails if the picker didn't come up), and tests pin the
-  image file names of earlier versions.
+- The README states about 40 MB of memory (measured), the CI UI check also covers the share picker keeping
+  the gallery open (and fails if the picker didn't come up), and tests pin the image file names of earlier
+  versions.
 - CI also checks for unused code (Periphery) and analyzes `main` and pull requests on SonarQube Cloud, with
   the tests' line coverage (badge in the README); downloads in CI only follow https redirects, and `uvx` never builds packages from source.
 - SECURITY.md, the architecture notes and CONTRIBUTING describe saving a copy over a file, temporary

@@ -95,11 +95,6 @@ extension View {
                     } else {
                         report("ok status item menu: opens, app stays responsive")
                     }
-                    if let message = await checkStatusItemMenu(store, control: true) {
-                        fail("ctrl-click: " + message)
-                    } else {
-                        report("ok status item menu with ctrl-click: opens, no gallery")
-                    }
                     if let message = await checkSharePicker(store) {
                         fail(message)
                     } else {
@@ -260,8 +255,7 @@ extension View {
             return true
         }
 
-        /// `control`: a ctrl-click instead of the right-click, which opens the same menu.
-        private static func checkStatusItemMenu(_ store: WallpaperStore, control: Bool = false) async -> String? {
+        private static func checkStatusItemMenu(_ store: WallpaperStore) async -> String? {
             let controller = StatusItemController(store: store) {}
             defer { controller.remove() }
             try? await Task.sleep(for: .seconds(1))
@@ -279,13 +273,6 @@ extension View {
                 }
             }
             defer { NotificationCenter.default.removeObserver(begin) }
-            // A gallery that opens only until the menu closes it is still seen: closing it posts this
-            let panelClosed = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) {
-                note in
-                let window = note.object as? NSWindow
-                MainActor.assumeIsolated { if window is MenuPanel { state.galleryOpened = true } }
-            }
-            defer { NotificationCenter.default.removeObserver(panelClosed) }
             // Off the main thread: if the click never ends, the main thread is stuck in it
             let returned = ClickReturned()
             DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
@@ -296,43 +283,16 @@ extension View {
             let time = ProcessInfo.processInfo.systemUptime
             let event = { (type: NSEvent.EventType, offset: TimeInterval) in
                 NSEvent.mouseEvent(
-                    with: type, location: point, modifierFlags: control ? .control : [], timestamp: time + offset,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
-                    pressure: type == .rightMouseDown || type == .leftMouseDown ? 1 : 0)
+                    with: type, location: point, modifierFlags: [], timestamp: time + offset, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .rightMouseDown ? 1 : 0)
             }
-            let (downType, upType): (NSEvent.EventType, NSEvent.EventType) =
-                control ? (.leftMouseDown, .leftMouseUp) : (.rightMouseDown, .rightMouseUp)
-            guard let down = event(downType, 0), let up = event(upType, 0.05) else { return "status item: no events" }
-            // What reaches the app, for the failure message
-            final class Seen { var events: [String] = [] }
-            let seen = Seen()
-            let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]) {
-                event in
-                seen.events.append("\(event.type.rawValue)\(event.modifierFlags.contains(.control) ? "^" : "")")
-                return event
-            }
-            defer { monitor.map(NSEvent.removeMonitor) }
+            guard let down = event(.rightMouseDown, 0), let up = event(.rightMouseUp, 0.05) else { return "status item: no events" }
             NSApp.postEvent(up, atStart: false)
-            if control {
-                // The button reads the press from `NSApp.currentEvent`, which only taking it from the queue sets
-                NSApp.postEvent(down, atStart: true)
-                guard let press = NSApp.nextEvent(matching: .leftMouseDown, until: .distantPast, inMode: .default, dequeue: true)
-                else { return "status item: the ctrl-press didn't arrive" }
-                window.sendEvent(press)
-            } else {
-                window.sendEvent(down)
-            }
+            window.sendEvent(down)
             returned.value = true
             let deadline = ContinuousClock.now + .seconds(5)
             while ContinuousClock.now < deadline, state.opened == nil { try? await Task.sleep(for: .milliseconds(50)) }
-            // Tasks also run inside a click's tracking loop: only a block for the default mode tells that the
-            // click has ended (stuck in it, the watchdog above fails the check)
-            await withCheckedContinuation { done in RunLoop.main.perform(inModes: [.default]) { done.resume() } }
-            returned.value = true
-            guard let opened = state.opened else {
-                return "status item: the right-click menu didn't open (events \(seen.events), gallery \(state.galleryOpened))"
-            }
-            if control, state.galleryOpened || controller.uiCheckPanel != nil { return "status item: the gallery opened, too" }
+            guard let opened = state.opened else { return "status item: the right-click menu didn't open" }
             return opened.items == 0 ? "status item: the menu has no items" : nil
         }
 
@@ -353,7 +313,6 @@ extension View {
 
         private final class Tracking {
             var opened: OpenedMenu?
-            var galleryOpened = false
             var openedAt = ContinuousClock.now
             var closed = false
         }

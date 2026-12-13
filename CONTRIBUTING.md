@@ -34,8 +34,8 @@ swift run Wallglobe --ui-check           # debug builds: open the settings windo
                                          # temporary settings, no menu bar item – with CI=true it also
                                          # clicks a menu bar item of its own: the gallery panel has to open
                                          # below the menu bar and close with Esc, a click on the icon and on
-                                         # losing the keyboard, the right-click and ctrl-click menu has to
-                                         # open and end its click, and the share picker has to hold the
+                                         # losing the keyboard, the right-click menu has to open and end
+                                         # its click, and the share picker has to hold the
                                          # gallery until it closes; not on a Mac with a menu bar manager,
                                          # which would keep that item)
 swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
@@ -85,9 +85,9 @@ CI measures line coverage and shows it per file and in total in the job summary;
 are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
 `MenuPanel`, `FilePanels`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue – are
 left out. `--snapshot` and `--ui-check` cover part of them (rendering, pull-down menus, the gallery panel
-opening and closing, the save panel, the right-click and ctrl-click menu, the share picker's hold), not
-everything: browsing a filled gallery, the share services and the settings' routing are checked by hand
-before a release. The build fails if the total line coverage of the rest drops below the minimum
+opening and closing, the save panel, the right-click menu, the share picker's hold), not everything:
+browsing a filled gallery, the ctrl-click menu (a synthetic left click doesn't start the menu bar button's
+tracking on CI runners), the share services and the settings' routing are checked by hand before a release. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 91 %). Keep it one to two points below the measured total
 (92.09 % for 0.6.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: opening Finder
