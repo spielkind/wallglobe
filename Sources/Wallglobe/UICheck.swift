@@ -216,7 +216,7 @@ extension View {
             }
             let before = Set(NSApp.windows.map(\.windowNumber))
             func newWindows() -> [NSWindow] { NSApp.windows.filter { $0.isVisible && !before.contains($0.windowNumber) } }
-            SharePicker.show(file, from: view, hold: store.hold, releaseKeepingKeyboard: store.releaseKeepingKeyboard)
+            SharePicker.show(file, from: view, hold: store.hold)
             // The hold is taken before the picker shows: only a picker that is up tests it
             // A popover window (whether it takes the keyboard depends on the system: on CI runners it doesn't)
             let pickerUp = await within(10) { !newWindows().isEmpty }

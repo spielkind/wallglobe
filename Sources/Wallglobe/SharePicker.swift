@@ -11,7 +11,6 @@ import AppKit
     private static var current: SharePicker?
 
     private let hold: (Bool) -> Void
-    private let releaseKeepingKeyboard: () -> Void
     private var holding = false
     private var windowClose: NSObjectProtocol?
     /// Esc and clicks in the gallery while the picker is up: a dismissal by one of them keeps the gallery.
@@ -19,24 +18,17 @@ import AppKit
     private var dismissedHere = false
     /// The gallery's panel or window.
     private weak var window: NSWindow?
-    /// The app in front when the picker opened (the gallery panel doesn't activate Wallglobe).
-    private var frontmost: pid_t?
 
-    private init(hold: @escaping (Bool) -> Void, releaseKeepingKeyboard: @escaping () -> Void) {
+    private init(hold: @escaping (Bool) -> Void) {
         self.hold = hold
-        self.releaseKeepingKeyboard = releaseKeepingKeyboard
     }
 
-    /// `releaseKeepingKeyboard`: ends the hold without giving the gallery the keyboard back.
-    static func show(
-        _ file: URL, from view: NSView, hold: @escaping (Bool) -> Void, releaseKeepingKeyboard: @escaping () -> Void
-    ) {
+    static func show(_ file: URL, from view: NSView, hold: @escaping (Bool) -> Void) {
         current?.end()
-        let sharing = SharePicker(hold: hold, releaseKeepingKeyboard: releaseKeepingKeyboard)
+        let sharing = SharePicker(hold: hold)
         current = sharing
         sharing.holding = true
         sharing.window = view.window
-        sharing.frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
         hold(true)
         // Posted on the main queue
         sharing.windowClose = NotificationCenter.default.addObserver(
@@ -61,14 +53,14 @@ import AppKit
         picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
     }
 
-    private func end(returningKeyboard: Bool = true) {
+    private func end() {
         if let windowClose { NotificationCenter.default.removeObserver(windowClose) }
         windowClose = nil
         if let ownEvents { NSEvent.removeMonitor(ownEvents) }
         ownEvents = nil
         if holding {
             holding = false
-            if returningKeyboard { hold(false) } else { releaseKeepingKeyboard() }
+            hold(false)
         }
         if Self.current === self { Self.current = nil }
     }
@@ -100,20 +92,12 @@ import AppKit
 
     /// Dismissed without a choice. Only with Esc or a click in the gallery the gallery stays and gets the
     /// keyboard back. Anything else took the user elsewhere (a click in another app, ⌘-Tab, Spotlight or
-    /// another app's panel, which may not even activate its app): the gallery goes too, as it would without
-    /// the picker – closed while still held, so it isn't given the keyboard back first. VoiceOver dismisses the
-    /// picker without such an event: while no other app came to the front the gallery stays then, but doesn't
-    /// take the keyboard (it may be in Spotlight or another panel) – VoiceOver moves back to it.
+    /// another app's panel, which may not even activate its app – or VoiceOver, which leaves no event to tell):
+    /// the gallery goes too, as it would without the picker – closed while still held, so it isn't given the
+    /// keyboard back first.
     private func dismissed() {
-        guard let window, window.isVisible else { return end() }
-        if dismissedHere { return end() }
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let stillHere = front == frontmost || front == ProcessInfo.processInfo.processIdentifier
-        guard NSWorkspace.shared.isVoiceOverEnabled, stillHere else {
-            window.close()
-            return end()
-        }
-        end(returningKeyboard: false)
+        if let window, window.isVisible, !dismissedHere { window.close() }
+        end()
     }
 
 }

@@ -137,8 +137,6 @@ final class WallpaperStore {
         didSet { if (holdingUI > 0) != (oldValue > 0) { onHoldChange?(holdingUI > 0) } }
     }
     @ObservationIgnored var onHoldChange: ((Bool) -> Void)?
-    /// Whether the gallery takes the keyboard back when the hold ends (see `releaseKeepingKeyboard`).
-    @ObservationIgnored private(set) var returnsKeyboard = true
     /// Bumped when the login item may have changed in System Settings.
     private(set) var loginItemCheck = 0
     private(set) var refreshing = false
@@ -1909,13 +1907,6 @@ final class WallpaperStore {
     /// A save, open or share panel is up or gone: it takes the focus from the gallery panel or window, which
     /// stay open.
     func hold(_ up: Bool) { holdingUI += up ? 1 : -1 }
-
-    /// Releases a hold without giving the gallery the keyboard back (it may be in another app's panel).
-    func releaseKeepingKeyboard() {
-        returnsKeyboard = false
-        defer { returnsKeyboard = true }
-        hold(false)
-    }
 
     private func report(_ error: Error, _ context: String) {
         errorMessage = "\(context): \(error.localizedDescription)"

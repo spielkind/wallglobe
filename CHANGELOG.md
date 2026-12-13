@@ -19,8 +19,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   history only while its feed is chosen); temporary files of an interrupted save are removed.
 - Sharing: after a chosen service (Messages, Mail, …) has shared or was cancelled, the gallery closes
   instead of taking the keyboard behind another app; so does going elsewhere while the share menu is up (a
-  click in another app, ⌘-Tab, Spotlight); Esc in the share menu or a click in the gallery keeps it open
-  (with VoiceOver it stays while no other app came to the front, without taking the keyboard).
+  click in another app, ⌘-Tab, Spotlight); Esc in the share menu or a click in the gallery keeps it open.
 - A picture of yours on a drive that isn't mounted right now (a network share after wake, under /Volumes,
   automounted or reached through a link, also when another drive of the same name is mounted there) is no
   longer replaced on other Spaces as if it had been deleted.
