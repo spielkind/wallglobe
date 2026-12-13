@@ -41,7 +41,7 @@ flowchart LR
 | [`StatusItem.swift`](../Sources/Wallglobe/StatusItem.swift) | The menu bar item (`NSStatusItem`): icon and tooltip, the gallery panel with `MenuView` on click and when it closes, menu on right-click; *Settings…* hands over to the settings window |
 | [`MenuPanel.swift`](../Sources/Wallglobe/MenuPanel.swift) | The gallery's own borderless, non-activating panel under the icon: popover material, sizes itself to the gallery, Esc closes it |
 | [`SharePicker.swift`](../Sources/Wallglobe/SharePicker.swift) | The share picker shown from the gallery; holds the gallery open while it or the chosen service is up |
-| [`DockIcon.swift`](../Sources/Wallglobe/DockIcon.swift), [`LoginItem.swift`](../Sources/Wallglobe/LoginItem.swift) | The Dock icon (activation policy; holds the gallery while switching) and launch at login (`SMAppService`); the store gets both through `SystemHooks`, tests have stand-ins |
+| [`DockIcon.swift`](../Sources/Wallglobe/DockIcon.swift), [`LoginItem.swift`](../Sources/Wallglobe/LoginItem.swift) | The Dock icon (activation policy; brings the settings window back after switching) and launch at login (`SMAppService`); the store gets both through `SystemHooks`, tests have stand-ins |
 | [`FilePanels.swift`](../Sources/Wallglobe/FilePanels.swift) | The save and open panels (one at a time, brought to the front); the store gets them through `SystemHooks`, tests answer them |
 | [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
 | [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: settings, history, favorites, refresh and rotation scheduling, applying (per display, dimmed), downloads, cleanup, folder access |
@@ -496,8 +496,7 @@ flowchart LR
   runs older than a day are removed, unless the run still holds the `flock` on its folder's `.lock`) with `dryRun`: the desktop and the login item are never changed.
   `applicationShouldTerminateAfterLastWindowClosed` returns `false` – otherwise closing the panel would
   quit the app. The panel is at the pop-up menu level; at the status bar level, managers
-  took it for another menu bar item. While its own save or open panel is up (or the Dock icon is being
-  switched) it steps down to the normal level, so it doesn't cover the panel; it is never at the status
+  took it for another menu bar item. While its own save, open or share panel is up it steps down to the normal level, so it doesn't cover the panel; it is never at the status
   bar level.
 - **The gallery panel** is borderless and non-activating: it takes the keyboard (← / →, ↩, the shortcuts)
   without making Wallglobe the active app, centered under the icon and below the menu bar (also when the bar
@@ -555,9 +554,11 @@ flowchart LR
   it). `SharePicker` holds the gallery until the picker is dismissed or the service is done, at the latest
   until the gallery closes; dismissed with a click outside the gallery, it closes the gallery too. The right-click menu offers the system's share submenu for the image on the
   main display (a menu doesn't take the keyboard).
-- Switching the Dock icon keeps the gallery panel or window open until the app is active again (at the latest
-  after 2 s); the window that was key – the settings window, where the switch is – is brought to the
-  front and made key again then, in both directions.
+- Switching the Dock icon (in the settings window – the gallery panel and the reopen window have closed when
+  it took the keyboard) asks to be active again with `activate(ignoringOtherApps:)`: without the icon, macOS
+  hands the activation to another app a moment later. The settings window comes back when the app is active
+  again (`applicationDidBecomeActive`), unless it was closed or another window has the keyboard by then.
+  Nothing waits for it – no hold, no timer: if the activation never comes, the window stays where it is.
 - **Reopen fallback:** `applicationShouldHandleReopen` shows the same `MenuView` (the gallery) in a normal window –
   for menu bars where the icon is hidden behind the notch or by a menu bar manager; while the settings
   window is open, it brings that to the front instead. Like the panel it

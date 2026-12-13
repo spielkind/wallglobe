@@ -28,7 +28,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             // no more Apple Events (quit, upgrades) until the next click
             button.sendAction(on: [.leftMouseDown, .leftMouseUp, .rightMouseUp])
         }
-        // A save or open panel or the Dock icon switch takes the focus; the gallery waits instead of closing,
+        // A save, open or share panel takes the focus; the gallery waits instead of closing,
         // and steps down to the normal window level so that it doesn't cover that panel – and takes the
         // keyboard back afterwards, so that a click elsewhere closes it again
         store.onHoldChange = { [weak self] hold in

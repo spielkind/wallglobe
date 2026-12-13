@@ -219,14 +219,8 @@ final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable 
     private(set) var networkHandled = 0
     /// Runs right after the store handled a network change, before anything else on the main actor.
     var afterNetworkChange: (() -> Void)?
-    /// The Dock icon as the store asked for it: (shown, activate); a switch holds the gallery until
-    /// `endDockSwitch`.
+    /// The Dock icon as the store asked for it: (shown, activate).
     private(set) var dockIconRequests: [(shown: Bool, activate: Bool)] = []
-    private var dockSwitchHold: ((Bool) -> Void)?
-    func endDockSwitch() {
-        dockSwitchHold?(false)
-        dockSwitchHold = nil
-    }
     /// The login item's state, what registering does, and how often its settings were opened.
     var loginStatus: SMAppService.Status = .notRegistered
     var loginRegisterError: Error?
@@ -254,14 +248,7 @@ final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable 
                 self?.schedulers[identifier.components(separatedBy: ".").last ?? identifier] = scheduler
                 return scheduler
             },
-            dockIcon: { [weak self] shown, activate, hold in
-                guard let self else { return }
-                dockIconRequests.append((shown, activate))
-                if activate, dockSwitchHold == nil {
-                    hold(true)
-                    dockSwitchHold = hold
-                }
-            },
+            dockIcon: { [weak self] shown, activate in self?.dockIconRequests.append((shown, activate)) },
             loginItem: LoginItem(
                 status: { [weak self] in self?.loginStatus ?? .notFound },
                 register: { [weak self] in

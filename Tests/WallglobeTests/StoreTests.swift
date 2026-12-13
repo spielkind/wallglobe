@@ -516,7 +516,7 @@ extension TestSandbox {
         #expect(sandbox.system.loginStatus == .notRegistered)
     }
 
-    @Test func switchingTheDockIconHoldsTheGalleryUntilTheAppIsActiveAgain() async throws {
+    @Test func theDockIconIsSwitchedWithoutHoldingTheGallery() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let store = sandbox.store()
@@ -524,10 +524,8 @@ extension TestSandbox {
         #expect(sandbox.system.dockIconRequests.map(\.activate) == [false], "at launch: never activated")
 
         store.showDockIcon = true
-        #expect(sandbox.system.dockIconRequests.last.map { $0.shown && $0.activate } == true)
-        #expect(store.holdingUI == 1, "the gallery stays while the app is switched")
-        sandbox.system.endDockSwitch()
-        #expect(store.holdingUI == 0)
+        #expect(sandbox.system.dockIconRequests.last.map { $0.shown && $0.activate } == true, "in Settings: activated")
+        #expect(store.holdingUI == 0, "the gallery is closed while Settings has the keyboard: nothing to hold")
     }
 
     @Test func theLoginItemIsReadAgainWhenTheAppBecomesActive() async throws {

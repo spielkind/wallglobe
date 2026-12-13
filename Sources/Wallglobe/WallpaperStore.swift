@@ -44,7 +44,7 @@ final class WallpaperStore {
         didSet { prefs.set(menuBarSymbol, .menuBarSymbol) }
     }
     var showDockIcon: Bool {
-        didSet { prefs.set(showDockIcon, .showDockIcon); system.dockIcon(showDockIcon, true) { [weak self] in self?.hold($0) } }
+        didSet { prefs.set(showDockIcon, .showDockIcon); system.dockIcon(showDockIcon, true) }
     }
     /// Minutes between changes (0: off).
     var rotation: Int {
@@ -123,7 +123,7 @@ final class WallpaperStore {
     private(set) var loadingPreviewDownload: Set<String> = []
     /// What the screens show right now (refreshed on events, not on every redraw); `nil`: unreadable.
     private(set) var shownWallpapers: [URL?] = []
-    /// While > 0 (an open or save panel is up, the Dock icon is being switched), the gallery panel and the
+    /// While > 0 (an open, save or share panel is up), the gallery panel and the
     /// window stay open even though they lose focus.
     private(set) var holdingUI = 0 {
         // Synchronously, before the panel or the policy switch takes the focus
@@ -259,7 +259,7 @@ final class WallpaperStore {
     // MARK: Lifecycle
 
     func start() {
-        system.dockIcon(showDockIcon, false) { [weak self] in self?.hold($0) }
+        system.dockIcon(showDockIcon, false)
         startWork()
     }
 
@@ -1791,8 +1791,8 @@ final class WallpaperStore {
         return nil
     }
 
-    /// A save, open or share panel is up or gone, or the Dock icon is being switched: it takes the focus from the
-    /// gallery panel or window, which stay open.
+    /// A save, open or share panel is up or gone: it takes the focus from the gallery panel or window, which
+    /// stay open.
     func hold(_ up: Bool) { holdingUI += up ? 1 : -1 }
 
     private func report(_ error: Error, _ context: String) {
@@ -1894,8 +1894,8 @@ struct SystemHooks {
     /// Network changes: whether there is one, and whether background downloads may use it.
     var network: () -> any AsyncSequence<(satisfied: Bool, usable: Bool), Never>
     var makeScheduler: (_ identifier: String) -> NSBackgroundActivityScheduler
-    /// The Dock icon: shown or not, `activate` when switched in Settings; `hold` is told while switching.
-    var dockIcon: @MainActor (_ shown: Bool, _ activate: Bool, _ hold: @escaping (Bool) -> Void) -> Void = DockIcon.show
+    /// The Dock icon: shown or not, `activate` when switched in Settings.
+    var dockIcon: @MainActor (_ shown: Bool, _ activate: Bool) -> Void = DockIcon.show
     var loginItem: LoginItem = .main
     /// Where to save a copy, and which folder to use: `nil` when cancelled. `hold` is told while the panel is up.
     var saveLocation: @MainActor (_ suggestedName: String, _ hold: (Bool) -> Void) async -> URL? = FilePanels.saveLocation

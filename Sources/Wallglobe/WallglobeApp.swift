@@ -78,6 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// A menu bar app keeps running when its panel or window closes.
+    func applicationDidBecomeActive(_ notification: Notification) { DockIcon.appBecameActive() }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     /// Opening the running app again (Spotlight, Finder, Launchpad) shows the menu in a window – useful

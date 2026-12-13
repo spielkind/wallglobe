@@ -19,7 +19,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   gallery panel instead of the popover.
 - Internal: the save and open panels, the Dock icon and the login item moved out of the store (and are now
   covered by tests), the cleanup is split into named steps, and AppKit callbacks whose thread isn't
-  documented go to the main actor explicitly.
+  documented go to the main actor explicitly. Switching the Dock icon no longer holds the gallery with a
+  2-second timer: the settings window comes back once the app is active again.
 
 ## [0.5.0] - 2026-12-12
 
