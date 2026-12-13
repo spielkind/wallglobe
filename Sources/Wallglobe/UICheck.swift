@@ -236,7 +236,8 @@ extension View {
             func newWindows() -> [NSWindow] { NSApp.windows.filter { $0.isVisible && !before.contains($0.windowNumber) } }
             SharePicker.show(file, from: view, hold: store.hold)
             // The hold is taken before the picker shows: only a picker that is up tests it
-            let pickerUp = await within(10) { menu.tracking != nil || (!newWindows().isEmpty && !panel.isKeyWindow) }
+            // (whether it takes the keyboard depends on the system: on CI runners the popover doesn't)
+            let pickerUp = await within(10) { menu.tracking != nil || !newWindows().isEmpty }
             guard pickerUp else {
                 let windows = newWindows().map { String(describing: type(of: $0)) }
                 return "share: the picker didn't come up (new windows: \(windows), gallery key: \(panel.isKeyWindow))"
@@ -302,6 +303,15 @@ extension View {
             let (downType, upType): (NSEvent.EventType, NSEvent.EventType) =
                 control ? (.leftMouseDown, .leftMouseUp) : (.rightMouseDown, .rightMouseUp)
             guard let down = event(downType, 0), let up = event(upType, 0.05) else { return "status item: no events" }
+            // What reaches the app, for the failure message
+            final class Seen { var events: [String] = [] }
+            let seen = Seen()
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]) {
+                event in
+                seen.events.append("\(event.type.rawValue)\(event.modifierFlags.contains(.control) ? "^" : "")")
+                return event
+            }
+            defer { monitor.map(NSEvent.removeMonitor) }
             NSApp.postEvent(up, atStart: false)
             if control {
                 // The button reads the press from `NSApp.currentEvent`, which only taking it from the queue sets
@@ -319,7 +329,9 @@ extension View {
             // click has ended (stuck in it, the watchdog above fails the check)
             await withCheckedContinuation { done in RunLoop.main.perform(inModes: [.default]) { done.resume() } }
             returned.value = true
-            guard let opened = state.opened else { return "status item: the right-click menu didn't open" }
+            guard let opened = state.opened else {
+                return "status item: the right-click menu didn't open (events \(seen.events), gallery \(state.galleryOpened))"
+            }
             if control, state.galleryOpened || controller.uiCheckPanel != nil { return "status item: the gallery opened, too" }
             return opened.items == 0 ? "status item: the menu has no items" : nil
         }
