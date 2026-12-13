@@ -685,6 +685,7 @@ nonisolated final class Gate: @unchecked Sendable {
 
         // Both start before the file has been read again
         let gate = Gate()
+        defer { gate.open() }
         store.library.beforeReload = { await gate.wait() }
         let b = Task { await store.setFavorite(sample("b"), true) }
         let c = Task { await store.setFavorite(sample("c"), true) }
@@ -1250,6 +1251,7 @@ extension DownloadTests {
         let store = sandbox.store()
         let file = sandbox.folder.appending(path: sample("a").fileName(uhd: true))
         let gate = Gate()
+        defer { gate.open() }
         let first = Task {
             try await store.writeOwned(file) {
                 await gate.wait()

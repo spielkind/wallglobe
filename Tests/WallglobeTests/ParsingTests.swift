@@ -22,9 +22,9 @@ import Testing
         #expect(first.uhdURL.absoluteString == "https://www.bing.com/th?id=OHR.TempleApollo_DE-DE5931597426_UHD.jpg")
         #expect(first.hdURL.absoluteString.hasSuffix("_1920x1080.jpg"))
         #expect(first.day == "2026-12-09")
-        let hash = Wallpaper.shortHash("bing-OHR.TempleApollo_DE-DE5931597426")
-        #expect(first.fileName(uhd: true) == "2026-12-09_bing_TempleApollo-\(hash)_uhd.jpg")
-        #expect(first.fileName(uhd: false) == "2026-12-09_bing_TempleApollo-\(hash)_hd.jpg")
+        // Literal names: images downloaded by earlier versions are found again only if they never change
+        #expect(first.fileName(uhd: true) == "2026-12-09_bing_TempleApollo-1c93066a_uhd.jpg")
+        #expect(first.fileName(uhd: false) == "2026-12-09_bing_TempleApollo-1c93066a_hd.jpg")
         #expect(first.published == ISO8601DateFormatter().date(from: "2026-12-08T23:00:00Z"))
         #expect(first.id == "bing-OHR.TempleApollo_DE-DE5931597426")
         #expect(first.infoURL?.absoluteString == "https://www.bing.com/search?q=Apollon")
@@ -55,7 +55,8 @@ import Testing
             #"{"ad":{"landscapeImage":{"asset":"https://res.public.onecdn.static.microsoft/creativeservice/x_ds_lake_3840x2160.jpg"},"title":"Auf dem Wasser","copyright":"© Westend61","iconHoverText":"Inarisee, Finnland\r\n© Westend61","ctaUri":"https://www.bing.com/spotlight?spotlightid=DS_LakeInariKayak&q=x","entityId":"128"}}"#
         let insecure = #"{"ad":{"landscapeImage":{"asset":"http://res.public.onecdn.static.microsoft/x.jpg"}}}"#
         let foreignHost = #"{"ad":{"landscapeImage":{"asset":"https://tracker.example/x.jpg"}}}"#
-        let items = [ad, insecure, foreignHost, "garbage"].map { ["item": $0] }
+        let items: [Any] =
+            [["item": 42], [:], NSNull(), "text"] + [ad, insecure, foreignHost, "garbage"].map { ["item": $0] }
         let feed = try JSONSerialization.data(withJSONObject: ["batchrsp": ["items": items]])
         let images = Spotlight.parse(feed, day: "2026-12-09")
         let image = try #require(images.first)
@@ -64,7 +65,7 @@ import Testing
         #expect(image.name == "LakeInariKayak")
         #expect(image.caption == "Inarisee, Finnland")
         #expect(image.hdURL == image.uhdURL && !image.hasSizes)
-        #expect(image.fileName(uhd: false) == "2026-12-09_spotlight_LakeInariKayak-\(Wallpaper.shortHash("spotlight-128"))_uhd.jpg")
+        #expect(image.fileName(uhd: false) == "2026-12-09_spotlight_LakeInariKayak-ef0b3d9f_uhd.jpg")
         #expect(image.uhdURL.absoluteString.hasSuffix("_3840x2160.jpg"))
     }
 

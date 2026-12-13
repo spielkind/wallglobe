@@ -176,6 +176,7 @@ extension TestSandbox {
         let sandbox = TestSandbox(defaults: ["autoChange": true])
         defer { sandbox.remove() }
         let gate = Gate()
+        defer { gate.open() }
         let new = sample("new", day: "2026-12-10"), mine = sample("mine")
         let service = ScriptedService(feed: [new, mine], backgroundGate: gate)
         let store = sandbox.store(client: service)
@@ -197,6 +198,7 @@ extension TestSandbox {
         let sandbox = TestSandbox(defaults: ["autoChange": true, "market": "de-DE"])
         defer { sandbox.remove() }
         let gate = Gate()
+        defer { gate.open() }
         let german = sample("german"), american = sample("american")
         let service = ScriptedService(backgroundGate: gate)
         service.setFeed([german], market: "de-DE")
@@ -220,6 +222,7 @@ extension TestSandbox {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let gate = Gate()
+        defer { gate.open() }
         let service = ScriptedService(feed: [sample("a")], fetchGate: gate)
         let store = sandbox.store(client: service)
         store.refresh(force: true)
@@ -323,6 +326,7 @@ extension TestSandbox {
         let sandbox = TestSandbox(defaults: ["autoChange": true])
         defer { sandbox.remove() }
         let gate = Gate()
+        defer { gate.open() }
         let a = sample("a")
         let service = ScriptedService(feed: [a], backgroundGate: gate)
         let store = sandbox.store(client: service)
@@ -474,6 +478,7 @@ extension TestSandbox {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let gate = Gate()
+        defer { gate.open() }
         let service = ScriptedService(feed: [sample("a")], fetchGate: gate)
         service.fetchError = URLError(.notConnectedToInternet)
         let store = sandbox.store(client: service)
@@ -632,6 +637,7 @@ extension TestSandbox {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let gate = Gate()
+        defer { gate.open() }
         let a = sample("a", day: "2026-12-10"), b = sample("b")
         let service = ScriptedService(feed: [a, b], backgroundGate: gate)
         let store = sandbox.store(client: service)

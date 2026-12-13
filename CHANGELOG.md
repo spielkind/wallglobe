@@ -21,8 +21,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   replaced on other Spaces as if it had been deleted.
 - A refresh you asked for while a background check was running is no longer dropped when the Mac goes
   to sleep.
+- One malformed entry in the Windows Spotlight feed no longer drops the other images of that response.
 
 ### Changed
+- The README states about 40 MB of memory (measured), the CI UI check also covers the ctrl-click menu and
+  the share picker keeping the gallery open, and tests pin the image file names of earlier versions.
 - SECURITY.md, the architecture notes and CONTRIBUTING describe saving a copy over a file, temporary
   download files, leftovers of a crash and what the UI checks cover more precisely.
 

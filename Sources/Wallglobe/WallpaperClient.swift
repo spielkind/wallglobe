@@ -385,7 +385,8 @@ nonisolated enum Spotlight {
     }
 
     private struct Feed: Decodable {
-        struct Batch: Decodable { let items: [Item] }
+        // One malformed entry (not an object, no string `item`) doesn't spoil the others
+        struct Batch: Decodable { let items: [Lossy<Item>] }
         struct Item: Decodable { let item: String }
         let batchrsp: Batch
     }
@@ -406,9 +407,9 @@ nonisolated enum Spotlight {
     static func parse(_ data: Data, day: String) -> [Wallpaper] {
         guard let feed = try? JSONDecoder().decode(Feed.self, from: data) else { return [] }
         var seen = Set<String>()
-        return feed.batchrsp.items.compactMap { item -> Wallpaper? in
+        return feed.batchrsp.items.compactMap { entry -> Wallpaper? in
             // Each item is itself a JSON document encoded as a string.
-            guard let ad = try? JSONDecoder().decode(Ad.self, from: Data(item.item.utf8)).ad,
+            guard let item = entry.value, let ad = try? JSONDecoder().decode(Ad.self, from: Data(item.item.utf8)).ad,
                 let uhd = URL(string: ad.landscapeImage.asset), WallpaperClient.isAllowed(uhd)
             else { return nil }
             let location = ad.iconHoverText?.components(separatedBy: .newlines).first ?? ""

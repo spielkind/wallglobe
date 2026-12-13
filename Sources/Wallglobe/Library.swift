@@ -448,7 +448,7 @@ final class OwnedFiles {
 }
 
 /// Decodes an element if it can, `nil` otherwise – one bad entry doesn't spoil a list.
-nonisolated private struct Lossy<Value: Decodable>: Decodable {
+nonisolated struct Lossy<Value: Decodable>: Decodable {
     let value: Value?
     init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }

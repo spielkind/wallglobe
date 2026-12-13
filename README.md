@@ -12,7 +12,7 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 **Windows Spotlight** image on your desktop – every day, on every display.
 
 - **Small and frugal:** a 2.5 MB download (the app holds the code for Apple silicon and Intel, about
-  1.2 MB each), written in Swift/SwiftUI, no third-party code at all. About 50 MB of memory, one or two
+  1.2 MB each), written in Swift/SwiftUI, no third-party code at all. About 40 MB of memory, one or two
   small requests a day, no timers, ~0 % CPU when idle, and it never keeps your Mac awake.
 - **Private:** talks only to Microsoft's image endpoints, sends no identifiers or cookies, no
   analytics, no accounts. Runs in the macOS App Sandbox. Details in [SECURITY.md](SECURITY.md).

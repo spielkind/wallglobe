@@ -40,8 +40,8 @@ extension View {
         static func run(_ store: WallpaperStore, openSettings: @escaping () -> NSWindow?) {
             NSApp.setActivationPolicy(.accessory)
             // Off the main thread: a menu that doesn't close blocks it, also for the main queue
-            DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
-                report("FAIL the check didn't finish within 60 s")
+            DispatchQueue.global().asyncAfter(deadline: .now() + 120) {
+                report("FAIL the check didn't finish within 120 s")
                 exit(1)
             }
             Task {
@@ -94,6 +94,16 @@ extension View {
                         fail(message)
                     } else {
                         report("ok status item menu: opens, app stays responsive")
+                    }
+                    if let message = await checkStatusItemMenu(store, control: true) {
+                        fail("ctrl-click: " + message)
+                    } else {
+                        report("ok status item menu with ctrl-click: opens, no gallery")
+                    }
+                    if let message = await checkSharePicker(store) {
+                        fail(message)
+                    } else {
+                        report("ok share picker: holds the gallery while up, released when the gallery closes")
                     }
                 }
                 store.removeTemporaryData()
@@ -187,7 +197,33 @@ extension View {
 
         /// Right-clicks the menu bar item: its menu has to open, and once it's closed the click has to be over –
         /// a menu shown while the button still tracked the press left the app waiting for the release for good.
-        private static func checkStatusItemMenu(_ store: WallpaperStore) async -> String? {
+        /// The share picker, shown from the gallery panel, has to keep it open (it takes the keyboard from it),
+        /// and closing the gallery has to end that hold.
+        private static func checkSharePicker(_ store: WallpaperStore) async -> String? {
+            let controller = StatusItemController(store: store) {}
+            defer { controller.remove() }
+            try? await Task.sleep(for: .seconds(1))
+            guard let button = controller.uiCheckButton else { return "share: no button" }
+            button.performClick(nil)  // VoiceOver's press: opens the gallery
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let panel = controller.uiCheckPanel, panel.isVisible, let view = panel.contentView else {
+                return "share: the gallery didn't open"
+            }
+            let file = URL(filePath: NSTemporaryDirectory()).appending(path: "wallglobe-ui-check-\(UUID().uuidString).jpg")
+            defer { try? FileManager.default.removeItem(at: file) }
+            guard (try? Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: file)) != nil else { return "share: no file" }
+            SharePicker.show(file, from: view, hold: store.hold)
+            try? await Task.sleep(for: .seconds(1.5))
+            guard controller.uiCheckPanel?.isVisible == true, store.holdingUI == 1 else {
+                return "share: the gallery closed or isn't held while the picker is up (hold \(store.holdingUI))"
+            }
+            controller.closePanel()
+            try? await Task.sleep(for: .seconds(0.5))
+            return store.holdingUI == 0 ? nil : "share: the hold didn't end when the gallery closed (\(store.holdingUI))"
+        }
+
+        /// `control`: a ctrl-click instead of the right-click, which opens the same menu.
+        private static func checkStatusItemMenu(_ store: WallpaperStore, control: Bool = false) async -> String? {
             let controller = StatusItemController(store: store) {}
             defer { controller.remove() }
             try? await Task.sleep(for: .seconds(1))
@@ -215,16 +251,20 @@ extension View {
             let time = ProcessInfo.processInfo.systemUptime
             let event = { (type: NSEvent.EventType, offset: TimeInterval) in
                 NSEvent.mouseEvent(
-                    with: type, location: point, modifierFlags: [], timestamp: time + offset, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .rightMouseDown ? 1 : 0)
+                    with: type, location: point, modifierFlags: control ? .control : [], timestamp: time + offset,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                    pressure: type == .rightMouseDown || type == .leftMouseDown ? 1 : 0)
             }
-            guard let down = event(.rightMouseDown, 0), let up = event(.rightMouseUp, 0.05) else { return "status item: no events" }
+            let (downType, upType): (NSEvent.EventType, NSEvent.EventType) =
+                control ? (.leftMouseDown, .leftMouseUp) : (.rightMouseDown, .rightMouseUp)
+            guard let down = event(downType, 0), let up = event(upType, 0.05) else { return "status item: no events" }
             NSApp.postEvent(up, atStart: false)
             window.sendEvent(down)
             returned.value = true
             let deadline = ContinuousClock.now + .seconds(5)
             while ContinuousClock.now < deadline, state.opened == nil { try? await Task.sleep(for: .milliseconds(50)) }
             guard let opened = state.opened else { return "status item: the right-click menu didn't open" }
+            if control, controller.uiCheckPanel != nil { return "status item: the gallery opened, too" }
             return opened.items == 0 ? "status item: the menu has no items" : nil
         }
 
