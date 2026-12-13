@@ -461,7 +461,8 @@ nonisolated final class Gate: @unchecked Sendable {
     }
 }
 
-/// The save and open panels, answered by the test: the store holds the gallery open while one is up.
+/// Saving, choosing the folder and sharing: the panels are answered by the test, and the store holds the
+/// gallery open while one is up.
 @Suite @MainActor struct FilePanelTests {
     @Test func savingACopyHoldsTheGalleryAndWritesTheImage() async throws {
         let sandbox = TestSandbox()
@@ -493,6 +494,19 @@ nonisolated final class Gate: @unchecked Sendable {
         await store.saveCopy()
         #expect(store.errorMessage != nil, "the image is already there")
         #expect(try Data(contentsOf: file) == Data("jpeg".utf8))
+    }
+
+    @Test func sharingDownloadsTheImageOnlyWhenShared() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store(feed: [sample("a")], image: Data("jpeg".utf8))
+        await store.refreshAndWait(force: true)
+        let file = sandbox.folder.appending(path: sample("a").fileName(uhd: true))
+        let image = SharedImage(store: store, wallpaper: sample("a"))
+        #expect(!FileManager.default.fileExists(atPath: file.path), "nothing downloaded for offering it")
+
+        #expect(try await image.exported(as: .jpeg) == Data("jpeg".utf8))
+        #expect(FileManager.default.fileExists(atPath: file.path))
     }
 
     @Test func choosingTheFolderInUseAgainChangesNothing() async {

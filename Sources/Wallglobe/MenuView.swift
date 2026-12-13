@@ -266,7 +266,7 @@ private struct Gallery: View {
             }
             Spacer(minLength: 0)
             if store.busy { ProgressView().controlSize(.small) }
-            // Close together: seven icons, the title and the display menu share the width
+            // Close together: eight icons, the title and the display menu share the width
             HStack(spacing: 2) {
                 iconButton("sun.max", "Set Image of the Day") { Task { await store.applyNewest() } }
                 iconButton("shuffle", "Random Wallpaper") { Task { await store.applyRandom() } }
@@ -275,6 +275,12 @@ private struct Gallery: View {
                     .disabled(wallpaper.infoURL == nil)
                 iconButton("square.and.arrow.down", "Save a copy… (⌘S)") { Task { await store.saveCopy() } }
                     .keyboardShortcut("s")
+                ShareLink(item: SharedImage(store: store, wallpaper: wallpaper), preview: sharePreview(wallpaper)) {
+                    Image(systemName: "square.and.arrow.up").frame(width: 22, height: 22)
+                }
+                .buttonStyle(.borderless)
+                .help("Share…")
+                .accessibilityLabel("Share…")
                 iconButton("folder", "Show in Finder") { Task { await store.revealInFinder() } }
                 iconButton("arrow.clockwise", "Refresh now (⌘R)") { store.refresh(force: true) }
                     .keyboardShortcut("r")
@@ -283,6 +289,10 @@ private struct Gallery: View {
             .fixedSize()
         }
         .font(.callout)
+    }
+
+    private func sharePreview(_ wallpaper: Wallpaper) -> SharePreview<Image, Never> {
+        SharePreview(wallpaper.title, image: store.previews[wallpaper.id].map { Image(nsImage: $0) } ?? Image(systemName: "photo"))
     }
 
     private func iconButton(_ symbol: String, _ help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
@@ -492,5 +502,18 @@ extension View {
     /// A short description: the tooltip over the row, read by VoiceOver as its hint.
     fileprivate func explained(_ help: LocalizedStringKey) -> some View {
         self.help(help).accessibilityHint(help)
+    }
+}
+
+/// An image to share (gallery and the menu bar icon's menu): its file is only downloaded once it is shared.
+struct SharedImage: Transferable {
+    let store: WallpaperStore
+    let wallpaper: Wallpaper
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .jpeg) { image in
+            guard let file = await image.store.ensureDownloaded(image.wallpaper) else { throw CocoaError(.fileReadNoSuchFile) }
+            return SentTransferredFile(file)
+        }
     }
 }

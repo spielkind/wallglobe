@@ -831,6 +831,16 @@
         }
       }
     },
+    "Share…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teilen …"
+          }
+        }
+      }
+    },
     "Sharper on large and Retina displays; about 3–5 MB per image instead of 0.5 MB.": {
       "localizations": {
         "de": {
