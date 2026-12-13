@@ -1539,36 +1539,7 @@ final class WallpaperStore {
         // Off the main thread: a file check per recorded file and the stored histories (the folder may
         // be on a network drive)
         let scan = await Self.scan(owned: ownedFiles.files, historiesIn: keepArchive ? nil : library.directory, dataIn: library.directory)
-        // Rechecked here: files may have been written, applied or recorded meanwhile
-        var removable: [String: String] = [:]
-        // Nothing is deleted on an incomplete picture: a history or the favorites that can't be read might
-        // name the file, an image being set might be one of them, and the record of what is Wallglobe's may
-        // be incomplete. Images that lists only partly read or set aside may name are kept (`protection`)
-        if !keepArchive, let protection = scan.protection, !library.hasUnreadableLists, !isApplying, !ownedFiles.isUnreadable {
-            let keepNames = Set((protection.images + history + favorites).flatMap(\.allFileNames)).union(library.retainedFileNames)
-            let shown = Desktop.shownWallpapers(on: desktop).compactMap { $0?.path(percentEncoded: false) }
-            let inUse =
-                shown + prefs.strings(.appliedFiles) + prefs.screenFiles.values + [prefs.string(.appliedPath)].compactMap { $0 }
-            // Both variants of an image in use: dimming may have been switched on another Space meanwhile, and
-            // the JPEG is needed to switch it off again
-            func variant(_ path: String, _ name: (String) -> String) -> String {
-                let url = URL(filePath: path)
-                return url.deletingLastPathComponent().appending(path: name(url.lastPathComponent)).path(percentEncoded: false)
-            }
-            // In the record's spelling: the screens and settings may spell a path differently (`/var` – `/private/var`)
-            let keepPaths = Set(
-                (inUse + inUse.map { variant($0, Desktop.dimmedName) } + inUse.map { variant($0, Desktop.undimmedName) })
-                    .map { Desktop.canonicalPath(URL(filePath: $0)) })
-            let candidates = ownedFiles.files.filter {
-                writers[$0.key] == nil && checking[$0.key] == nil && !publishedSinceScan.contains($0.key)
-            }
-            for path in Plan.removableFiles(
-                owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths,
-                identity: { scan.identities[$0.path(percentEncoded: false)] }, isOwnFile: { Desktop.isOwnFileName($0.lastPathComponent) })
-            {
-                removable[path] = candidates[path]
-            }
-        }
+        let removable = removableFiles(after: scan)
         // Off the main actor; the identity is checked once more while deleting, and never recursively.
         // Downloads and writes wait until it is done.
         var removed: Set<String> = []
@@ -1578,6 +1549,46 @@ final class WallpaperStore {
             removed = await task.value
             if deletion == task { deletion = nil }
         }
+        await updateOwnedFiles(after: scan, removable: removable, removed: removed)
+    }
+
+    /// The recorded files to delete, rechecked after the scan: files may have been written, applied or
+    /// recorded meanwhile.
+    private func removableFiles(after scan: OwnedFilesScan) -> [String: String] {
+        // Nothing is deleted on an incomplete picture: a history or the favorites that can't be read might
+        // name the file, an image being set might be one of them, and the record of what is Wallglobe's may
+        // be incomplete. Images that lists only partly read or set aside may name are kept (`protection`)
+        guard !keepArchive, let protection = scan.protection, !library.hasUnreadableLists, !isApplying, !ownedFiles.isUnreadable
+        else { return [:] }
+        let keepNames = Set((protection.images + history + favorites).flatMap(\.allFileNames)).union(library.retainedFileNames)
+        let shown = Desktop.shownWallpapers(on: desktop).compactMap { $0?.path(percentEncoded: false) }
+        let inUse =
+            shown + prefs.strings(.appliedFiles) + prefs.screenFiles.values + [prefs.string(.appliedPath)].compactMap { $0 }
+        // Both variants of an image in use: dimming may have been switched on another Space meanwhile, and
+        // the JPEG is needed to switch it off again
+        func variant(_ path: String, _ name: (String) -> String) -> String {
+            let url = URL(filePath: path)
+            return url.deletingLastPathComponent().appending(path: name(url.lastPathComponent)).path(percentEncoded: false)
+        }
+        // In the record's spelling: the screens and settings may spell a path differently (`/var` – `/private/var`)
+        let keepPaths = Set(
+            (inUse + inUse.map { variant($0, Desktop.dimmedName) } + inUse.map { variant($0, Desktop.undimmedName) })
+                .map { Desktop.canonicalPath(URL(filePath: $0)) })
+        let candidates = ownedFiles.files.filter {
+            writers[$0.key] == nil && checking[$0.key] == nil && !publishedSinceScan.contains($0.key)
+        }
+        var removable: [String: String] = [:]
+        for path in Plan.removableFiles(
+            owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths,
+            identity: { scan.identities[$0.path(percentEncoded: false)] }, isOwnFile: { Desktop.isOwnFileName($0.lastPathComponent) })
+        {
+            removable[path] = candidates[path]
+        }
+        return removable
+    }
+
+    /// Updates the record of Wallglobe's files after a cleanup.
+    private func updateOwnedFiles(after scan: OwnedFilesScan, removable: [String: String], removed: Set<String>) async {
         // Forget entries whose file is gone or was replaced by another file – unless it is being written
         // or got its name while the scan ran (entries in a folder that is unavailable are never "gone")
         try? await ownedFiles.update { owned in
