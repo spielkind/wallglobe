@@ -91,7 +91,7 @@ jobs:
       - name: Coverage
         id: coverage
         env:
-          MIN: "90"
+          MIN: "91"
           IGNORE: '(\.build|Tests)/|(MenuView|MenuPanel|FilePanels|StatusItem|WallglobeApp|Snapshot|UICheck)\.swift$'
         run: |
           # The test bundle's executable: .build/debug/WallglobePackageTests.xctest/… with the native build
