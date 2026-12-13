@@ -280,7 +280,12 @@ final class WallpaperStore {
         displays = Self.displays(of: desktop.screens)
         library.onSave = { [weak self] name, saved in
             guard let self else { return }
-            if saved { unsavedLists.remove(name) } else { unsavedLists.insert(name) }
+            if saved {
+                unsavedLists.remove(name)
+            } else if [Library.favoritesName, Library.archiveName, Library.historyName(source, market)].contains(name) {
+                // (a late report of the previous feed's history, no longer in memory, is left out)
+                unsavedLists.insert(name)
+            }
         }
     }
 
@@ -1200,7 +1205,15 @@ final class WallpaperStore {
     /// Lists that couldn't be saved are written again with each check (due or not, online or not) – the cause
     /// (a full disk, say) may be gone, and an unchanged list isn't written otherwise. Only those in memory.
     private func saveUnsavedLists() {
-        if unsavedLists.contains(Library.historyName(source, market)) { library.saveHistory(history, source: source, market: market) }
+        let historyName = Library.historyName(source, market)
+        if unsavedLists.contains(historyName) {
+            // Refused because it couldn't be read: read again, and what is in memory added to what is stored
+            if library.isUnreadable(historyName) {
+                let stored = library.history(source: source, market: market)
+                if !library.isUnreadable(historyName) { history = Self.merge(history, into: stored, source: source) }
+            }
+            library.saveHistory(history, source: source, market: market)
+        }
         if unsavedLists.contains(Library.favoritesName), !library.favoritesUnreadable { library.favorites = favorites }
         // With the current images, which a refused write may not have kept in memory either
         if unsavedLists.contains(Library.archiveName) {

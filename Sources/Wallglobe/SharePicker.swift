@@ -18,6 +18,9 @@ import AppKit
     private var clickedElsewhere = false
     /// The gallery's panel or window.
     private weak var window: NSWindow?
+    /// The app in front when the picker opened: another one in front when it is dismissed (⌘-Tab, Spotlight)
+    /// means the user went there, as a click in another app does.
+    private var frontmost: pid_t?
 
     private init(hold: @escaping (Bool) -> Void) {
         self.hold = hold
@@ -29,6 +32,7 @@ import AppKit
         current = sharing
         sharing.holding = true
         sharing.window = view.window
+        sharing.frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
         hold(true)
         // Posted on the main queue
         sharing.windowClose = NotificationCenter.default.addObserver(
@@ -83,15 +87,17 @@ import AppKit
         end()
     }
 
-    /// Dismissed without a choice. With a click in another app the gallery goes too, as it would without the
+    /// Dismissed without a choice. With a click in another app (or a switch to one) the gallery goes too, as it would without the
     /// picker – closed while still held, so it isn't given the keyboard back first. Otherwise (Esc, VoiceOver,
     /// a click in the gallery) it stays and gets the keyboard back. The click's report may come in after
     /// this, so a button still down outside the gallery counts, too.
     private func dismissed() {
         guard let window, window.isVisible else { return end() }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let otherApp = front != frontmost && front != ProcessInfo.processInfo.processIdentifier
         if Self.closesGallery(
-            clickedElsewhere: clickedElsewhere, buttonsDown: NSEvent.pressedMouseButtons != 0, at: NSEvent.mouseLocation,
-            gallery: window.frame)
+            clickedElsewhere: clickedElsewhere || otherApp, buttonsDown: NSEvent.pressedMouseButtons != 0,
+            at: NSEvent.mouseLocation, gallery: window.frame)
         {
             window.close()
         }

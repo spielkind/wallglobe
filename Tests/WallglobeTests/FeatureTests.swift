@@ -657,6 +657,7 @@ nonisolated final class Gate: @unchecked Sendable {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let store = sandbox.store(feed: [sample("a")])
+        await store.refreshAndWait(force: true)  // checked: the next background check isn't due
         #expect(await store.setFavorite(sample("a"), true))
         Library.waitForPendingWrites()
         let file = sandbox.library.directory.appending(path: "favorites.json")
@@ -666,7 +667,8 @@ nonisolated final class Gate: @unchecked Sendable {
         try #require(await eventually { store.saveWarning != nil })
 
         try FileManager.default.removeItem(at: file)  // the cause is gone; the favorites don't change
-        store.refresh(automatic: true)  // a background check that isn't due: no fetch
+        store.refresh(automatic: true)  // a background check that isn't due (checked above): no fetch
+        #expect(!store.refreshing)
         #expect(await eventually { store.saveWarning == nil })
         Library.waitForPendingWrites()
         #expect(sandbox.library.favorites.map(\.name).sorted() == ["a", "b"])
@@ -704,6 +706,13 @@ nonisolated final class Gate: @unchecked Sendable {
         let store = sandbox.store(feed: [sample("b"), sample("a")])
         await store.refreshAndWait(force: true)
         #expect(await eventually { store.saveWarning != nil }, "the new image is only in memory: said so")
+
+        // Readable again: read and saved with the next check
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        store.refresh(automatic: true)
+        #expect(await eventually { store.saveWarning == nil })
+        Library.waitForPendingWrites()
+        #expect(Set(sandbox.library.history(source: store.source, market: store.market).map(\.name)) == ["a", "b"])
     }
 
     @Test func favoritesThatCouldNotBeReadAreReadAgainBeforeAChange() async throws {

@@ -183,6 +183,10 @@ final class Library {
         }
     }
 
+    /// The file's last read failed (or couldn't keep its copy of entries this version doesn't accept): it
+    /// isn't written until it is read again.
+    func isUnreadable(_ name: String) -> Bool { unreadable.contains(name) }
+
     /// After a read that couldn't keep its copy of entries this version doesn't accept (`unreadable`): read
     /// again on the next access, which may succeed now – the cache would otherwise keep it refused.
     func readArchiveAgainIfUnreadable() {
