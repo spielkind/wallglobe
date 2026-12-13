@@ -602,7 +602,7 @@ flowchart LR
   none of its own; the pull-down menus carry their label and current value) and their help text as
   tooltip and VoiceOver hint, the pager buttons have labels and are hidden
   from VoiceOver when disabled, the preview offers an *Open full size* action.
-- `Snapshot` shows the views in real windows and captures them with ScreenCaptureKit (offscreen rendering
+- `Snapshot` shows the views in real windows – the gallery in its `MenuPanel`, as under the icon – and captures them with ScreenCaptureKit (offscreen rendering
   leaves out Liquid Glass and accent colors); it runs with `dryRun` (the wallpaper is never changed) on
   temporary settings and folders, and shows the default folder and the version from `Info.plist`. The
   windows are centered on the screen, away from the menu bar, and snapshot mode returns before the status

@@ -110,7 +110,7 @@
                             store.removeTemporaryData()
                             exit(1)
                         }
-                        await capture(menuWindow(store, scheme: scheme), scheme: scheme, to: dir.appending(path: file))
+                        await capture(menuWindow(store), scheme: scheme, to: dir.appending(path: file), show: showPanel)
                     }
                 }
                 // Opened like in the app (first opening: centered, transparent until it has its height)
@@ -127,28 +127,18 @@
             return true
         }
 
-        /// The gallery as in its panel: its material, blended within the window so the desktop doesn't
-        /// shine through, and key and active, so controls show the accent color instead of their inactive look.
-        private static func menuWindow(_ store: WallpaperStore, scheme: ColorScheme) -> NSWindow {
-            // Drawn as in the active panel, even though a process started from the terminal can't take the focus
-            let host = NSHostingView(rootView: MenuView(openSettings: {}).environment(store).environment(\.controlActiveState, .key))
-            host.appearance = scheme.appearance
-            let size = host.fittingSize
-            let background = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
-            background.material = .popover
-            background.blendingMode = .withinWindow
-            background.state = .active
-            background.wantsLayer = true
-            background.layer?.cornerRadius = 16
-            background.layer?.masksToBounds = true
-            host.frame = background.bounds
-            background.addSubview(host)
-            let window = KeyWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
-            window.isOpaque = false
-            window.backgroundColor = .clear
-            window.hasShadow = false
-            window.contentView = background
-            return window
+        /// The gallery in its real panel (`MenuPanel`, as under the menu bar icon), drawn key and active so
+        /// controls show the accent color instead of their inactive look – a process started from the terminal
+        /// can't take the focus.
+        private static func menuWindow(_ store: WallpaperStore) -> NSWindow {
+            MenuPanel(content: MenuView(openSettings: {}).environment(store).environment(\.controlActiveState, .key))
+        }
+
+        /// Hangs the panel from a point in the middle of the screen, as from the icon, and waits for its size.
+        private static func showPanel(_ window: NSWindow) {
+            guard let panel = window as? MenuPanel, let screen = NSScreen.main else { return }
+            let frame = screen.visibleFrame
+            panel.show(under: NSRect(x: frame.midX, y: frame.midY + 420, width: 0, height: 0), on: screen)
         }
 
         /// Shows the window in the middle of the screen – well away from the menu bar, where menu bar
@@ -252,8 +242,4 @@
         fileprivate var appearance: NSAppearance? { NSAppearance(named: self == .dark ? .darkAqua : .aqua) }
     }
 
-    /// Borderless windows can't become key on their own.
-    private final class KeyWindow: NSWindow {
-        override var canBecomeKey: Bool { true }
-    }
 #endif
