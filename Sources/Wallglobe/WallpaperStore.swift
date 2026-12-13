@@ -423,8 +423,9 @@ final class WallpaperStore {
             download.task.cancel()
         }
         if automaticRefreshRunning {
-            // A request of the user waiting behind it isn't paused by sleep: it runs now
-            let userRequest = pendingRefresh.flatMap { $0.automatic ? nil : $0 }
+            // A request of the user waiting behind it isn't paused by sleep: it runs now. With another
+            // user active it is dropped – it could set the wallpaper of a session nobody is looking at
+            let userRequest = away.contains(.sessionInactive) ? nil : pendingRefresh.flatMap { $0.automatic ? nil : $0 }
             refreshTask?.cancel()
             refreshTask = nil
             pendingRefresh = nil
@@ -1058,7 +1059,7 @@ final class WallpaperStore {
     @discardableResult
     private func apply(
         _ wallpapers: [Wallpaper], target: Target = .allScreens, reason: ApplyReason, generation: Int? = nil,
-        anySize: Bool = false
+        anySize: Bool = false, folderMove: Bool = false
     ) async -> ApplyResult {
         guard let first = wallpapers.first else { return .failed }
         let generation = generation ?? self.generation
@@ -1113,6 +1114,7 @@ final class WallpaperStore {
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
             record(assignment.filter { succeeded.contains($0.key) }, target: target, main: first, mainFile: mainFile, screens: screens)
+            if folderMove { folderMoves += 1 }
             // A picked image stays for a full rotation interval
             if reason == .user { prefs.set(Date.now, .lastRotation) }
             updateShownWallpapers()
@@ -1730,10 +1732,9 @@ final class WallpaperStore {
             guard revision == folderRevision, sequence == applySequence, changes == desktopChanges - folderMoves else { return }
             // Each screen keeps its image. One move at a time; a choice of the user in between ends it.
             // The moves' own changes don't count as a newer choice for a folder change that follows
+            // (counted in `apply` itself: a choice recorded while a move waits isn't the move's)
             @MainActor func move(_ wallpaper: Wallpaper, _ target: Target) async {
-                let before = desktopChanges
-                await apply([wallpaper], target: target, reason: .user, anySize: true)
-                folderMoves += desktopChanges - before
+                await apply([wallpaper], target: target, reason: .user, anySize: true, folderMove: true)
             }
             if let first = shown.first ?? nil, shown.allSatisfy({ $0?.id == first.id }) {
                 await move(first, .allScreens)

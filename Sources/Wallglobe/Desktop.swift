@@ -126,14 +126,28 @@ enum Desktop {
         return lstat(url.path(percentEncoded: false), &info) != 0 && errno == ENOENT
     }
 
-    /// Gone for good: missing, and not on a drive that isn't mounted right now (a network share after
-    /// wake) – a picture there looks just as missing, and is the user's choice all the same. Drives are
-    /// mounted under /Volumes; the sandbox may not list the picture's folder, so that is not asked.
+    /// Gone for good: missing on a drive that is there. On one that isn't mounted right now (a network share
+    /// after wake) the picture looks just as missing, and is the user's choice all the same: the nearest
+    /// folder still there decides – under /Volumes it has to be on a mounted drive (an unmounted share may
+    /// leave its empty mount folder behind), and it may not be an automounter's (/net, /Network, …).
+    /// Anything that can't be looked at keeps it the user's.
     nonisolated static func isGone(_ url: URL) -> Bool {
         guard isMissing(url) else { return false }
-        let parts = url.standardizedFileURL.pathComponents
-        guard parts.count > 3, parts[1] == "Volumes" else { return true }
-        return !isMissing(URL(filePath: "/Volumes/\(parts[2])"))
+        var folder = url.standardizedFileURL.deletingLastPathComponent()
+        var info = stat()
+        while lstat(folder.path(percentEncoded: false), &info) != 0 {
+            guard errno == ENOENT, folder.pathComponents.count > 1 else { return false }
+            folder = folder.deletingLastPathComponent()
+        }
+        var volume = statfs()
+        guard statfs(folder.path(percentEncoded: false), &volume) == 0 else { return false }
+        let type = withUnsafeBytes(of: volume.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        if type == "autofs" { return false }
+        let parts = folder.pathComponents
+        guard parts.count > 1, parts[1] == "Volumes" else { return true }
+        // /Volumes itself, or a folder on its device (not a mounted drive's): the drive isn't mounted
+        var volumes = stat()
+        return parts.count > 2 && lstat("/Volumes", &volumes) == 0 && info.st_dev != volumes.st_dev
     }
 
     /// A folder that can be opened and listed right now (not on an unmounted volume or out of the sandbox's reach).

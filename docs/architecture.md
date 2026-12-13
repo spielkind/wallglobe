@@ -190,7 +190,8 @@ Wallglobe never takes a power assertion, never schedules a wake and has no timer
 sleeps; the callback returns `.deferred` when `shouldDefer` is set and `.finished` right away while the
 screens sleep (waking up triggers a check anyway). When the Mac goes to sleep, the
 screens sleep or the session becomes inactive (fast user switching), `pauseAutomaticWork()` cancels a
-running automatic refresh and the downloads it started. The three conditions are tracked separately;
+running automatic refresh and the downloads it started; a refresh the user asked for that waited behind
+it runs right away, except while another user is active. The three conditions are tracked separately;
 automatic checks and re-applying resume only once none of them holds any more (screens waking up while
 another user is active resume nothing). User-initiated downloads continue. A new image
 whose automatic download failed or was cancelled counts as due, so it is retried at the next
@@ -283,13 +284,15 @@ flowchart LR
     A -->|yes| P["for each screen"] --> Q{"current wallpaper"}
     Q -->|"can't be read (nil)"| Keep
     Q -->|"macOS default desktop<br/>/System/Library/CoreServices/DefaultDesktop.heic,<br/>/System/Library/Wallpapers/.default/…"| Set["set Wallglobe image"]
-    Q -->|"file definitely gone<br/>(lstat → ENOENT, not on an<br/>unmounted /Volumes drive)"| Set
+    Q -->|"file definitely gone<br/>(lstat → ENOENT, nearest folder<br/>there and not on an unmounted<br/>/Volumes drive or autofs)"| Set
     Q -->|"Wallglobe-named file<br/>in a Wallglobe folder"| Set
     Q -->|"anything else: own pictures, Apple pictures<br/>picked by the user, files the sandbox can't read"| Keep["keep"]
 ```
 
 Inside the sandbox, `FileManager.fileExists` also returns `false` for files the app may not read
-(Downloads, Desktop, iCloud …); only `ENOENT` from `lstat` counts as "gone". A screen whose wallpaper
+(Downloads, Desktop, iCloud …); only `ENOENT` from `lstat` counts as "gone", and only if the nearest folder
+that is still there isn't on autofs and – under `/Volumes` – is on a mounted drive (`st_dev` other than
+`/Volumes`'), since an unmounted share may leave an empty mount folder behind. A screen whose wallpaper
 can't be read at all is left alone. Setting an image explicitly (*Set as Wallpaper*, the daily image,
 rotation) replaces whatever is shown.
 

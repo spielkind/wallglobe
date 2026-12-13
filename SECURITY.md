@@ -47,7 +47,9 @@ click *Show Preview* or use the image.
 **Sleep.** Wallglobe never keeps the Mac awake or wakes it: it takes no power assertion and uses no
 timers. Background checks are scheduled by macOS and deferred when macOS asks for it; when the Mac
 goes to sleep, the screens sleep or another user takes over, running background downloads are
-cancelled and nothing new starts until the user is back.
+cancelled and nothing new starts until the user is back – except a refresh you asked for that was
+waiting behind a background check, which still runs when the Mac goes to sleep (it is dropped when another
+user takes over).
 
 "Learn more" only accepts `https` links and opens them in your browser – Wallglobe itself never
 loads web pages. There is no analytics, crash reporting, update check or account.
@@ -57,7 +59,8 @@ loads web pages. There is no analytics, crash reporting, update check or account
 only the active Space of each display, so while that option is on Wallglobe also puts the image on
 other Spaces and newly connected displays when they become visible, but only where the macOS default
 desktop, an earlier Wallglobe image (in its folder) or a picture that no longer exists is shown – a
-picture on a drive that isn't mounted right now (a network share after wake) still counts as yours.
+picture on a drive that isn't mounted right now (a network share after wake, also an empty mount folder it
+left behind or an automounted share) still counts as yours, and so does one whose folder can't be looked at.
 Anything else – your own pictures, pictures from other folders and Apple pictures you picked – is
 left alone.
 

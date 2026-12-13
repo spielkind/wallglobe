@@ -618,15 +618,16 @@ nonisolated final class Gate: @unchecked Sendable {
         let old = directory.appending(path: ".favorites.json.\(UUID().uuidString).tmp")
         let recent = directory.appending(path: ".archive.json.\(UUID().uuidString).tmp")
         let other = directory.appending(path: ".notes.tmp")
-        for url in [old, recent, other] { try Data("x".utf8).write(to: url) }
+        let lookalike = directory.appending(path: ".notes.txt.\(UUID().uuidString).tmp")
+        for url in [old, recent, other, lookalike] { try Data("x".utf8).write(to: url) }
         let hourAgo = Date.now.addingTimeInterval(-3600)
-        try FileManager.default.setAttributes([.modificationDate: hourAgo], ofItemAtPath: old.path)
-        try FileManager.default.setAttributes([.modificationDate: hourAgo], ofItemAtPath: other.path)
+        for url in [old, other, lookalike] { try FileManager.default.setAttributes([.modificationDate: hourAgo], ofItemAtPath: url.path) }
 
         await DurableFile.removeLeftovers(in: directory)
         #expect(!FileManager.default.fileExists(atPath: old.path))
         #expect(FileManager.default.fileExists(atPath: recent.path), "may belong to a write that is running")
         #expect(FileManager.default.fileExists(atPath: other.path), "not one of ours")
+        #expect(FileManager.default.fileExists(atPath: lookalike.path), "not one of our lists")
     }
 
     @Test func aFavoriteThatCantBeSavedIsReportedUntilItIsSaved() async throws {
@@ -650,6 +651,23 @@ nonisolated final class Gate: @unchecked Sendable {
         #expect(await store.setFavorite(sample("c"), true))
         #expect(await eventually { store.saveWarning == nil }, "gone once the favorites are saved")
         #expect(sandbox.library.favorites.map(\.name).sorted() == ["a", "b", "c"])
+    }
+
+    @Test func aHistoryThatCantBeReadAndSoIsntSavedIsReported() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        await sandbox.store(feed: [sample("a")]).refreshAndWait(force: true)
+        Library.waitForPendingWrites()
+        let names = try FileManager.default.contentsOfDirectory(atPath: sandbox.library.directory.path)
+        let history = try #require(
+            names.first { $0.hasSuffix(".json") && !["favorites.json", "archive.json", "owned-files.json"].contains($0) })
+        let file = sandbox.library.directory.appending(path: history)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+
+        let store = sandbox.store(feed: [sample("b"), sample("a")])
+        await store.refreshAndWait(force: true)
+        #expect(await eventually { store.saveWarning != nil }, "the new image is only in memory: said so")
     }
 
     @Test func favoritesThatCouldNotBeReadAreReadAgainBeforeAChange() async throws {

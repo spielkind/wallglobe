@@ -85,10 +85,12 @@ import AppKit
 
     /// Dismissed without a choice. With a click in another app the gallery goes too, as it would without the
     /// picker – closed while still held, so it isn't given the keyboard back first. Otherwise (Esc, VoiceOver,
-    /// a click in the gallery) it stays and gets the keyboard back. A click whose report comes in only after
-    /// this closes the gallery panel the usual way (its own outside-click monitor).
+    /// a click in the gallery) it stays and gets the keyboard back. The click's report may come in after
+    /// this, so a button still down outside the gallery counts, too.
     private func dismissed() {
-        if clickedElsewhere, let window, window.isVisible { window.close() }
+        guard let window, window.isVisible else { return end() }
+        let pressedOutside = NSEvent.pressedMouseButtons != 0 && !window.frame.contains(NSEvent.mouseLocation)
+        if clickedElsewhere || pressedOutside { window.close() }
         end()
     }
 }

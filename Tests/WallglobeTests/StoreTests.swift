@@ -456,7 +456,9 @@ extension TestSandbox {
         #expect(await eventually { service.started == 2 })
     }
 
-    @Test func sleepKeepsARefreshTheUserAskedForBehindABackgroundCheck() async throws {
+    /// Sleep keeps it; another user becoming active drops it (it could change that session's wallpaper).
+    @Test(arguments: [true, false])
+    func aRefreshTheUserAskedForBehindABackgroundCheck(sleep: Bool) async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let gate = Gate()
@@ -467,11 +469,17 @@ extension TestSandbox {
         try #require(await eventually { service.fetches == 1 }, "the background check at launch")
         store.refresh(force: true)  // waits behind it
 
-        sandbox.system.post(NSWorkspace.willSleepNotification)
-        #expect(await eventually { service.fetches == 2 }, "the background check stops, the user's refresh runs")
-        gate.open()
-        #expect(await eventually { !store.refreshing })
-        #expect(store.history.map(\.name) == ["a"])
+        sandbox.system.post(sleep ? NSWorkspace.willSleepNotification : NSWorkspace.sessionDidResignActiveNotification)
+        if sleep {
+            #expect(await eventually { service.fetches == 2 }, "the background check stops, the user's refresh runs")
+            gate.open()
+            #expect(await eventually { !store.refreshing })
+            #expect(store.history.map(\.name) == ["a"])
+        } else {
+            #expect(await eventually { !store.refreshing })
+            gate.open()
+            #expect(await !eventually(within: .milliseconds(500)) { service.fetches > 1 }, "dropped while another user is active")
+        }
     }
 
     @Test func aCheckFailingWhileTheNetworkComesBackIsRetried() async throws {
@@ -738,7 +746,46 @@ extension TestSandbox {
     }
 
     /// An image being set while the folder changes ends first: if it fails, the wallpaper still moves along.
-    @Test func theWallpaperMovesAlongWhenAnImageBeingSetMeanwhileFails() async throws {
+    /// A move to a new folder that is still downloading, an image the user sets meanwhile, then another folder
+    /// change: the user's image is set while the move waits – it is the user's, not the move's, so the second
+    /// change doesn't put back the image it saw before.
+    @Test func aFolderChangeDoesntUndoAnImageSetWhileAnEarlierMoveWaited() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        let other = sandbox.directory.appending(path: "Other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let (u, o) = (sample("u"), sample("o", day: "2026-12-08"))
+        let service = ControlledService(feed: [u, o])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        await store.refreshAndWait(force: true)
+        store.select(offset: 1)
+        store.applyCurrent()
+        service.release(1)
+        try #require(await eventually { sandbox.desktop.shown == [o.fileName(uhd: true)] })
+        // Not in the old folder any more: the move has to download it
+        try FileManager.default.removeItem(at: custom.appending(path: o.fileName(uhd: true)))
+
+        store.resetFolder()
+        try #require(await eventually { service.started == 2 }, "the move downloads o, held")
+        store.select(offset: -1)
+        store.applyCurrent()  // u, held
+        try #require(await eventually { service.started == 3 })
+        sandbox.system.panelAnswer = other
+        await store.chooseFolder()  // sees o on the desktop
+        service.release(3)
+        try #require(await eventually { sandbox.desktop.shown == [u.fileName(uhd: true)] })
+        service.release(2)  // the move ends without setting o
+        #expect(await !eventually(within: .milliseconds(800)) { sandbox.desktop.shown != [u.fileName(uhd: true)] }, "u stays")
+    }
+
+    /// An image being set while the folder changes: if it gets onto the desktop it wins, if it fails the
+    /// wallpaper moves along.
+    @Test(arguments: [false, true])
+    func anImageBeingSetWhileTheFolderChanges(succeeds: Bool) async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
@@ -758,9 +805,16 @@ extension TestSandbox {
         store.applyCurrent()  // x, held
         try #require(await eventually { service.started == 2 })
         store.resetFolder()
-        service.fail(2)
-        #expect(await eventually { sandbox.desktop.images["display-0"]?.path.hasPrefix(sandbox.folder.path) == true })
-        #expect(sandbox.desktop.shown == [o.fileName(uhd: true)])
+        if succeeds {
+            service.release(2)
+            #expect(await eventually { sandbox.desktop.shown == [x.fileName(uhd: true)] })
+            #expect(
+                await !eventually(within: .milliseconds(500)) { sandbox.desktop.shown != [x.fileName(uhd: true)] }, "not moved back to o")
+        } else {
+            service.fail(2)
+            #expect(await eventually { sandbox.desktop.images["display-0"]?.path.hasPrefix(sandbox.folder.path) == true })
+            #expect(sandbox.desktop.shown == [o.fileName(uhd: true)])
+        }
     }
 
     @Test func anUnavailableFolderFallsBackAndIsTriedAgainOnMount() async throws {
@@ -834,15 +888,15 @@ extension TestSandbox {
         store.dimInDarkMode = true
         if setSucceeds { service.release(2) } else { service.fail(2) }
         try #require(await eventually { count.recorded == 1 })
-        try await Task.sleep(for: .milliseconds(300))
 
         let shown = Desktop.dimmedName((setSucceeds ? x : o).fileName(uhd: true))
-        #expect(sandbox.desktop.shown == [shown])
-        #expect(store.prefs.string(.appliedPath) == sandbox.folder.appending(path: shown).path)
+        let path = sandbox.folder.appending(path: shown).path
+        #expect(await eventually { sandbox.desktop.shown == [shown] && store.prefs.string(.appliedPath) == path })
         store.rotation = 60  // Wallglobe manages the wallpaper: new Spaces get its image
+        // A new Space, still showing the default picture
+        sandbox.desktop.images["display-0"] = URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic")
         sandbox.system.post(NSWorkspace.activeSpaceDidChangeNotification)
-        try await Task.sleep(for: .seconds(1))
-        #expect(sandbox.desktop.shown == [shown], "a Space switch keeps it")
+        #expect(await eventually { sandbox.desktop.shown == [shown] }, "a Space switch gets it")
     }
 
     @Test func anImageThatCantBeDimmedIsSetAsItIs() async throws {

@@ -14,18 +14,19 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   for the image being set.
 - Favorites and histories are flushed to the drive before they replace the old file, so a power loss is
   far less likely to leave them empty (empty favorites let the cleanup delete their images). A save that
-  fails is shown until the list is saved again; temporary files of an interrupted save are removed.
+  fails (or is refused because the file couldn't be read) is shown until the list is saved again; temporary files of an interrupted save are removed.
 - Sharing: after a chosen service (Messages, Mail, …) has shared or was cancelled, the gallery closes
   instead of taking the keyboard behind another app; Esc in the share menu keeps the gallery open.
-- A picture of yours on a drive that isn't mounted right now (a network share after wake) is no longer
-  replaced on other Spaces as if it had been deleted.
+- A picture of yours on a drive that isn't mounted right now (a network share after wake, under /Volumes
+  or automounted) is no longer replaced on other Spaces as if it had been deleted.
 - A refresh you asked for while a background check was running is no longer dropped when the Mac goes
-  to sleep.
+  to sleep (with another user active it still is: it could change that session's wallpaper).
+- Two folder changes in a row could put back the previous images over one you picked in between.
 - One malformed entry in the Windows Spotlight feed no longer drops the other images of that response.
 
 ### Changed
 - The README states about 40 MB of memory (measured), the CI UI check also covers the ctrl-click menu and
-  the share picker keeping the gallery open, and tests pin the image file names of earlier versions.
+  the share picker keeping the gallery open (and fails if the picker didn't come up), and tests pin the image file names of earlier versions.
 - SECURITY.md, the architecture notes and CONTRIBUTING describe saving a copy over a file, temporary
   download files, leftovers of a crash and what the UI checks cover more precisely.
 

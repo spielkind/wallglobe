@@ -327,17 +327,23 @@ final class Library {
         for (name, _) in others.dropFirst(brokenCopiesKept - 1) { Desktop.unlinkFile(folder.appending(path: name)) }
     }
 
-    /// Told after each write whether the list could be saved (`false`: disk full, no permission – the change
-    /// is only in memory); with the file's name.
+    /// Told after each write whether the list could be saved (`false`: disk full, no permission, or refused
+    /// because the file couldn't be read – the change is only in memory); with the file's name.
     var onSave: (@MainActor @Sendable (_ name: String, _ saved: Bool) -> Void)?
 
     /// Encoded here, written in the background (durably, see `DurableFile`). Refused while the file's last
     /// read failed.
     @discardableResult
     private func write(_ items: [Wallpaper], to url: URL) -> Bool {
-        guard !unreadable.contains(url.lastPathComponent) else {
-            log.error("Not saving \(url.lastPathComponent, privacy: .public): it could not be read")
+        let report = onSave, name = url.lastPathComponent
+        // Through the writes' queue, so it is told in order with the writes before it
+        func refused() -> Bool {
+            if report != nil { Self.io.async { Task { @MainActor in report?(name, false) } } }
             return false
+        }
+        guard !unreadable.contains(name) else {
+            log.error("Not saving \(name, privacy: .public): it could not be read")
+            return refused()
         }
         // Entries this version doesn't accept stay in the file (a later version may again), and so their
         // images are kept
@@ -348,10 +354,9 @@ final class Library {
         }
         let data: Data
         do { data = try JSONEncoder().encode(items) } catch {
-            log.error("Encoding \(url.lastPathComponent, privacy: .public) failed")
-            return false
+            log.error("Encoding \(name, privacy: .public) failed")
+            return refused()
         }
-        let report = onSave, name = url.lastPathComponent
         Self.io.async {
             do {
                 try DurableFile.write(data, to: url)
@@ -517,14 +522,16 @@ nonisolated enum Plan {
 nonisolated enum DurableFile {
     /// Writes a temporary file, flushes it to the disk itself and renames it over `url`; then flushes the
     /// folder, so the rename is on disk, too.
-    /// Removes the temporary files a crash or power loss left behind (`.<name>.<UUID>.tmp`, regular files
+    /// Removes the temporary files a crash or power loss left behind (`.<name>.json.<UUID>.tmp`, regular files
     /// older than `minimumAge` – younger ones may belong to a write that is running).
     @concurrent
     static func removeLeftovers(in directory: URL, minimumAge: TimeInterval = 10 * 60, now: Date = .now) async {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
         for name in names where name.hasPrefix(".") && name.hasSuffix(".tmp") {
             let inner = name.dropFirst().dropLast(".tmp".count)
-            guard let dot = inner.lastIndex(of: "."), UUID(uuidString: String(inner[inner.index(after: dot)...])) != nil else { continue }
+            guard let dot = inner.lastIndex(of: "."), inner[..<dot].hasSuffix(".json"),
+                UUID(uuidString: String(inner[inner.index(after: dot)...])) != nil
+            else { continue }
             let path = directory.appending(path: name).path(percentEncoded: false)
             var info = stat()
             guard lstat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,

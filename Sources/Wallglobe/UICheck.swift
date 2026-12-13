@@ -212,8 +212,13 @@ extension View {
             let file = URL(filePath: NSTemporaryDirectory()).appending(path: "wallglobe-ui-check-\(UUID().uuidString).jpg")
             defer { try? FileManager.default.removeItem(at: file) }
             guard (try? Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: file)) != nil else { return "share: no file" }
+            let before = Set(NSApp.windows.map(\.windowNumber))
             SharePicker.show(file, from: view, hold: store.hold)
             try? await Task.sleep(for: .seconds(1.5))
+            // The hold is taken before the picker shows: only a picker that is up and has the keyboard tests it
+            guard NSApp.windows.contains(where: { $0.isVisible && !before.contains($0.windowNumber) }), !panel.isKeyWindow else {
+                return "share: the picker didn't come up or didn't take the keyboard"
+            }
             guard controller.uiCheckPanel?.isVisible == true, store.holdingUI == 1 else {
                 return "share: the gallery closed or isn't held while the picker is up (hold \(store.holdingUI))"
             }
@@ -261,10 +266,12 @@ extension View {
             NSApp.postEvent(up, atStart: false)
             window.sendEvent(down)
             returned.value = true
+            // Before the menu, which closes a panel that is open – so asked right after the click
+            let galleryOpened = controller.uiCheckPanel != nil
             let deadline = ContinuousClock.now + .seconds(5)
             while ContinuousClock.now < deadline, state.opened == nil { try? await Task.sleep(for: .milliseconds(50)) }
             guard let opened = state.opened else { return "status item: the right-click menu didn't open" }
-            if control, controller.uiCheckPanel != nil { return "status item: the gallery opened, too" }
+            if control, galleryOpened || controller.uiCheckPanel != nil { return "status item: the gallery opened, too" }
             return opened.items == 0 ? "status item: the menu has no items" : nil
         }
 
