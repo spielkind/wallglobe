@@ -70,6 +70,9 @@ left alone.
 - `files.user-selected.read-write`, `files.bookmarks.app-scope` – *Save a copy* and a custom
   folder, only where you pick it in a dialog
 
+*Share* hands the image file to the macOS share service you pick (AirDrop, Mail, …); Wallglobe itself
+sends it nowhere and needs no entitlement for it.
+
 Downloads are written to a temporary file and moved into place only if no file of that name exists
 (on exFAT and FAT drives: copied into a new file that is created only if the name is free) – Wallglobe
 never overwrites a file. It only deletes files it downloaded itself: it records each one with its file
@@ -88,8 +91,8 @@ recently was not – on the desktop. Folders, links, saved copies and files with
 deleted. Everything read from the feeds or from the stored history is validated before it is used
 in a file name or a URL.
 
-**Code.** No third-party code: only Apple frameworks. The whole app is about 4,000 lines in
-[Sources/Wallglobe](Sources/Wallglobe) – easy to review.
+**Code.** No third-party code: only Apple frameworks. The whole app is about 4,000 lines of code (plus
+comments and debug-only tools) in [Sources/Wallglobe](Sources/Wallglobe) – easy to review.
 
 ## Verifying releases
 

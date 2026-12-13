@@ -29,7 +29,8 @@ swift run Wallglobe --snapshot <dir>     # debug builds: capture the menu and th
 # e.g. the README screenshots, in one command:
 #   mkdir -p snapshots && swift run Wallglobe --snapshot snapshots --source bing --market en-US --sample photo.jpg --title "A title" --caption "A caption" --credit "© Someone" -AppleLanguages '(en)' -AppleLocale en_US
 swift run Wallglobe --ui-check           # debug builds: open the settings window, click each pull-down menu
-                                         # and check it opens and stays open; exits 1 if not (CI runs it;
+                                         # and check it opens and stays open, and that the save panel comes
+                                         # to the front and opens only once; exits 1 if not (CI runs it;
                                          # temporary settings, no menu bar item – with CI=true it also
                                          # clicks a menu bar item of its own: the gallery panel has to open
                                          # below the menu bar and close with Esc, a click on the icon and on
@@ -81,12 +82,12 @@ only clears away the leftovers of runs that have ended.
 
 CI measures line coverage and shows it per file and in total in the job summary; the covered lines
 are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
-`MenuPanel`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue checked with
+`MenuPanel`, `FilePanels`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue checked with
 `--snapshot` and `--ui-check` instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 89 %). Keep it one to two points below the measured total
-(90.28 % for 0.4.0), so that small changes in how lines are counted don't fail the build, and raise it
+(90.33 % for 0.5.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: the login
-item, open and save panels, the Dock icon, opening Finder or the browser, the system's network monitor
+item, the Dock icon, opening Finder or the browser, the system's network monitor
 and setting the real desktop.
 
 Locally, with either build system (the test bundle is `.build/debug/WallglobePackageTests.xctest` with the
