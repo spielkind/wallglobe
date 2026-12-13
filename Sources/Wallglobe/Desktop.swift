@@ -109,12 +109,12 @@ enum Desktop {
     }
 
     /// Wallpapers Wallglobe may replace when re-applying on other Spaces and displays: the macOS default,
-    /// pictures that definitely no longer exist and Wallglobe's own images in its folder(s). Everything
+    /// pictures that definitely no longer exist (`isGone`) and Wallglobe's own images in its folder(s). Everything
     /// else – including Apple pictures and pictures the sandbox can't see – was chosen by the user.
     /// A screen whose wallpaper can't be read (`nil`) is left alone: it may show anything.
     nonisolated static func isReplaceable(_ url: URL?, ownFolders: [URL]) -> Bool {
         guard let url else { return false }
-        if isDefaultWallpaper(url) || isMissing(url) { return true }
+        if isDefaultWallpaper(url) || isGone(url) { return true }
         let folder = url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
         let inOwnFolder = ownFolders.contains { $0.standardizedFileURL.path(percentEncoded: false) == folder }
         return inOwnFolder && isOwnFileName(url.lastPathComponent, includingLegacy: true)
@@ -124,6 +124,41 @@ enum Desktop {
     nonisolated static func isMissing(_ url: URL) -> Bool {
         var info = stat()
         return lstat(url.path(percentEncoded: false), &info) != 0 && errno == ENOENT
+    }
+
+    /// Gone for good: missing where its drive is there for sure. On one that isn't mounted right now (a network
+    /// share after wake) the picture looks just as missing, and is the user's choice all the same: the nearest
+    /// folder still there decides (see `isGone(nearestFolder:fileSystem:)`), with links resolved. Anything that
+    /// can't be looked at keeps it the user's.
+    nonisolated static func isGone(_ url: URL) -> Bool {
+        guard isMissing(url) else { return false }
+        // Without a trailing slash, which would make `lstat` follow a link
+        func path(_ url: URL) -> String {
+            let path = url.path(percentEncoded: false)
+            return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        }
+        var folder = url.standardizedFileURL.deletingLastPathComponent()
+        var info = stat()
+        while lstat(path(folder), &info) != 0 {
+            guard errno == ENOENT, folder.pathComponents.count > 1 else { return false }
+            folder = folder.deletingLastPathComponent()
+        }
+        // A link (`~/NAS` → `/Volumes/NAS`) is judged by where it leads
+        guard let resolved = realpath(path(folder), nil) else { return false }
+        let target = String(cString: resolved)
+        free(resolved)
+        var volume = statfs()
+        guard statfs(target, &volume) == 0 else { return false }
+        let type = withUnsafeBytes(of: volume.f_fstypename) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return isGone(nearestFolder: target, fileSystem: type)
+    }
+
+    /// For a missing picture, from the nearest folder still there (links resolved). Drives under /Volumes come
+    /// and go: an unmounted share may leave its empty mount folder behind, and another drive of the same name
+    /// ("NO NAME", "Untitled", a camera's card) may be mounted in its place – a picture there stays the
+    /// user's. So does one below an automounter's folder (/net, /Network, …), a share that may be unreachable.
+    nonisolated static func isGone(nearestFolder: String, fileSystem: String) -> Bool {
+        fileSystem != "autofs" && nearestFolder.split(separator: "/").first != "Volumes"
     }
 
     /// A folder that can be opened and listed right now (not on an unmounted volume or out of the sandbox's reach).

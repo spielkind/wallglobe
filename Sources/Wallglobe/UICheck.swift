@@ -40,8 +40,8 @@ extension View {
         static func run(_ store: WallpaperStore, openSettings: @escaping () -> NSWindow?) {
             NSApp.setActivationPolicy(.accessory)
             // Off the main thread: a menu that doesn't close blocks it, also for the main queue
-            DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
-                report("FAIL the check didn't finish within 60 s")
+            DispatchQueue.global().asyncAfter(deadline: .now() + 120) {
+                report("FAIL the check didn't finish within 120 s")
                 exit(1)
             }
             Task {
@@ -94,6 +94,11 @@ extension View {
                         fail(message)
                     } else {
                         report("ok status item menu: opens, app stays responsive")
+                    }
+                    if let message = await checkSharePicker(store) {
+                        fail(message)
+                    } else {
+                        report("ok share picker: holds the gallery while up, released when the gallery closes")
                     }
                 }
                 store.removeTemporaryData()
@@ -187,6 +192,56 @@ extension View {
 
         /// Right-clicks the menu bar item: its menu has to open, and once it's closed the click has to be over –
         /// a menu shown while the button still tracked the press left the app waiting for the release for good.
+        /// The share picker, shown from the gallery panel, has to keep it open (it takes the keyboard from it),
+        /// and closing the gallery has to end that hold.
+        private static func checkSharePicker(_ store: WallpaperStore) async -> String? {
+            let controller = StatusItemController(store: store) {}
+            defer { controller.remove() }
+            try? await Task.sleep(for: .seconds(1))
+            guard let button = controller.uiCheckButton else { return "share: no button" }
+            button.performClick(nil)  // VoiceOver's press: opens the gallery
+            // Visible and sized (the panel gets its size once its content is laid out)
+            guard await within(5, { controller.uiCheckPanel.map { $0.isVisible && $0.frame.width > 100 } ?? false }),
+                let panel = controller.uiCheckPanel,
+                let view = panel.contentView
+            else { return "share: the gallery didn't open" }
+            // A real (tiny) JPEG, like the images shared from the gallery
+            let file = URL(filePath: NSTemporaryDirectory()).appending(path: "wallglobe-ui-check-\(UUID().uuidString).jpg")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let pixels = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false,
+                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+            guard let jpeg = pixels?.representation(using: .jpeg, properties: [:]), (try? jpeg.write(to: file)) != nil else {
+                return "share: no file"
+            }
+            let before = Set(NSApp.windows.map(\.windowNumber))
+            func newWindows() -> [NSWindow] { NSApp.windows.filter { $0.isVisible && !before.contains($0.windowNumber) } }
+            SharePicker.show(file, from: view, hold: store.hold)
+            // The hold is taken before the picker shows: only a picker that is up tests it
+            // A popover window (whether it takes the keyboard depends on the system: on CI runners it doesn't)
+            let pickerUp = await within(10) { !newWindows().isEmpty }
+            guard pickerUp else {
+                let windows = newWindows().map { String(describing: type(of: $0)) }
+                return "share: the picker didn't come up (new windows: \(windows), gallery key: \(panel.isKeyWindow))"
+            }
+            guard controller.uiCheckPanel?.isVisible == true, store.holdingUI == 1 else {
+                return "share: the gallery closed or isn't held while the picker is up (hold \(store.holdingUI))"
+            }
+            controller.closePanel()
+            return await within(5, { store.holdingUI == 0 })
+                ? nil : "share: the hold didn't end when the gallery closed (\(store.holdingUI))"
+        }
+
+        /// Waits until the condition holds, at most `seconds`.
+        private static func within(_ seconds: Double, _ condition: () -> Bool) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            while !condition() {
+                guard ContinuousClock.now < deadline else { return false }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return true
+        }
+
         private static func checkStatusItemMenu(_ store: WallpaperStore) async -> String? {
             let controller = StatusItemController(store: store) {}
             defer { controller.remove() }

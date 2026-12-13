@@ -291,6 +291,16 @@
         }
       }
     },
+    "Favorites or history couldn't be saved: changes may be lost when Wallglobe quits.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Favoriten oder Verlauf konnten nicht gesichert werden: Änderungen gehen beim Beenden von Wallglobe eventuell verloren."
+          }
+        }
+      }
+    },
     "Folder": {
       "localizations": {
         "de": {
@@ -791,12 +801,12 @@
         }
       }
     },
-    "Sets a random downloaded image as wallpaper – works offline.": {
+    "Sets a random recent or downloaded image as wallpaper – also offline.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Setzt ein zufälliges geladenes Bild als Hintergrundbild – auch offline."
+            "value": "Setzt ein zufälliges aktuelles oder geladenes Bild als Hintergrundbild – auch offline."
           }
         }
       }

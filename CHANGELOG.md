@@ -6,6 +6,42 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-13
+
+### Fixed
+- Switching *Dim in Dark Mode* or the image folder while an image was being set could bring the previous
+  image (or variant) back on the next Space switch – also when setting that image failed. Both now wait
+  for the image being set (dimming only for one past its download, not behind a slow download), and with
+  an image set on one display meanwhile the other displays' variants are remembered, too.
+- Favorites and histories are flushed to the drive before they replace the old file, so a power loss is
+  far less likely to leave them empty (empty favorites let the cleanup delete their images). A save that
+  fails (or is refused because the file couldn't be read) is shown until the list is saved again (a
+  history only while its feed is chosen); temporary files of an interrupted save are removed.
+- Sharing: after a chosen service (Messages, Mail, …) has shared or was cancelled, the gallery closes
+  instead of taking the keyboard behind another app; so does going elsewhere while the share menu is up (a
+  click in another app, ⌘-Tab, Esc); a click in the gallery keeps it open.
+- A picture of yours on a drive that isn't mounted right now (a network share after wake, under /Volumes,
+  automounted or reached through a link, also when another drive of the same name is mounted there) is no
+  longer replaced on other Spaces as if it had been deleted.
+- A refresh you asked for while a background check was running is no longer dropped when the Mac goes
+  to sleep (with another user active it still is: it could change that session's wallpaper).
+- Two folder changes in a row could put back the previous images over one you picked in between; a
+  picture you set in System Settings while the folder changes stays, and the other displays still move.
+- The favorites, the current history and the archive (with the current images) are saved again with the
+  next check after a save failed (a full disk, say) – also offline or if nothing in them changed.
+- One malformed entry in the Windows Spotlight feed no longer drops the other images of that response.
+
+### Changed
+- The README states about 40 MB of memory (measured), the CI UI check also covers the share picker keeping
+  the gallery open (and fails if the picker didn't come up), and tests pin the image file names of earlier
+  versions.
+- The README screenshots show the gallery in its real panel.
+- CI also checks for unused code (Periphery) and analyzes `main` and pull requests on SonarQube Cloud, with
+  the tests' line coverage (badge in the README); downloads in CI only follow https redirects, and `uvx` never builds packages from source.
+- SECURITY.md, the architecture notes and CONTRIBUTING describe saving a copy over a file, temporary
+  download files, leftovers of a crash and what the UI checks cover more precisely; SECURITY.md lists every
+  way Wallglobe sets the wallpaper, and the README and architecture notes what *Random wallpaper* picks from.
+
 ## [0.6.1] - 2026-12-13
 
 ### Changed
@@ -285,7 +321,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/spielkind/wallglobe/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/spielkind/wallglobe/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/spielkind/wallglobe/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/spielkind/wallglobe/compare/v0.4.4...v0.5.0

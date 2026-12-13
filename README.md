@@ -6,13 +6,14 @@
 # Wallglobe
 
 [![CI](https://github.com/spielkind/wallglobe/actions/workflows/ci.yml/badge.svg)](https://github.com/spielkind/wallglobe/actions/workflows/ci.yml)
+[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=spielkind_wallglobe&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=spielkind_wallglobe)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 **Windows Spotlight** image on your desktop – every day, on every display.
 
 - **Small and frugal:** a 2.5 MB download (the app holds the code for Apple silicon and Intel, about
-  1.2 MB each), written in Swift/SwiftUI, no third-party code at all. About 50 MB of memory, one or two
+  1.2 MB each), written in Swift/SwiftUI, no third-party code at all. About 40 MB of memory, one or two
   small requests a day, no timers, ~0 % CPU when idle, and it never keeps your Mac awake.
 - **Private:** talks only to Microsoft's image endpoints, sends no identifiers or cookies, no
   analytics, no accounts. Runs in the macOS App Sandbox. Details in [SECURITY.md](SECURITY.md).
@@ -30,7 +31,7 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
   energy-efficiently when macOS schedules background work, on wake and on unlock
 - **Favorites** (☆ or ⌘D): kept offline, never cleaned up, browsable on their own
 - **Rotation** every 1, 3, 6 or 12 hours through the recent images, the favorites or everything
-  downloaded, and a **random wallpaper** from what is downloaded – both work offline
+  downloaded, and a **random wallpaper** from the downloaded and recent images – both work offline
 - **Dim in Dark Mode:** a darker variant that macOS itself switches to with the appearance, like its
   own light/dark wallpapers (no work for Wallglobe at runtime)
 - **Shortcuts** actions: set the image of the day, set a random wallpaper, check for new images,
@@ -75,8 +76,9 @@ The app icon adapts to macOS 26's light, dark, tinted and clear styles:
 <p align="center"><img src="docs/images/icon-variants.png" width="560" alt="The Wallglobe icon in light, dark, tinted and clear style"></p>
 
 With *New image of the day* on, each new image is set once when it is published; an older image you
-pick stays until the next one appears (or the next rotation). Your own pictures and Apple pictures
-you choose in System Settings are never overwritten on other Spaces or displays. The lock screen
+pick stays until the next one appears (or the next rotation). When Wallglobe puts its image on other
+Spaces and newly connected displays, your own pictures and Apple pictures you chose in System Settings stay
+where they are (unless the picture was deleted, see [SECURITY.md](SECURITY.md)). The lock screen
 shows the wallpaper of the main display, as macOS does for any wallpaper.
 
 ## Install
@@ -160,9 +162,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and the [architecture overview](docs/arch
 
 ## Credits and license
 
-Wallglobe is [MIT licensed](LICENSE). It was inspired by
-[DailyWalls](https://github.com/Xiaohan-Tian/DailyWalls) and
-[BingPaper](https://github.com/pengsrc/BingPaper) but shares no code or artwork with them.
+Wallglobe is [MIT licensed](LICENSE).
 
 Wallglobe is an independent project. It is not affiliated with, endorsed or sponsored by Microsoft;
 Bing and Windows Spotlight are trademarks of Microsoft and are named here only to identify where the

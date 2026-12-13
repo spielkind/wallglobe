@@ -26,8 +26,9 @@ every request and every redirect is checked against it (exact host, `https`, sta
 name or password in the URL), image URLs from the Spotlight feed included. Responses are limited in
 size while they are received (feeds 2 MB, images 30 MB), and images are only kept if they are
 complete JPEGs of at most 10,000 × 10,000 pixels. Requests carry no cookies and no cache; the only
-headers are a generic `User-Agent: Wallglobe` (no version, no OS) and `Accept-Language: en`, the
-only parameter is the chosen region.
+headers Wallglobe sets are a generic `User-Agent: Wallglobe` (no version, no OS) and `Accept-Language: en`;
+besides the feeds' fixed parameters and the image's own identifier, the only value from you is the chosen
+region.
 
 **When it connects.** Bing publishes one image a day, at midnight in the chosen region. Wallglobe
 reads that time from the feed and checks once shortly after it – and, if the image isn't there yet,
@@ -47,16 +48,23 @@ click *Show Preview* or use the image.
 **Sleep.** Wallglobe never keeps the Mac awake or wakes it: it takes no power assertion and uses no
 timers. Background checks are scheduled by macOS and deferred when macOS asks for it; when the Mac
 goes to sleep, the screens sleep or another user takes over, running background downloads are
-cancelled and nothing new starts until the user is back.
+cancelled and nothing new starts until the user is back – except a refresh you asked for that was
+waiting behind a background check, which still runs when the Mac goes to sleep (it is dropped when another
+user takes over).
 
 "Learn more" only accepts `https` links and opens them in your browser – Wallglobe itself never
 loads web pages. There is no analytics, crash reporting, update check or account.
 
-**Your wallpaper.** Wallglobe only sets the wallpaper when you click *Set as Wallpaper*, or – with
-*Change wallpaper automatically* on – once when a new image is published. macOS lets apps change
-only the active Space of each display, so while that option is on Wallglobe also puts the image on
-other Spaces and newly connected displays when they become visible, but only where the macOS default
-desktop, an earlier Wallglobe image (in its folder) or a picture that no longer exists is shown.
+**Your wallpaper.** Wallglobe only sets the wallpaper when you ask for it (*Set as Wallpaper*, *Random
+Wallpaper*, the Shortcuts actions), for a setting you turned on (*Change wallpaper automatically*: once when
+a new image is published; rotation; *Dim in Dark Mode* swaps its own images for their variant), and when you
+change the image folder (its images on screen move along – not where you set another picture meanwhile).
+macOS lets apps change only the active Space of each display, so with automatic changes on Wallglobe also
+puts the image on other Spaces and newly connected displays when they become visible, but only where the
+macOS default desktop, an earlier Wallglobe image (in its folder) or a picture that no longer exists is
+shown – a missing picture on an external drive or share (anything under /Volumes, automounted shares, also
+through a link) still counts as yours, as the drive may just not be mounted right now or another one of the
+same name may be, and so does one whose folder can't be looked at.
 Anything else – your own pictures, pictures from other folders and Apple pictures you picked – is
 left alone.
 
@@ -75,7 +83,10 @@ sends it nowhere and needs no entitlement for it.
 
 Downloads are written to a temporary file and moved into place only if no file of that name exists
 (on exFAT and FAT drives: copied into a new file that is created only if the name is free) – Wallglobe
-never overwrites a file. It only deletes files it downloaded itself: it records each one with its file
+never overwrites a file on its own; *Save a copy* replaces a file only after you confirmed that in the save
+dialog. It only deletes files it downloaded itself (and its own temporary `.<name>.<UUID>.partial` files
+of an interrupted download, by name and once they are older than 10 minutes; in its own data folder also
+`.<list>.json.<UUID>.tmp` files of an interrupted save and set-aside `.broken-*` copies beyond the newest three): it records each one with its file
 identity (the drive's UUID, the file number and its creation time, all read from the open file itself) in a record
 that is on disk before the file gets its name (on exFAT and FAT drives: as soon as the copy is complete),
 so a file you put at the same path later is never deleted – also not on another drive mounted in the
@@ -85,7 +96,9 @@ read, or the record can't be read, nothing is deleted; images named in a damaged
 newest 3 set-aside copies are kept. Before deleting, it moves the
 file into a private folder next to it and checks it there; a file that took its place meanwhile is
 put back untouched (under a "recovered" name if its name is taken again), and anything a crash left
-in that folder is put back at the next launch – never deleted.
+in that folder is put back – never deleted – at the next launch in the image folder in use then (in another
+folder, e.g. the default one after switching to a custom folder, it stays in the hidden
+`.wallglobe-trash` folder there).
 And only when *Keep downloaded images* is off, the image is in no history any more and is not – or
 recently was not – on the desktop. Folders, links, saved copies and files with other names are never
 deleted. Everything read from the feeds or from the stored history is validated before it is used

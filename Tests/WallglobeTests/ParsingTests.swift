@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 
@@ -22,9 +23,9 @@ import Testing
         #expect(first.uhdURL.absoluteString == "https://www.bing.com/th?id=OHR.TempleApollo_DE-DE5931597426_UHD.jpg")
         #expect(first.hdURL.absoluteString.hasSuffix("_1920x1080.jpg"))
         #expect(first.day == "2026-12-09")
-        let hash = Wallpaper.shortHash("bing-OHR.TempleApollo_DE-DE5931597426")
-        #expect(first.fileName(uhd: true) == "2026-12-09_bing_TempleApollo-\(hash)_uhd.jpg")
-        #expect(first.fileName(uhd: false) == "2026-12-09_bing_TempleApollo-\(hash)_hd.jpg")
+        // Literal names: images downloaded by earlier versions are found again only if they never change
+        #expect(first.fileName(uhd: true) == "2026-12-09_bing_TempleApollo-1c93066a_uhd.jpg")
+        #expect(first.fileName(uhd: false) == "2026-12-09_bing_TempleApollo-1c93066a_hd.jpg")
         #expect(first.published == ISO8601DateFormatter().date(from: "2026-12-08T23:00:00Z"))
         #expect(first.id == "bing-OHR.TempleApollo_DE-DE5931597426")
         #expect(first.infoURL?.absoluteString == "https://www.bing.com/search?q=Apollon")
@@ -55,7 +56,8 @@ import Testing
             #"{"ad":{"landscapeImage":{"asset":"https://res.public.onecdn.static.microsoft/creativeservice/x_ds_lake_3840x2160.jpg"},"title":"Auf dem Wasser","copyright":"© Westend61","iconHoverText":"Inarisee, Finnland\r\n© Westend61","ctaUri":"https://www.bing.com/spotlight?spotlightid=DS_LakeInariKayak&q=x","entityId":"128"}}"#
         let insecure = #"{"ad":{"landscapeImage":{"asset":"http://res.public.onecdn.static.microsoft/x.jpg"}}}"#
         let foreignHost = #"{"ad":{"landscapeImage":{"asset":"https://tracker.example/x.jpg"}}}"#
-        let items = [ad, insecure, foreignHost, "garbage"].map { ["item": $0] }
+        let items: [Any] =
+            [["item": 42], [:], NSNull(), "text"] + [ad, insecure, foreignHost, "garbage"].map { ["item": $0] }
         let feed = try JSONSerialization.data(withJSONObject: ["batchrsp": ["items": items]])
         let images = Spotlight.parse(feed, day: "2026-12-09")
         let image = try #require(images.first)
@@ -64,7 +66,7 @@ import Testing
         #expect(image.name == "LakeInariKayak")
         #expect(image.caption == "Inarisee, Finnland")
         #expect(image.hdURL == image.uhdURL && !image.hasSizes)
-        #expect(image.fileName(uhd: false) == "2026-12-09_spotlight_LakeInariKayak-\(Wallpaper.shortHash("spotlight-128"))_uhd.jpg")
+        #expect(image.fileName(uhd: false) == "2026-12-09_spotlight_LakeInariKayak-ef0b3d9f_uhd.jpg")
         #expect(image.uhdURL.absoluteString.hasSuffix("_3840x2160.jpg"))
     }
 
@@ -123,6 +125,24 @@ import Testing
         #expect(!Desktop.isOwnFile(link))
     }
 
+    @Test func aMissingPictureIsGoneOnlyWhereItsDriveIsThere() {
+        #expect(Desktop.isGone(nearestFolder: "/Users/me/Pictures", fileSystem: "apfs"), "deleted on the startup disk")
+        #expect(!Desktop.isGone(nearestFolder: "/net/nas", fileSystem: "autofs"), "an automounted share that isn't reachable")
+        #expect(!Desktop.isGone(nearestFolder: "/Volumes", fileSystem: "apfs"), "the drive isn't mounted")
+        #expect(!Desktop.isGone(nearestFolder: "/Volumes/NAS", fileSystem: "apfs"), "an empty mount folder left behind")
+        #expect(!Desktop.isGone(nearestFolder: "/Volumes/NO NAME", fileSystem: "msdos"), "maybe another drive of the same name")
+    }
+
+    @Test func aLinkToADriveThatIsntThereKeepsThePicture() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let link = dir.appending(path: "NAS")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/Volumes/\(UUID().uuidString)")
+        #expect(!Desktop.isGone(link.appending(path: "Photos/holiday.jpg")))
+        #expect(Desktop.isGone(dir.appending(path: "Photos/holiday.jpg")), "a real folder: deleted with its folder")
+    }
+
     @Test func onlyDefaultMissingOrOwnWallpapersAreReplacedOnOtherSpaces() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -135,6 +155,9 @@ import Testing
         #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic"), ownFolders: own))
         #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/Wallpapers/.default/DefaultAerial.heic"), ownFolders: own))
         #expect(Desktop.isReplaceable(dir.appending(path: "gone.jpg"), ownFolders: own), "really missing")
+        let unmounted = URL(filePath: "/Volumes/\(UUID().uuidString)/Photos/holiday.jpg")
+        #expect(!Desktop.isReplaceable(unmounted, ownFolders: own), "on a drive that isn't mounted: still the user's picture")
+        #expect(Desktop.isReplaceable(dir.appending(path: "Gone/holiday.jpg"), ownFolders: own), "deleted with its folder")
         #expect(Desktop.isReplaceable(dir.appending(path: "2026-12-09_bing_TempleApollo.jpg"), ownFolders: own), "own, legacy name")
         #expect(!Desktop.isReplaceable(mine, ownFolders: own), "the user's picture")
         #expect(

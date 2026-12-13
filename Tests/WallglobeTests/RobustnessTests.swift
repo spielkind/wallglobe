@@ -510,6 +510,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let store = sandbox.store(feed: [sample("a")])
         store.toggleFavorite(old)  // no longer needed: the cleanup would delete it
         let gate = Gate(), onMain = Flag()
+        defer { gate.open() }
         let check = Task {
             await FileTestSeams.$beforeCachedImageCheck.withValue({ await gate.wait() }) {
                 await FileTestSeams.$duringCachedImageCheck.withValue({ if pthread_main_np() != 0 { onMain.set() } }) {
@@ -541,6 +542,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         try #require(WallpaperStore.isSameFolder(store.folder, custom))
         // Looked at three times: in the cache, before and after downloading – held at the last one
         let gate = Gate(), calls = Counter()
+        defer { gate.open() }
         let download = Task {
             await FileTestSeams.$beforeCachedImageCheck.withValue({ if calls.next() == 3 { await gate.wait() } }) {
                 await store.ensureDownloaded(a)
@@ -588,6 +590,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let store = sandbox.store(client: ScriptedService(feed: [a], image: try testJPEG()))
         store.startWork()
         let gate = Gate(), calls = Counter()
+        defer { gate.open() }
         let download = Task {
             await FileTestSeams.$beforeCachedImageCheck.withValue({ if calls.next() == 3 { await gate.wait() } }) {
                 await store.ensureDownloaded(a, automatic: true)
@@ -612,6 +615,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         try #require(await eventually { service.started == 1 })
         // The second request misses the file and is held right after looking
         let gate = Gate(), once = Once()
+        defer { gate.open() }
         let second = Task {
             await FileTestSeams.$afterCachedImageCheck.withValue({ if once.first() { await gate.wait() } }) {
                 await store.ensureDownloaded(a)

@@ -7,6 +7,7 @@ import Foundation
 
 struct SetImageOfTheDayIntent: AppIntent {
     static let title: LocalizedStringResource = "Set Image of the Day"
+    // periphery:ignore - read by Shortcuts and Spotlight
     static let description = IntentDescription("Sets the newest image as wallpaper.")
 
     @Dependency private var store: WallpaperStore
@@ -23,7 +24,8 @@ struct SetImageOfTheDayIntent: AppIntent {
 
 struct SetRandomWallpaperIntent: AppIntent {
     static let title: LocalizedStringResource = "Set Random Wallpaper"
-    static let description = IntentDescription("Sets a random downloaded image as wallpaper – works offline.")
+    // periphery:ignore - read by Shortcuts and Spotlight
+    static let description = IntentDescription("Sets a random recent or downloaded image as wallpaper – also offline.")
 
     @Dependency private var store: WallpaperStore
 
@@ -39,6 +41,7 @@ struct SetRandomWallpaperIntent: AppIntent {
 
 struct RefreshIntent: AppIntent {
     static let title: LocalizedStringResource = "Check for New Images"
+    // periphery:ignore - read by Shortcuts and Spotlight
     static let description = IntentDescription("Loads the newest images now.")
 
     @Dependency private var store: WallpaperStore
@@ -56,6 +59,7 @@ struct RefreshIntent: AppIntent {
 
 struct FavoriteCurrentWallpaperIntent: AppIntent {
     static let title: LocalizedStringResource = "Add Wallpaper to Favorites"
+    // periphery:ignore - read by Shortcuts and Spotlight
     static let description = IntentDescription("Adds the Wallglobe image on the main display to the favorites.")
 
     @Dependency private var store: WallpaperStore
@@ -74,6 +78,7 @@ struct FavoriteCurrentWallpaperIntent: AppIntent {
 
 struct GetCurrentWallpaperIntent: AppIntent {
     static let title: LocalizedStringResource = "Get Current Wallpaper"
+    // periphery:ignore - read by Shortcuts and Spotlight
     static let description = IntentDescription(
         "Returns the Wallglobe image on the main display, with its title as the file name.")
 

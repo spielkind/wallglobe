@@ -54,14 +54,30 @@ nonisolated final class GatedService: WallpaperService, @unchecked Sendable {
 nonisolated final class ControlledService: WallpaperService, @unchecked Sendable {
     private let lock = NSLock()
     private var counts = (started: 0, cancelled: 0)
-    private var released: Set<Int> = [], releasedAll = false
+    private var released: Set<Int> = [], failed: Set<Int> = [], releasedAll = false
     private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    private let feed: [Wallpaper], image: Data
+
+    init(feed: [Wallpaper] = [], image: Data = Data("image".utf8)) {
+        self.feed = feed
+        self.image = image
+    }
 
     var started: Int { lock.withLock { counts.started } }
     var cancelled: Int { lock.withLock { counts.cancelled } }
 
     func release(_ number: Int) {
         lock.withLock {
+            released.insert(number)
+            return waiting.removeValue(forKey: number)
+        }?.resume()
+    }
+
+    /// Lets download `number` end with an error.
+    func fail(_ number: Int) {
+        lock.withLock {
+            failed.insert(number)
             released.insert(number)
             return waiting.removeValue(forKey: number)
         }?.resume()
@@ -76,7 +92,7 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
         for continuation in all { continuation.resume() }
     }
 
-    func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper] { [] }
+    func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper] { feed }
     func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool) {
         let number = lock.withLock {
             counts.started += 1
@@ -95,9 +111,10 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
             lock.withLock { counts.cancelled += 1 }
         }
         if Task.isCancelled { throw URLError(.cancelled) }
-        return (Data("image".utf8), uhd)
+        if lock.withLock({ failed.contains(number) }) { throw URLError(.notConnectedToInternet) }
+        return (image, uhd)
     }
-    func getImage(_ url: URL, automatic: Bool) async throws -> Data { Data("image".utf8) }
+    func getImage(_ url: URL, automatic: Bool) async throws -> Data { image }
 }
 
 @MainActor struct TestSandbox {
@@ -593,6 +610,112 @@ nonisolated final class Gate: @unchecked Sendable {
         #expect(!FileManager.default.fileExists(atPath: file.path), "removed once it is neither a favorite nor in a history")
     }
 
+    @Test func temporaryFilesOfInterruptedSavesAreRemovedLater() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let directory = sandbox.library.directory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let old = directory.appending(path: ".favorites.json.\(UUID().uuidString).tmp")
+        let recent = directory.appending(path: ".archive.json.\(UUID().uuidString).tmp")
+        let other = directory.appending(path: ".notes.tmp")
+        let lookalike = directory.appending(path: ".notes.txt.\(UUID().uuidString).tmp")
+        for url in [old, recent, other, lookalike] { try Data("x".utf8).write(to: url) }
+        let hourAgo = Date.now.addingTimeInterval(-3600)
+        for url in [old, other, lookalike] { try FileManager.default.setAttributes([.modificationDate: hourAgo], ofItemAtPath: url.path) }
+
+        await DurableFile.removeLeftovers(in: directory)
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+        #expect(FileManager.default.fileExists(atPath: recent.path), "may belong to a write that is running")
+        #expect(FileManager.default.fileExists(atPath: other.path), "not one of ours")
+        #expect(FileManager.default.fileExists(atPath: lookalike.path), "not one of our lists")
+    }
+
+    @Test func aFavoriteThatCantBeSavedIsReportedUntilItIsSaved() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store(feed: [sample("a")])
+        #expect(await store.setFavorite(sample("a"), true))
+        Library.waitForPendingWrites()
+        #expect(store.saveWarning == nil)
+        // Something in the file's place that a file can't replace (a folder), so only this write fails
+        let file = sandbox.library.directory.appending(path: "favorites.json")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+
+        #expect(await store.setFavorite(sample("b"), true))
+        #expect(await eventually { store.saveWarning != nil }, "not saved: said so, not silently lost")
+        await store.refreshAndWait(force: true)
+        #expect(store.saveWarning != nil, "a refresh that works doesn't hide it")
+
+        try FileManager.default.removeItem(at: file)
+        #expect(await store.setFavorite(sample("c"), true))
+        #expect(await eventually { store.saveWarning == nil }, "gone once the favorites are saved")
+        #expect(sandbox.library.favorites.map(\.name).sorted() == ["a", "b", "c"])
+    }
+
+    @Test func aFavoriteThatCouldntBeSavedIsSavedWithTheNextCheckEvenIfNotDue() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let service = ScriptedService(feed: [sample("a")])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)  // checked: the next background check isn't due
+        #expect(await store.setFavorite(sample("a"), true))
+        Library.waitForPendingWrites()
+        let file = sandbox.library.directory.appending(path: "favorites.json")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        #expect(await store.setFavorite(sample("b"), true))
+        try #require(await eventually { store.saveWarning != nil })
+
+        try FileManager.default.removeItem(at: file)  // the cause is gone; the favorites don't change
+        store.refresh(automatic: true)  // a background check that isn't due (checked above): no fetch
+        #expect(await eventually { store.saveWarning == nil })
+        #expect(service.fetches == 1, "saved without a fetch")
+        Library.waitForPendingWrites()
+        #expect(sandbox.library.favorites.map(\.name).sorted() == ["a", "b"])
+    }
+
+    @Test func anArchiveThatCouldntBeSavedIsSavedWithTheNextCheck() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let file = sandbox.library.directory.appending(path: "archive.json")
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)  // a file can't replace it
+        let store = sandbox.store(feed: [sample("a")])
+        await store.refreshAndWait(force: true)
+        try #require(await eventually { store.saveWarning != nil })
+
+        try FileManager.default.removeItem(at: file)
+        await store.refreshAndWait(force: true)  // the same feed: the archive doesn't change
+        #expect(await eventually { store.saveWarning == nil })
+        Library.waitForPendingWrites()
+        let saved = try JSONDecoder().decode([Wallpaper].self, from: Data(contentsOf: file))
+        #expect(saved.map(\.name) == ["a"])
+    }
+
+    @Test func aHistoryThatCantBeReadAndSoIsntSavedIsReported() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        await sandbox.store(feed: [sample("a")]).refreshAndWait(force: true)
+        Library.waitForPendingWrites()
+        let names = try FileManager.default.contentsOfDirectory(atPath: sandbox.library.directory.path)
+        let history = try #require(
+            names.first { $0.hasSuffix(".json") && !["favorites.json", "archive.json", "owned-files.json"].contains($0) })
+        let file = sandbox.library.directory.appending(path: history)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+
+        let store = sandbox.store(feed: [sample("b"), sample("a")])
+        await store.refreshAndWait(force: true)
+        #expect(await eventually { store.saveWarning != nil }, "the new image is only in memory: said so")
+
+        // Readable again: read and saved with the next check
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        store.refresh(automatic: true)
+        #expect(await eventually { store.saveWarning == nil })
+        Library.waitForPendingWrites()
+        #expect(Set(sandbox.library.history(source: store.source, market: store.market).map(\.name)) == ["a", "b"])
+    }
+
     @Test func favoritesThatCouldNotBeReadAreReadAgainBeforeAChange() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -626,6 +749,7 @@ nonisolated final class Gate: @unchecked Sendable {
 
         // Both start before the file has been read again
         let gate = Gate()
+        defer { gate.open() }
         store.library.beforeReload = { await gate.wait() }
         let b = Task { await store.setFavorite(sample("b"), true) }
         let c = Task { await store.setFavorite(sample("c"), true) }
@@ -1191,6 +1315,7 @@ extension DownloadTests {
         let store = sandbox.store()
         let file = sandbox.folder.appending(path: sample("a").fileName(uhd: true))
         let gate = Gate()
+        defer { gate.open() }
         let first = Task {
             try await store.writeOwned(file) {
                 await gate.wait()

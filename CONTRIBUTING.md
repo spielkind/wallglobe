@@ -34,9 +34,10 @@ swift run Wallglobe --ui-check           # debug builds: open the settings windo
                                          # temporary settings, no menu bar item – with CI=true it also
                                          # clicks a menu bar item of its own: the gallery panel has to open
                                          # below the menu bar and close with Esc, a click on the icon and on
-                                         # losing the keyboard, the right-click menu has to open and end its
-                                         # click; not on a Mac with a menu bar manager, which would keep that
-                                         # item)
+                                         # losing the keyboard, the right-click menu has to open and end
+                                         # its click, and the share picker has to hold the
+                                         # gallery until it closes; not on a Mac with a menu bar manager,
+                                         # which would keep that item)
 swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
 scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
@@ -82,8 +83,13 @@ only clears away the leftovers of runs that have ended.
 
 CI measures line coverage and shows it per file and in total in the job summary; the covered lines
 are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
-`MenuPanel`, `FilePanels`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue checked with
-`--snapshot` and `--ui-check` instead – are left out. The build fails if the total line coverage of the rest drops below the minimum
+`MenuPanel`, `FilePanels`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue – are
+left out. `--snapshot` and `--ui-check` cover part of them (rendering, pull-down menus, the gallery panel
+opening and closing, the save panel, the right-click menu, the share picker's hold), not everything:
+browsing a filled gallery, the ctrl-click menu (a synthetic left click doesn't start the menu bar button's
+tracking on CI runners), the gallery staying while the share picker has the keyboard (on CI runners the
+picker's popover doesn't take it, and closes when another window does), the share services and the settings'
+routing are checked by hand before a release. The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 91 %). Keep it one to two points below the measured total
 (92.09 % for 0.6.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: opening Finder
@@ -98,6 +104,21 @@ xcrun llvm-cov report "$(find .build -path '*.xctest/Contents/MacOS/*' -type f -
   -instr-profile "$(find .build -name default.profdata | head -1)" \
   -ignore-filename-regex='(\.build|Tests)/|(MenuView|MenuPanel|FilePanels|StatusItem|WallglobeApp|Snapshot|UICheck)\.swift$'
 ```
+
+## Static analysis
+
+Besides the pre-commit checks and CodeQL:
+
+- **Periphery** (unused code) runs in CI on the index the test build wrote, configured in `.periphery.yml`; a
+  declaration only the system uses (e.g. an App Intent's `description`) gets a `// periphery:ignore - <why>`.
+  Locally, with the [release binary](https://github.com/peripheryapp/periphery/releases) after `swift test`:
+  `periphery scan --skip-build --index-store-path .build/out` (`.build/debug/index/store` with the native
+  build system).
+- **SonarQube Cloud** ([project](https://sonarcloud.io/project/overview?id=spielkind_wallglobe)): the CI job
+  `sonar` analyzes `main` and pull requests with the line coverage of the test run (converted by
+  `scripts/sonar-coverage.py`), configured in `sonar-project.properties`. It needs the `SONAR_TOKEN` secret, so
+  it is skipped for pull requests from forks; the project's automatic analysis is off. A failing scan (an
+  outage, an expired token) doesn't fail CI, so it can't hold up a release; the analysis has its own check.
 
 ## Pull requests
 

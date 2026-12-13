@@ -13,6 +13,9 @@ import AppKit
     private let hold: (Bool) -> Void
     private var holding = false
     private var windowClose: NSObjectProtocol?
+    /// Esc and clicks in the gallery while the picker is up: a dismissal by one of them keeps the gallery.
+    private var ownEvents: Any?
+    private var dismissedHere = false
     /// The gallery's panel or window.
     private weak var window: NSWindow?
 
@@ -33,6 +36,18 @@ import AppKit
         ) { [weak sharing] _ in
             MainActor.assumeIsolated { sharing?.end() }
         }
+        // Local events, handled on the main thread: Esc in the picker, a click in the gallery
+        sharing.ownEvents = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) {
+            [weak sharing] event in
+            MainActor.assumeIsolated {
+                guard let sharing else { return }
+                let gallery = event.window != nil && event.window === sharing.window
+                if (event.type == .keyDown && event.keyCode == 53) || (event.type != .keyDown && gallery) {
+                    sharing.dismissedHere = true
+                }
+            }
+            return event
+        }
         let picker = NSSharingServicePicker(items: [file])
         picker.delegate = sharing
         picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
@@ -41,6 +56,8 @@ import AppKit
     private func end() {
         if let windowClose { NotificationCenter.default.removeObserver(windowClose) }
         windowClose = nil
+        if let ownEvents { NSEvent.removeMonitor(ownEvents) }
+        ownEvents = nil
         if holding {
             holding = false
             hold(false)
@@ -61,14 +78,26 @@ import AppKit
     ) -> (any NSSharingServiceDelegate)? { self }
 
     // The service's delegate methods are main-actor methods in the SDK (NS_SWIFT_UI_ACTOR)
-    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) { end() }
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) { serviceEnded() }
 
-    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) { end() }
+    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) { serviceEnded() }
 
-    /// Dismissed without a choice. With a click elsewhere the gallery goes too, as it would without the
-    /// picker – closed while still held, so it isn't given the keyboard back first.
-    private func dismissed() {
-        if let window, window.isVisible, !window.frame.contains(NSEvent.mouseLocation) { window.close() }
+    /// Shared, or the service was cancelled (also with a click into another app): like a menu after a
+    /// choice, the gallery goes – closed while still held, so it never gets the keyboard back behind
+    /// another app.
+    private func serviceEnded() {
+        if let window, window.isVisible { window.close() }
         end()
     }
+
+    /// Dismissed without a choice. Only with Esc or a click in the gallery the gallery stays and gets the
+    /// keyboard back. Anything else took the user elsewhere (a click in another app, ⌘-Tab, Spotlight or
+    /// another app's panel, which may not even activate its app – or VoiceOver, which leaves no event to tell):
+    /// the gallery goes too, as it would without the picker – closed while still held, so it isn't given the
+    /// keyboard back first.
+    private func dismissed() {
+        if let window, window.isVisible, !dismissedHere { window.close() }
+        end()
+    }
+
 }

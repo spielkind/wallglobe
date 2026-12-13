@@ -190,7 +190,8 @@ Wallglobe never takes a power assertion, never schedules a wake and has no timer
 sleeps; the callback returns `.deferred` when `shouldDefer` is set and `.finished` right away while the
 screens sleep (waking up triggers a check anyway). When the Mac goes to sleep, the
 screens sleep or the session becomes inactive (fast user switching), `pauseAutomaticWork()` cancels a
-running automatic refresh and the downloads it started. The three conditions are tracked separately;
+running automatic refresh and the downloads it started; a refresh the user asked for that waited behind
+it runs right away, except while another user is active. The three conditions are tracked separately;
 automatic checks and re-applying resume only once none of them holds any more (screens waking up while
 another user is active resume nothing). User-initiated downloads continue. A new image
 whose automatic download failed or was cancelled counts as due, so it is retried at the next
@@ -283,13 +284,16 @@ flowchart LR
     A -->|yes| P["for each screen"] --> Q{"current wallpaper"}
     Q -->|"can't be read (nil)"| Keep
     Q -->|"macOS default desktop<br/>/System/Library/CoreServices/DefaultDesktop.heic,<br/>/System/Library/Wallpapers/.default/…"| Set["set Wallglobe image"]
-    Q -->|"file definitely gone<br/>(lstat → ENOENT)"| Set
+    Q -->|"file definitely gone<br/>(lstat → ENOENT, nearest folder<br/>there – links resolved – and<br/>not under /Volumes or on autofs)"| Set
     Q -->|"Wallglobe-named file<br/>in a Wallglobe folder"| Set
     Q -->|"anything else: own pictures, Apple pictures<br/>picked by the user, files the sandbox can't read"| Keep["keep"]
 ```
 
 Inside the sandbox, `FileManager.fileExists` also returns `false` for files the app may not read
-(Downloads, Desktop, iCloud …); only `ENOENT` from `lstat` counts as "gone". A screen whose wallpaper
+(Downloads, Desktop, iCloud …); only `ENOENT` from `lstat` counts as "gone", and only if the nearest folder
+that is still there (links resolved) is neither on autofs nor under `/Volumes`: drives there come and go, an
+unmounted share may leave an empty mount folder behind, and another drive of the same name may be mounted
+in its place. A screen whose wallpaper
 can't be read at all is left alone. Setting an image explicitly (*Set as Wallpaper*, the daily image,
 rotation) replaces whatever is shown.
 
@@ -301,8 +305,9 @@ a tenth of it as tolerance, so macOS can batch it with other work). It applies o
 and picks at random from the chosen pool – avoiding what is on screen. Pools: the recent images (may
 download, like automatic downloads not on constrained or expensive networks), the favorites, or
 everything downloaded (the archive entries whose file exists). A new image of the day resets the
-interval, so it stays up for a full period. *Random wallpaper* (menu, right-click, Shortcuts) uses the
-downloaded images and works offline.
+interval, so it stays up for a full period. *Random wallpaper* (menu, right-click, Shortcuts) picks from
+the downloaded images and the current source's images of the last 30 days (downloading one if needed);
+without a network it falls back to a downloaded one.
 
 ### Dimming in Dark Mode
 
@@ -332,7 +337,13 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   (the folder listing for *Downloaded images*, rotation and random picks) are `@concurrent`; so are the
   cleanup's scan of the recorded files and stored histories, whose result is checked again on the main
   actor, and the deletion itself (`Desktop.removeOwnFiles`), during which downloads and writes wait.
-  `Library` writes its JSON files on a serial background queue; reads wait for pending writes.
+  `Library` writes its JSON files on a serial background queue, flushed to the drive before they replace
+  the old file (`DurableFile`, like the record of owned files; `F_FULLFSYNC`, `fsync` where that isn't
+  supported) – an atomic write alone may leave an empty file after a power loss, and empty favorites would
+  let the cleanup delete their images. A failed save is shown (`saveWarning`) until that list is saved
+  again – the current history, the favorites and the archive are written again with each check (due or not,
+  online or not; `saveUnsavedLists`); temporary files an interrupted save left behind are removed at launch once they are older than 10
+  minutes. Reads wait for pending writes.
   `OwnedFiles` flushes its record on a queue of its own, in the order of the changes, so library reads
   never wait for a flush. The UI reads no files while drawing (e.g. whether a Spotlight preview needs a download
   is found when the preview is loaded). The file checks that could hang on a network drive whose server
@@ -363,10 +374,17 @@ against stale results after an `await`:
 | `applySequence` | every `apply` starts | `apply`, *Random wallpaper* (after the folder listing and in its offline fallback), rotation (after the folder listing), moving images to a new folder | a slow download or folder listing replacing a newer choice |
 | `rotationRevision`, `lastRotation` | rotation settings change / an image is applied | rotation, after the folder listing | a rotation for old settings, or twice in one interval |
 | `folderRevision` | the folder changes | moving images to a new folder | an earlier folder change re-applying its images |
+| `desktopChanges` (minus `folderMoves`) | an `apply` recorded what it set (`folderMoves`: one that moved images to a new folder) | moving images to a new folder | a folder change putting back images over a choice set meanwhile – unlike `applySequence`, also one that was already running |
+| `dimmingRevision` | *Dim in Dark Mode* switched | after making the variants | an earlier switch's bookkeeping |
 | `refreshTask` / `pendingRefresh` | — | `refresh` | parallel refreshes; requests are merged and run afterwards instead of being dropped |
 
 `refreshing` and `applying` (a counter) are separate, so *Set as Wallpaper* stays usable while a
-background check runs, and overlapping operations can't clear each other's flag.
+background check runs, and overlapping operations can't clear each other's flag. `settingDesktop` counts the
+applies past their download. A folder change waits until no apply runs (`noApplyRunning`) – one being set
+wins over the move; switching *Dim in Dark Mode* only waits for those past their download (one still
+downloading makes the variant for the new setting itself) and then swaps the recorded paths that are still
+current. Before each move, and again right before it sets the desktop, the screen has to show the picture it
+showed when the folder changed.
 
 ## Storage
 
@@ -385,13 +403,13 @@ flowchart TB
 | Data | Where | Notes |
 |---|---|---|
 | Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch (without UI and without mounting volumes) and refreshed when stale; if it fails the app falls back to the default, says so and tries again when a volume is mounted or the Mac wakes up. Each security scope that is started is stopped exactly once, never while it is the folder in use |
-| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there (unless an identical copy exists; names are `.broken-<time>-<UUID>`, never taken). Of the copies of a file, 3 are kept: the one just made – never pruned, whatever the clock or the names say – and the most recently created others; a copy counts as made only if it is still there after pruning. If that copy can't be written, the list isn't saved for the rest of the run – like a file that can't be read – so its broken entries aren't lost. Bing histories keep at most 8 images (what the feed serves, also when an older, longer history is read), Spotlight's 12; entries this version doesn't accept stay in the file |
+| History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there (unless an identical copy exists; names are `.broken-<time>-<UUID>`, never taken). Of the copies of a file, 3 are kept: the one just made – never pruned, whatever the clock or the names say – and the most recently created others; a copy counts as made only if it is still there after pruning. If that copy can't be written, the list isn't saved – like a file that can't be read – until a later read keeps the copy (the current history and the archive are read again with each check while they couldn't be saved), so its broken entries aren't lost. Bing histories keep at most 8 images (what the feed serves, also when an older, longer history is read), Spotlight's 12; entries this version doesn't accept stay in the file |
 | Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. Entries this version doesn't accept (e.g. an image host that is no longer allowed) stay in the file when it is saved and keep their images, without being shown. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
-| Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
+| Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000; additions refused while it couldn't be read are only the current history's again later), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
 | State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `lastRotation` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests |
 | Owned files | `Application Support/Wallglobe/owned-files.json` | path → file identity of every file Wallglobe wrote, flushed to disk before each gets its final name. Taken over once from the UserDefaults key `ownedFiles` of earlier versions. Unreadable: never overwritten, changes (and so new files) are refused and nothing is deleted until it can be read again; not valid JSON: set aside as `.broken-<time>` |
-| Previews | memory only | 800 px thumbnails of the current image and its neighbours; released when the menu closes |
+| Previews | memory only | 800 px thumbnails of the current image and its neighbours; when the menu closes all but the current one are released |
 
 **Cleanup** (only with *Keep downloaded images* off; after applying and after the history changed)
 deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at
@@ -407,7 +425,8 @@ that ignore ownership, such as exFAT and FAT drives, where any real folder is us
 a link, removed again once empty or if created but unusable) and its identity is checked *there* – only
 then is it removed with `unlinkat`. A file that took the name between the check and the move is put back
 untouched – under `<name> (recovered <time>).<ext>` if its name is taken again. At launch, anything a
-crash left in the trash is put back the same way; nothing in it is ever deleted. Nothing is ever removed
+crash left in the trash of the folder in use is put back the same way (a trash in another folder waits
+for a launch with that folder); nothing in it is ever deleted. Nothing is ever removed
 recursively, so a folder or link put there meanwhile is never removed. Nothing is deleted while a history or the favorites can't be read (they
 might name the file), while the record of owned files can't be read or while an image is being set. Lists
 read only in part, and the set-aside `.broken-*` copies, protect what they may name instead of stopping the
@@ -451,8 +470,9 @@ file's place, or a different identity on a volume with a known UUID: entries in 
 (unmounted volume, no access, I/O error), of a regular file that can't be opened, or on a volume whose UUID
 can't be read are kept. The record is only written when it
 changed.
-Temporary `.partial` files a crash left behind are removed at launch once they are older than 10 minutes
-(younger ones may belong to a download that is running).
+Temporary `.partial` files a crash left behind in the folder in use are removed at launch once they are
+older than 10 minutes (younger ones may belong to a download that is running) – not on drives without a
+readable UUID, where nothing is deleted automatically.
 A *Save a copy* target is removed from the record, so a saved copy is never cleaned up.
 **Changing the folder** copies the images on screen and the favorites into the new folder while the old
 one is still accessible (no network needed), then moves each screen's wallpaper along.
@@ -475,7 +495,7 @@ flowchart LR
 ```
 
 - The allowlist is enforced for every request, every redirect, every response URL and every image URL
-  that comes from a feed. Requests send only `User-Agent: Wallglobe` and `Accept-Language: en`.
+  that comes from a feed. The only headers Wallglobe sets are `User-Agent: Wallglobe` and `Accept-Language: en`.
 - The ad-hoc signature's designated requirement is pinned to the bundle identifier
   (`codesign -r '=designated => identifier "io.github.spielkind.wallglobe"'`), so macOS treats updates as
   the same app (sandbox container, folder bookmark, login item).
@@ -552,7 +572,12 @@ flowchart LR
   (`SharePicker`), not SwiftUI's `ShareLink`: the picker – and services such as Messages – open a popover
   that takes the keyboard from the non-activating gallery panel, which would close it (and the picker with
   it). `SharePicker` holds the gallery until the picker is dismissed or the service is done, at the latest
-  until the gallery closes; dismissed with a click outside the gallery, it closes the gallery too. Not in
+  until the gallery closes. Dismissed by a click in the gallery (seen by a local event monitor while the
+  picker is up), the gallery stays and gets the keyboard back. The picker's menu runs in a process of its
+  own (the share sheet service), so Esc there never reaches Wallglobe: it closes the gallery too, as does
+  any other way of going elsewhere – a click in another app, ⌘-Tab, another app's panel, or VoiceOver
+  (Spotlight takes the keyboard while the menu stays). Once a chosen service has shared or was cancelled, the gallery
+  closes like a menu after a choice – never handing the keyboard back behind another app. Not in
   the right-click menu: a picker shown from the menu bar icon sits in the menu bar, and Bartender recorded
   it as another Wallglobe item (`ShareSheet.Popover`).
 - Switching the Dock icon (in the settings window – the gallery panel and the reopen window have closed when
@@ -577,7 +602,7 @@ flowchart LR
   none of its own; the pull-down menus carry their label and current value) and their help text as
   tooltip and VoiceOver hint, the pager buttons have labels and are hidden
   from VoiceOver when disabled, the preview offers an *Open full size* action.
-- `Snapshot` shows the views in real windows and captures them with ScreenCaptureKit (offscreen rendering
+- `Snapshot` shows the views in real windows – the gallery in its `MenuPanel`, as under the icon – and captures them with ScreenCaptureKit (offscreen rendering
   leaves out Liquid Glass and accent colors); it runs with `dryRun` (the wallpaper is never changed) on
   temporary settings and folders, and shows the default folder and the version from `Info.plist`. The
   windows are centered on the screen, away from the menu bar, and snapshot mode returns before the status
