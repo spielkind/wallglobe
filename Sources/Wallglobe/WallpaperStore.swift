@@ -1782,8 +1782,9 @@ final class WallpaperStore {
             // The moves' own changes don't count as a newer choice for a folder change that follows
             // (counted in `apply` itself: a choice recorded while a move waits isn't the move's)
             // A picture set in System Settings meanwhile stays – also one set while a move downloads
+            // (and no other folder chosen meanwhile, which moves the images itself)
             @MainActor func stillShown(_ i: Int) -> Bool {
-                desktop.imageURL(for: screens[i])?.standardizedFileURL == files[i]
+                revision == folderRevision && desktop.imageURL(for: screens[i])?.standardizedFileURL == files[i]
             }
             @MainActor func move(_ wallpaper: Wallpaper, _ target: Target, _ unchanged: @escaping @MainActor () -> Bool) async
                 -> ApplyResult
