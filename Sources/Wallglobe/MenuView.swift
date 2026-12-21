@@ -319,14 +319,6 @@ struct SettingsView: View {
     @State private var proposed: Retention?
     @State private var measuring = false
 
-    private struct Measurement: Equatable {
-        let folder: URL
-        let policy: Retention
-        let openCount: Int
-        let version: Int
-        let busy: Bool
-    }
-
     var body: some View {
         @Bindable var store = store
         Form {
@@ -480,12 +472,12 @@ struct SettingsView: View {
         }
         .frame(width: Self.width)
         .uiCheckSpace()
-        .task(
-            id: Measurement(
-                folder: store.folder, policy: store.retention, openCount: store.loginItemCheck,
-                version: store.storageRevision, busy: store.isApplying)
-        ) {
+        .task(id: [
+            store.folder.path, store.retention.rawValue, String(store.loginItemCheck),
+            String(store.storageRevision), String(store.isApplying),
+        ]) {
             measuring = true
+            guard !store.isApplying else { return }
             let result = await store.storagePreview(for: store.retention)
             guard !Task.isCancelled else { return }
             storage = result

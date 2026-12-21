@@ -1743,7 +1743,7 @@ final class WallpaperStore {
         let sizes = scan.sizes.filter { ownedFiles.files[$0.key] == owned[$0.key] }
         let eligible = removableFiles(after: scan, policy: policy, preview: true)
         return StoragePreview(
-            policy: policy, count: sizes.count, bytes: sizes.values.reduce(0, +),
+            count: sizes.count, bytes: sizes.values.reduce(0, +),
             removableCount: eligible.count, removableBytes: eligible.keys.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) },
             canEvaluate: scan.protection != nil && !library.hasUnreadableLists && !ownedFiles.isUnreadable && !isApplying && deletion == nil
         )
