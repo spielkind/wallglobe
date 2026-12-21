@@ -1,7 +1,7 @@
 # Architecture
 
-Wallglobe is a single SwiftPM executable target of about 4,000 lines of Swift code (not counting comments,
-blank lines and the debug-only tools), without any third-party code. This document explains how it is put together, how data flows through it and which rules keep it
+Wallglobe is a single SwiftPM executable target without any third-party code.
+This document explains how it is put together, how data flows through it and which rules keep it
 correct, private and cheap to run. For building and contributing see [CONTRIBUTING.md](../CONTRIBUTING.md),
 for the security model [SECURITY.md](../SECURITY.md).
 
@@ -44,7 +44,11 @@ flowchart LR
 | [`DockIcon.swift`](../Sources/Wallglobe/DockIcon.swift), [`LoginItem.swift`](../Sources/Wallglobe/LoginItem.swift) | The Dock icon (activation policy; brings the settings window back after switching) and launch at login (`SMAppService`); the store gets both through `SystemHooks`, tests have stand-ins |
 | [`FilePanels.swift`](../Sources/Wallglobe/FilePanels.swift) | The save and open panels (one at a time, brought to the front); the store gets them through `SystemHooks`, tests answer them |
 | [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
-| [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: settings, history, favorites, refresh and rotation scheduling, applying (per display, dimmed), downloads, cleanup, folder access |
+| [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | Observable state for the UI and Shortcuts. Owns the lists and settings, schedules and runs refreshes and rotations, downloads and applies images, coordinates folder access and cleanup |
+| [`GalleryState.swift`](../Sources/Wallglobe/GalleryState.swift) | Collection, cursor, selection outside the lists and restoration after loading |
+| [`PreviewCache.swift`](../Sources/Wallglobe/PreviewCache.swift) | Decoded thumbnails, which to keep, failures and Spotlight preview download status |
+| [`RefreshQueue.swift`](../Sources/Wallglobe/RefreshQueue.swift) | One active check, merging waiting requests, cancellation and deferred network returns |
+| [`ApplyArbiter.swift`](../Sources/Wallglobe/ApplyArbiter.swift) | Which wallpaper requests can still change the desktop and which manual choices count in place of the daily image |
 | [`ImageFileChecks.swift`](../Sources/Wallglobe/ImageFileChecks.swift) | Off-main probes of the cache, desktop paths and recorded files; the store owns reservations and the final decision |
 | [`Retention.swift`](../Sources/Wallglobe/Retention.swift) | Calendar cutoffs and the read-only storage estimate |
 | [`SystemHooks.swift`](../Sources/Wallglobe/SystemHooks.swift) | Scheduling, system events, login and Dock integration, file panels, opening URLs and revealing files in Finder |
@@ -88,15 +92,32 @@ classDiagram
     class WallpaperStore {
         source, market, uhd, autoChange, …
         history: [Wallpaper]
-        index: Int
-        appliedID: String?
-        previews: [id: NSImage]
+        favorites: [Wallpaper]
+        applied: Wallpaper?
         refresh(force, applyNewest, automatic)
         applyCurrent()
     }
+    class GalleryState {
+        collection: Collection
+        index: Int
+        outside: Wallpaper?
+    }
+    class PreviewCache {
+        images: [id: NSImage]
+    }
     Wallpaper --> Source
     WallpaperStore "1" o-- "0..12" Wallpaper : history
+    WallpaperStore *-- GalleryState
+    WallpaperStore *-- PreviewCache
+    WallpaperStore *-- RefreshQueue
+    WallpaperStore *-- ApplyArbiter
 ```
+
+The store owns all four components on the main actor. Their APIs do not depend on `WallpaperStore`.
+`GalleryState` works on the lists passed in by the store. An archive pick outside both lists leaves
+the cursor in place so browsing returns to the previous image. `PreviewCache` checks the current
+selection again after decoding. Closing the gallery releases all but the current thumbnail; the
+store separately cancels a pending save and invalidates any share request.
 
 - **`id`** identifies an image across launches: `bing-<asset id incl. market>` or `spotlight-<entityId>`.
 - **`day`** is a calendar day (`yyyy-MM-dd`), not a `Date`. For Bing it is the *market's* day: the feed
@@ -172,6 +193,13 @@ flowchart TD
     Apply -->|"failed / feed changed / auto-change off"| Retry["autoAppliedID unchanged →<br/>retried on the next due check"]
 ```
 
+**Overlapping checks.** `RefreshQueue` combines requests arriving during a check into one successor.
+Any caller can force it; it stays automatic only if all callers asked for an automatic check. The
+latest explicit `applyNewest` request supplies the marker for the last successful manual pick.
+Callers share the result. A shortcut can withdraw from a cancellation handler off the main actor,
+so joining and leaving update the caller count under the same lock. A new caller never revives
+an abandoned request. The store runs the fetch and acts on the queue's next step.
+
 **The daily image and a user's choice.** `autoAppliedID` remembers a daily image already handled,
 including a pending one superseded by a successful manual choice for all displays. A failed choice
 leaves the daily image pending. An automatic retry does not fetch a different Spotlight batch when
@@ -240,12 +268,14 @@ sequenceDiagram
     autonumber
     participant UI as MenuView
     participant S as WallpaperStore
+    participant A as ApplyArbiter
     participant C as WallpaperClient
     participant FS as Image folder
     participant D as Desktop / NSWorkspace
 
     UI->>S: applyCurrent()
-    S->>S: applySequence += 1 (remember own number)
+    S->>A: begin(target, reason, generation)
+    A-->>S: request
     S->>S: cachedFile? (UHD satisfies HD, not vice versa)
     alt not cached
         S->>C: download(wallpaper, uhd)
@@ -256,12 +286,15 @@ sequenceDiagram
         S->>S: record path + file identity (volume UUID, file number, creation time) of the .partial in owned-files.json (flushed to disk)
         S->>FS: rename without replacing (RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity); on exFAT/FAT a copy into a new O_EXCL file, recorded once flushed
     end
-    S->>S: automatic: same feed & auto-change still on? · still the latest apply?
+    S->>A: isCurrent(request, ...) after each download
     opt Dim in Dark Mode
         S->>FS: <name>_dim.heic (original + 35 % darker, tagged apple_desktop:apr)
     end
+    S->>A: isCurrent(request, ...) before changing the desktop
     S->>D: setDesktopImageURL per screen: one image everywhere, or one per screen (continue on errors)
+    S->>A: recordChange if any screen succeeded
     S->>S: appliedID (main screen), appliedPath, screenFiles, appliedFiles (last 16) · shownWallpapers · cleanUp()
+    S->>A: finish(request) even on early exit
 ```
 
 `apply` takes a list of images: one for every screen, or one per screen in screen order (main screen
@@ -387,18 +420,19 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
 - **Parsers and the client** are `nonisolated` value types (`Sendable`); pure helpers in `Desktop`
   are `nonisolated`.
 
-The main actor serialises code *between* suspension points, not across them. These counters guard
+The main actor serialises code *between* suspension points, not across them. These checks guard
 against stale results after an `await`:
 
-| Guard | Bumped when | Checked after `await` in | Prevents |
+| Guard | Changes when | Checked after `await` in | Prevents |
 |---|---|---|---|
+| `GalleryState.revision` | browsing, focusing a picture or switching collections | startup and saving a copy | restoring an old cursor or opening a save panel for an earlier choice |
 | `generation` | source or region changes | `runRefresh`, automatic `apply` | results of the old feed overwriting the new one |
-| `applySequence`, `displayPicks` | every `apply` starts | `apply`, *Random wallpaper*, rotation and folder moves | a slow request replacing a newer choice; manual single-display requests on different displays are independent |
-| `rotationRevision`, `lastRotation` | rotation settings change / an image is applied | rotation, after the folder listing | a rotation for old settings, or twice in one interval |
+| `ApplyArbiter.sequence` and per-display picks | an `apply` starts | `apply`, *Random wallpaper* and reapplying | a slow request replacing a newer choice; manual picks on different displays are independent until a request for all displays supersedes them |
+| `ApplyArbiter.rotationCheckpoint`, `lastRotation` | rotation settings change or an image is requested or applied | rotation, after the folder listing | a rotation for old settings, or twice in one interval |
 | `folderRevision` | the folder changes | moving images to a new folder | an earlier folder change re-applying its images |
-| `desktopChanges` (minus `folderMoves`) | an `apply` recorded what it set (`folderMoves`: one that moved images to a new folder) | moving images to a new folder | a folder change putting back images over a choice set meanwhile – unlike `applySequence`, also one that was already running |
+| `ApplyArbiter.folderCheckpoint` | a request starts or a request other than a folder move changes the desktop | moving images to a new folder | a folder move undoing a choice, even one already underway when the folder changed |
 | `dimmingRevision` | *Dim in Dark Mode* switched | after making the variants | an earlier switch's bookkeeping |
-| `refreshTask` / `pendingRefresh` | — | `refresh` | parallel refreshes; requests are merged and run afterwards instead of being dropped |
+| `RefreshQueue` request identity | a check starts, finishes or is cancelled | `RefreshQueue.finish` | a late completion clearing the next check |
 
 `refreshing` and `applying` (a counter) are separate, so *Set as Wallpaper* stays usable while a
 background check runs, and overlapping operations can't clear each other's flag. `settingDesktop` counts the
@@ -682,6 +716,8 @@ market's calendar day, file names and their uniqueness, the host allowlist (port
 hosts) and link filter, JPEG validation (truncated files, other formats, oversized images), file
 ownership and identity (folders and symlinks are never "own files"), exclusive writes, the replace
 rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks and the market detection.
+`GalleryStateTests`, `PreviewCacheTests`, `RefreshQueueTests` and `ApplyArbiterTests` exercise the
+selection, thumbnail lifetime, queue transitions and competing wallpaper requests without a store.
 `RobustnessTests` collects the hostile-input cases from an adversarial test run. `FeatureTests` covers
 favorites (also after a failed read), the archive, cleanup with favorites, deleting through the trash (a
 file that takes the name meanwhile is put back, leftovers are recovered, volumes without ownership), the
