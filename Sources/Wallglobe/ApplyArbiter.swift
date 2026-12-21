@@ -12,8 +12,6 @@ struct ApplyArbiter {
         var automatic: Bool { self == .daily || self == .rotation }
     }
 
-    enum Session { case active, asleep, inactive }
-
     struct Request {
         fileprivate let sequence: Int
         fileprivate let target: Target
@@ -68,7 +66,7 @@ struct ApplyArbiter {
         return request
     }
 
-    func isCurrent(_ request: Request, generation: Int, session: Session, autoChange: Bool, rotationEnabled: Bool) -> Bool {
+    func isCurrent(_ request: Request, generation: Int, session: DesktopSession, autoChange: Bool, rotationEnabled: Bool) -> Bool {
         guard session != .inactive else { return false }
         switch request.reason {
         case .user, .folderMove: break
