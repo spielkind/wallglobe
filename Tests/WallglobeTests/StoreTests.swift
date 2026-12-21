@@ -311,6 +311,7 @@ extension TestSandbox {
         try #require(await eventually { store.errorMessage != nil })
         gate.open()
         await refresh.value
+        try #require(await eventually { !store.isApplying }, "the failed manual pick has finished its fallback lookup")
         #expect(store.prefs.string(.autoAppliedID) == nil)
         store.prefs.set(Date.now.addingTimeInterval(-660), .lastAttempt)
         await store.refreshAndWait(automatic: true)
@@ -973,6 +974,26 @@ extension TestSandbox {
 }
 
 @Suite @MainActor struct RotationTests {
+    @Test func aSupersededRotationCannotKeepACancelledDailyShortcutBusy() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let service = ControlledService(feed: [sample("shared")])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        store.rotation = 60
+        let scheduler = try #require(sandbox.system.schedulers["rotate"])
+        let rotation = Task { await scheduler.run() }
+        try #require(await eventually { service.started == 1 })
+        let daily = Task { await store.applyNewest() }
+        try #require(await eventually { service.started == 2 })
+        daily.cancel()
+        try #require(await eventually { service.cancelled == 2 && !store.isApplying })
+        #expect(await !daily.value)
+        #expect(await rotation.value == .finished)
+        #expect(sandbox.desktop.changes == 0)
+    }
+
     @Test func sleepingDuringTheInitialCacheLookupStartsNoRotationDownload() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -1083,6 +1104,36 @@ extension TestSandbox {
     func bookmark(_ folder: URL) throws -> Data {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return try folder.bookmarkData(options: .withSecurityScope)
+    }
+
+    @Test func aFailedChoiceDuringPreparationStillLetsTheCurrentImageMove() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let old = sample("archived")
+        sandbox.library.addToArchive([old])
+        let file = custom.appending(path: old.fileName(uhd: true))
+        try testJPEG().write(to: file)
+        sandbox.desktop.images["display-0"] = file
+        let gate = Gate()
+        defer { gate.open() }
+        let service = ScriptedService(fetchGate: gate)
+        let store = sandbox.store(client: service)
+        store.startWork()
+        try #require(await eventually { gate.isWaiting })
+        var preparing = false
+        let choice = Task {
+            preparing = true
+            return await store.applyNewest()
+        }
+        try #require(await eventually { preparing })
+        store.resetFolder()
+        try #require(await eventually { !Desktop.isMissing(sandbox.file(old)) })
+        gate.open()
+        #expect(await !choice.value)
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images["display-0"] == sandbox.file(old))
     }
 
     @Test func imagesComeAlongWhenTheFolderIsReset() async throws {
@@ -1485,6 +1536,30 @@ extension TestSandbox {
 }
 
 @Suite @MainActor struct PreviewTests {
+    @Test func reopeningTheGalleryTracksAnImageStillNeededElsewhere() async throws {
+        let sandbox = TestSandbox(defaults: ["source": "spotlight"])
+        defer { sandbox.remove() }
+        let image = spotlightSample("shared", day: "2026-12-10")
+        let service = ControlledService(feed: [image], image: try testJPEG())
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        let other = Task { await store.ensureDownloaded(image) }
+        try #require(await eventually { service.started == 1 })
+        let preview = Task { await store.preview(for: image, download: true) }
+        try #require(await eventually { store.isLoadingPreviewDownload(image) })
+        preview.cancel()
+        await preview.value
+        store.menuClosed()
+        store.menuOpened()
+        await store.preview(for: image)
+        #expect(store.isLoadingPreviewDownload(image) && !store.needsPreviewDownload(image))
+        service.release(1)
+        try #require(await other.value != nil)
+        await store.preview(for: image)
+        #expect(store.previews[image.id] != nil && service.started == 1)
+    }
+
     @Test func previewsAreKeptForTheCurrentImageAndItsNeighboursOnly() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -1662,6 +1737,7 @@ extension TestSandbox {
         let check = Task { try await RefreshIntent.run(store) }
         try #require(await eventually { service.started == 1 })
         check.cancel()
+        try #require(await eventually { !store.isApplying && service.cancelled == 1 })
         service.release(1)
         await #expect(throws: CancellationError.self) { try await check.value }
         #expect(sandbox.desktop.changes == 0 && store.prefs.date(.lastRotation) == nil)

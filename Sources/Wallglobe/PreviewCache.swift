@@ -7,20 +7,24 @@ final class PreviewCache {
     private(set) var images: [String: NSImage] = [:]
     private(set) var failed: Set<String> = []
     private var awaitingDownload: Set<String> = []
-    private var loading: Set<String> = []
+    private var loading: [String: UUID] = [:]
 
     func needsDownload(_ id: String) -> Bool { awaitingDownload.contains(id) }
-    func isLoading(_ id: String) -> Bool { loading.contains(id) }
+    func isLoading(_ id: String) -> Bool { loading[id] != nil }
 
     /// Browsing back to a Spotlight image must not offer a second download while the first is running.
     func waitForConsent(_ id: String) {
         if !isLoading(id) { awaitingDownload.insert(id) }
     }
 
-    func download(_ id: String, using fetch: () async -> URL?) async -> URL? {
+    /// Track the worker, not the gallery waiter: closing the panel may leave other callers attached.
+    func trackDownload(of wallpaper: Wallpaper, using fetch: () async -> URL?) async -> URL? {
+        guard !Task.isCancelled else { return nil }
+        guard wallpaper.thumbnailURL == nil else { return await fetch() }
+        let id = wallpaper.id, token = UUID()
         awaitingDownload.remove(id)
-        loading.insert(id)
-        defer { loading.remove(id) }
+        loading[id] = token
+        defer { if loading[id] == token { loading[id] = nil } }
         return await fetch()
     }
 
@@ -35,6 +39,7 @@ final class PreviewCache {
             failed.insert(id)
             return
         }
+        awaitingDownload.remove(id)
         images = images.filter { keep.contains($0.key) }
         images[id] = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }

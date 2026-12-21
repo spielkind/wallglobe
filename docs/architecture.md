@@ -208,7 +208,8 @@ flowchart TD
 Any caller can force it; it stays automatic only if all callers asked for an automatic check. The
 latest explicit `applyNewest` request supplies the marker for the last successful manual pick.
 Callers share the result. A shortcut can withdraw from a cancellation handler off the main actor,
-so joining and leaving update the caller count under the same lock. A new caller never revives
+so joining and leaving update the caller count under the same lock. The last caller to withdraw
+cancels the task outside the lock, even during a subsequent rotation. A new caller never revives
 an abandoned request. The store runs the fetch and acts on the queue's next step.
 An accepted successor still drains the queue if the first check made another fetch unnecessary.
 This preserves deferred network events, due rotation and favorite downloads. The active request's
@@ -337,6 +338,9 @@ background transfer, which cannot use Low Data Mode and does not wait for connec
 callers move to the replacement immediately; the old transfer cannot clear its entry. Each caller
 can stop waiting without blocking on the network or cancelling a transfer still needed by another
 caller. When the last one leaves, the pool removes the entry before stopping the task.
+`ApplyArbiter` cancels only the displaced request's wait, not a transfer another display or a
+favorite still needs. `PreviewCache` tracks the worker for images without a thumbnail, so a
+reopened gallery still sees progress after its previous caller left.
 
 File writes and
 reads of whole images run off the main actor (`Desktop.writePartial`, `Desktop.publish`, `Desktop.read`,
@@ -457,14 +461,15 @@ against stale results after an `await`:
 | `ApplyArbiter.isCurrent` and `canReapply` | a request claims a target | preparing the choice, applying and reapplying | a slow request replacing a newer choice; picks on different displays are independent until a request for all displays supersedes them |
 | `ApplyArbiter.canRotate`, `lastRotation` | rotation settings change or an image is requested or applied | rotation, after the folder listing | a rotation for old settings, or twice in one interval |
 | `folderRevision` | the folder changes | moving images to a new folder | an earlier folder change re-applying its images |
-| `ApplyArbiter.canMoveWallpapers` | a request starts or a request other than a folder move changes the desktop | moving images to a new folder | a folder move undoing a choice, even one already underway when the folder changed |
+| `ApplyArbiter.canMoveWallpapers` | a manual choice is pending or a request other than a folder move changes the desktop | moving images to a new folder | a folder move undoing a choice, even one already underway when the folder changed |
 | `dimmingRevision` | *Dim in Dark Mode* switched | after making the variants | an earlier switch's bookkeeping |
 | `RefreshQueue` request identity | a check starts, finishes or is cancelled | `RefreshQueue.finish` | a late completion clearing the next check |
 
 `refreshing` and `applying` (a counter) are separate, so *Set as Wallpaper* stays usable while a
 background check runs, and overlapping operations can't clear each other's flag. `settingDesktop` counts the
-applies past their download. A folder change waits until no apply runs (`noApplyRunning`) – one being set
-wins over the move; switching *Dim in Dark Mode* only waits for those past their download (one still
+applies past their download. A folder change waits for manual choices still being prepared as well
+as running applies (`noApplyRunning`). A successful change wins; a failed choice leaves the old
+image to move. Switching *Dim in Dark Mode* only waits for those past their download (one still
 downloading makes the variant for the new setting itself) and then swaps the recorded paths that are still
 current. Before each move, and again right before it sets the desktop, the screen has to show the picture it
 showed when the folder changed.
