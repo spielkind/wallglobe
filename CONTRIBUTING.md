@@ -167,10 +167,15 @@ git switch -c release/X.Y.Z
 # CHANGELOG.md: rename "Unreleased" to "[X.Y.Z] - YYYY-MM-DD", add a new empty "Unreleased"
 git commit -sS -am "chore(release): X.Y.Z"
 git push -u origin release/X.Y.Z && gh pr create --fill
-# after the squash merge and green CI on main:
-git switch main && git pull
-git tag -s vX.Y.Z -m "vX.Y.Z" origin/main
-git push origin vX.Y.Z
+# Use the number of the final release PR, not a moving branch tip.
+merge=$(gh pr view PR_NUMBER --repo spielkind/wallglobe --json state,mergeCommit \
+  --jq 'select(.state == "MERGED") | .mergeCommit.oid')
+git fetch origin main
+# Verify the exact commit and wait for its main CI run before tagging it.
+git merge-base --is-ancestor "$merge" origin/main &&
+  GITHUB_REPOSITORY=spielkind/wallglobe GITHUB_SHA="$merge" bash scripts/require-ci.sh &&
+  git tag -s vX.Y.Z -m "vX.Y.Z" "$merge" &&
+  git push origin vX.Y.Z
 ```
 
 Before tagging, check by hand on a Mac what the tests can't (the App Sandbox and real drives): with the

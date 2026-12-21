@@ -20,6 +20,12 @@ PLIST=Resources/Info.plist
 VERSION=${VERSION:-$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$PLIST")}
 BUILD_NUMBER=${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 
+if [[ "${1:-}" == install ]]; then
+  INSTALL_LOCK=/Applications/.Wallglobe-install.lock
+  shlock -p "$$" -f "$INSTALL_LOCK" || { echo "error: install already running or /Applications not writable" >&2; exit 1; }
+  trap 'rm -f "$INSTALL_LOCK"' EXIT
+fi
+
 if [[ "${UNIVERSAL:-0}" == 1 ]]; then arch_names=(arm64 x86_64); else arch_names=("$(uname -m)"); fi
 archs=()
 for arch in "${arch_names[@]}"; do archs+=(--arch "$arch"); done
@@ -88,6 +94,16 @@ echo "✓ $APP ($(du -sh "$APP" | cut -f1))"
 
 case "${1:-}" in
   install)
+    # Unlike mv, never put a bundle inside an existing target directory.
+    move_bundle() {
+      xcrun swift - "$1" "$2" <<'SWIFT'
+import Darwin
+if renamex_np(CommandLine.arguments[1], CommandLine.arguments[2], UInt32(RENAME_EXCL)) != 0 {
+    perror("rename")
+    exit(1)
+}
+SWIFT
+    }
     TARGET=/Applications/Wallglobe.app
     BINARY="$TARGET/Contents/MacOS/Wallglobe"
     osascript -e "quit app id \"$BUNDLE_ID\"" 2>/dev/null || true
@@ -100,25 +116,31 @@ case "${1:-}" in
     # the old version stays as a backup until the new one has started
     STAGE=$(mktemp -d "$(dirname "$TARGET")/.Wallglobe-install.XXXXXX")
     ditto "$APP" "$STAGE/Wallglobe.app"
-    if [[ -d "$TARGET" ]]; then mv "$TARGET" "$STAGE/Wallglobe-previous.app"; fi
-    if ! mv "$STAGE/Wallglobe.app" "$TARGET"; then
+    if [[ -d "$TARGET" ]]; then move_bundle "$TARGET" "$STAGE/Wallglobe-previous.app"; fi
+    if ! move_bundle "$STAGE/Wallglobe.app" "$TARGET"; then
       if [[ ! -e "$TARGET" && -d "$STAGE/Wallglobe-previous.app" ]]; then
-        mv "$STAGE/Wallglobe-previous.app" "$TARGET"
+        move_bundle "$STAGE/Wallglobe-previous.app" "$TARGET"
       fi
       echo "error: could not install to /Applications; staging directory: $STAGE" >&2
       exit 1
     fi
     # An open error can also mean a launch is still in progress. Never replace a running bundle.
     open "$TARGET" || echo "warning: open failed, checking whether Wallglobe started" >&2
-    for _ in {1..40}; do pgrep -qf "$BINARY" && break; sleep 0.25; done
-    if pgrep -qf "$BINARY"; then
+    for _ in {1..40}; do pid=$(pgrep -of "$BINARY") && break; sleep 0.25; done
+    # Keep the backup through early launch failures, not just the first sighting of the process.
+    if [[ -n "$pid" ]]; then sleep 3; fi
+    if running=$(pgrep -of "$BINARY"); then
+      if [[ "$running" != "$pid" ]]; then
+        echo "error: Wallglobe process changed during launch; backup retained in $STAGE" >&2
+        exit 1
+      fi
       echo "✓ Installed to /Applications"
     else
       result=$?
       echo "error: could not confirm launch; staging directory: $STAGE" >&2
       if [[ "$result" -eq 1 && -d "$STAGE/Wallglobe-previous.app" ]]; then
-        mv "$TARGET" "$STAGE/Wallglobe-failed.app"
-        mv "$STAGE/Wallglobe-previous.app" "$TARGET"
+        move_bundle "$TARGET" "$STAGE/Wallglobe-failed.app"
+        move_bundle "$STAGE/Wallglobe-previous.app" "$TARGET"
         echo "Restored the previous Wallglobe.app" >&2
       fi
       exit 1

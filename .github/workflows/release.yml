@@ -234,7 +234,7 @@ jobs:
     environment: homebrew
     concurrency:
       group: homebrew-tap # one tap update at a time
-      cancel-in-progress: false
+      queue: max # keep pending updates even when a previous release is re-run
     permissions:
       contents: read # check out the cask template
     steps:
