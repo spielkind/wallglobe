@@ -74,9 +74,10 @@ desktop (`TemporaryStoreTests` only reads the screens, as `WallpaperStore.tempor
 (`FakeDesktop`) and system events and schedulers of its own (`TestSystem`) – with `StubService` or
 `ScriptedService` for the network. The store gets these through `WallpaperStore.init` (`desktop`,
 `system`); the Shortcuts actions do their work in a static `run(_:)` that tests call with such a store.
-Tests that need real volumes (exFAT and FAT drives, another drive mounted in the same place) are opt-in:
+Tests that need volumes (exFAT and FAT drives, another drive mounted in the same place) are opt-in locally:
 `WALLGLOBE_VOLUME_TESTS=<folder> swift test --filter VolumeTests` creates and mounts disk images of their
-own in that folder (not browsable, removed afterwards); normal runs and CI skip them.
+own in that folder (not browsable, removed afterwards). Normal local test runs never mount anything.
+The disposable GitHub-hosted macOS runner runs them separately after coverage.
 The exFAT/FAT code path (no `RENAME_EXCL`) is also tested without volumes: `FileTestSeams.withoutExclusiveRename`
 (a task-local) makes the code take it on any drive.
 A sandbox holds a lock on its folder until it is removed (like `WallpaperStore.temporary`), so a test run
@@ -170,9 +171,12 @@ git push -u origin release/X.Y.Z && gh pr create --fill
 # Use the number of the final release PR, not a moving branch tip.
 merge=$(gh pr view PR_NUMBER --repo spielkind/wallglobe --json state,mergeCommit \
   --jq 'select(.state == "MERGED") | .mergeCommit.oid')
-git fetch origin main
-# Verify the exact commit and wait for its main CI run before tagging it.
-git merge-base --is-ancestor "$merge" origin/main &&
+git fetch origin main &&
+  git merge-base --is-ancestor "$merge" origin/main &&
+  git worktree add --detach ../wallglobe-release-check "$merge" &&
+  cd ../wallglobe-release-check
+# Perform the checks below in that clean worktree, then verify the main CI run before tagging.
+test "$(git rev-parse HEAD)" = "$merge" && test -z "$(git status --porcelain)" &&
   GITHUB_REPOSITORY=spielkind/wallglobe GITHUB_SHA="$merge" bash scripts/require-ci.sh &&
   git tag -s vX.Y.Z -m "vX.Y.Z" "$merge" &&
   git push origin vX.Y.Z

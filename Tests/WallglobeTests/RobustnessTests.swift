@@ -1014,7 +1014,7 @@ nonisolated final class Flag: @unchecked Sendable {
 }
 
 /// Opt-in: `WALLGLOBE_VOLUME_TESTS=<folder>` runs these against disk images of their own, mounted (not
-/// browsable) in that folder with `hdiutil`. Normal runs and CI skip them: they never mount anything.
+/// browsable) in that folder with `hdiutil`. The hosted CI runner opts in separately.
 private let volumeTests = ProcessInfo.processInfo.environment["WALLGLOBE_VOLUME_TESTS"].map {
     URL(filePath: $0, directoryHint: .isDirectory)
 }
@@ -1172,5 +1172,11 @@ struct VolumeTests {
         store.toggleFavorite(old)
         await store.cleanUpAndWait()
         #expect(try String(contentsOf: file, encoding: .utf8) == "the user's own file")
+        #expect(store.ownedFiles.files[Desktop.canonicalPath(file)] != nil)
+        driveB.detach()
+        try driveA.attach()
+        await store.cleanUpAndWait()
+        #expect(Desktop.isMissing(file), "the original drive's record was preserved")
+        driveA.detach()
     }
 }

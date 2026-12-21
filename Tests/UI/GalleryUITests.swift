@@ -27,8 +27,10 @@ final class GalleryUITests: XCTestCase {
         XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
 
         let settings = icon.menuItems["Settings…"]
+        icon.hover()
+        XCTAssertTrue(icon.isHittable)
         XCUIElement.perform(withKeyModifiers: .control) {
-            icon.click()
+            icon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
             XCTAssertTrue(settings.waitForExistence(timeout: 5))
         }
         settings.click()
