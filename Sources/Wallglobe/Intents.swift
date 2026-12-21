@@ -69,6 +69,7 @@ struct FavoriteCurrentWallpaperIntent: AppIntent {
     }
 
     @MainActor static func run(_ store: WallpaperStore) async throws {
+        await store.waitForLibrary()
         store.updateShownWallpapers()
         guard let applied = store.applied else { throw WallglobeError.noWallpaper }
         guard await store.addFavorite(applied) else { throw WallglobeError.failed }
@@ -91,6 +92,7 @@ struct GetCurrentWallpaperIntent: AppIntent {
 
     /// The image on the main display and its file.
     @MainActor static func run(_ store: WallpaperStore) async throws -> (Wallpaper, URL) {
+        await store.waitForLibrary()
         store.updateShownWallpapers()
         guard let applied = store.applied, let url = await store.appliedFile() else { throw WallglobeError.noWallpaper }
         return (applied, url)

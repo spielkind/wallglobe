@@ -259,18 +259,21 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         sandbox.library.saveHistory([typo, today], source: .bing, market: "de-DE")
         Library.waitForPendingWrites()
         let store = sandbox.store()
+        await store.waitForLibrary()
         let next = try #require(store.nextPublication)
         #expect(abs(next.timeIntervalSince(Date.now.addingTimeInterval(23 * 3600))) < 60)
     }
 
     /// The cap also applies to a longer history an earlier version stored.
-    @Test func aLongStoredBingHistoryIsCapped() throws {
+    @Test func aLongStoredBingHistoryIsCapped() async throws {
         let sandbox = TestSandbox(defaults: ["market": "de-DE"])
         defer { sandbox.remove() }
         let long = (1...20).map { sample("n\($0)", day: String(format: "2026-11-%02d", 30 - $0)) }
         sandbox.library.saveHistory(long, source: .bing, market: "de-DE")
         Library.waitForPendingWrites()
-        #expect(sandbox.store().history.map(\.name) == Array(long.prefix(WallpaperStore.bingHistoryLimit)).map(\.name))
+        let store = sandbox.store()
+        await store.waitForLibrary()
+        #expect(store.history.map(\.name) == Array(long.prefix(WallpaperStore.bingHistoryLimit)).map(\.name))
     }
 
     /// A favorite this version doesn't accept (e.g. an image host no longer allowed – Spotlight's changed

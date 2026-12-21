@@ -511,7 +511,7 @@ nonisolated final class Gate: @unchecked Sendable {
 }
 
 @Suite struct LibraryTests {
-    @Test @MainActor func favoritesAndArchiveAreNotHistories() {
+    @Test @MainActor func favoritesAndArchiveAreNotHistories() async {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let library = sandbox.library
@@ -519,7 +519,7 @@ nonisolated final class Gate: @unchecked Sendable {
         library.favorites = [sample("b")]
         library.addToArchive([sample("a"), sample("b", day: "2026-12-10")])
         // Otherwise everything ever archived would count as "in a history" and never be cleaned up
-        #expect(library.allHistories()?.map(\.name) == ["a"])
+        #expect(await library.allHistories()?.map(\.name) == ["a"])
         #expect(library.favorites.map(\.name) == ["b"])
         #expect(library.archive.map(\.name) == ["b", "a"])
     }
@@ -770,7 +770,8 @@ nonisolated final class Gate: @unchecked Sendable {
         store.refresh(automatic: true)
         #expect(await eventually { store.saveWarning == nil })
         Library.waitForPendingWrites()
-        #expect(Set(sandbox.library.history(source: store.source, market: store.market).map(\.name)) == ["a", "b"])
+        let saved = await sandbox.library.history(source: store.source, market: store.market)
+        #expect(Set(saved.map(\.name)) == ["a", "b"])
     }
 
     @Test func favoritesThatCouldNotBeReadAreReadAgainBeforeAChange() async throws {
@@ -1126,7 +1127,7 @@ extension DownloadTests {
         try FileManager.default.copyItem(at: try fixtures(version), to: sandbox.library.directory)
     }
 
-    @Test func dataOf011IsReadAndArchived() throws {
+    @Test func dataOf011IsReadAndArchived() async throws {
         // Settings as 0.1.1 stored them
         let sandbox = TestSandbox(defaults: [
             "source": "bing", "market": "de-DE", "uhd": false, "keepArchive": false, "menuBarSymbol": "mountain.2",
@@ -1135,11 +1136,12 @@ extension DownloadTests {
         defer { sandbox.remove() }
         try install("v0.1.1", into: sandbox)
         let store = sandbox.store()
+        await store.waitForLibrary()
         #expect(store.history.count == 8 && store.history.first?.name == "CheshireDeer")
         #expect(!store.uhd && store.retention == .current && store.menuBarSymbol == "mountain.2" && store.rotation == 0)
         #expect(store.favorites.isEmpty && store.prefs.date(.lastCheck) != nil)
         // What start() does for data from before the archive existed
-        store.library.addToArchive((store.library.allHistories() ?? []) + store.favorites)
+        store.library.addToArchive((await store.library.allHistories() ?? []) + store.favorites)
         #expect(sandbox.library.archive.count == 8)
         #expect(store.wallpaper(withID: "bing-OHR.CheshireDeer_DE-DE7311699329")?.title.isEmpty == false)
     }
@@ -1149,6 +1151,7 @@ extension DownloadTests {
         defer { sandbox.remove() }
         try install("v0.2.0", into: sandbox)
         let store = sandbox.store()
+        await store.waitForLibrary()
         #expect(store.history.count == 8 && store.favorites.map(\.name) == ["LaplandTree", "BNPsunrise"])
         let favorites = await store.pool(.favorites)
         #expect(store.rotation == 180 && store.rotationPool == .favorites && favorites.count == 2)

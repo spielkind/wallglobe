@@ -148,7 +148,10 @@ final class WallpaperStore {
     /// Bumped when the login item may have changed in System Settings.
     private(set) var loginItemCheck = 0
     private(set) var storageRevision = 0
-    private(set) var refreshing = false
+    private var fetching = false
+    private var historyTask: Task<Void, Never>?
+    @ObservationIgnored private var startupTask: Task<Void, Never>?
+    var refreshing: Bool { fetching || historyTask != nil }
     private(set) var lastSuccessfulCheck: Date?
     @ObservationIgnored private var shareSequence = 0
     private var applying = 0 {
@@ -216,6 +219,7 @@ final class WallpaperStore {
     /// Tests: runs once a dimming switch has made its variants, before it records them.
     @ObservationIgnored var beforeDimmingBookkeeping: (() async -> Void)?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var backoff = FeedBackoff()
     /// A request that came in while a refresh was running: force/applyNewest add up, it stays automatic
     /// (Low Data Mode, cancelled on sleep) only if all merged requests were.
     private final class RefreshRequest {
@@ -311,7 +315,6 @@ final class WallpaperStore {
         rotationPool = RotationPool(rawValue: preferences.string(.rotationPool) ?? "") ?? .recent
         perDisplay = preferences.bool(.perDisplay, default: false)
         dimInDarkMode = preferences.bool(.dimInDarkMode, default: false)
-        history = Array(library.history(source: source, market: market).prefix(Self.historyLimit(source)))
         favorites = library.favorites
         displays = Self.displays(of: desktop.screens)
         library.onSave = { [weak self] name, saved in
@@ -327,6 +330,7 @@ final class WallpaperStore {
             guard let self else { return }
             if saved { unsavedLists.remove(OwnedFiles.fileName) } else { unsavedLists.insert(OwnedFiles.fileName) }
         }
+        loadHistory()
     }
 
     // MARK: Lifecycle
@@ -345,17 +349,25 @@ final class WallpaperStore {
             await Desktop.removeStalePartials(in: folder)
             await DurableFile.removeLeftovers(in: library.directory)
         }
-        // Images seen before the archive existed keep their titles
-        library.addToArchive((library.allHistories() ?? []) + favorites)
-        applied = prefs.string(.appliedID).flatMap(wallpaper(withID:))
-        if let id = applied?.id, let i = history.firstIndex(where: { $0.id == id }) { index = i }
-        updateShownWallpapers()
         observeSystem()
         scheduleChecks()
         scheduleRotation()
-        // Background work like any other check (quiet, gives up when offline); forced only without any
-        // images yet – a restart within the hour doesn't cause another request
-        refresh(force: history.isEmpty, automatic: true)
+        startupTask = Task { [generation, historyTask] in
+            await historyTask?.value
+            let stored = await library.allHistories()
+            guard !stopped else { return }
+            // Images seen before the archive existed keep their titles.
+            library.addToArchive((stored ?? []) + favorites)
+            if generation == self.generation {
+                applied = prefs.string(.appliedID).flatMap(wallpaper(withID:))
+                if collection == .recent, menuOpenCount == 0, let id = applied?.id, let i = history.firstIndex(where: { $0.id == id }) {
+                    index = i
+                }
+                updateShownWallpapers()
+            }
+            startupTask = nil
+            if refreshTask == nil { refresh(force: history.isEmpty, automatic: true) }
+        }
     }
 
     /// Stop producers before draining the two persistence queues. A file publication already in progress
@@ -375,6 +387,9 @@ final class WallpaperStore {
             system.appNotifications.removeObserver($0)
         }
         observers.removeAll()
+        historyTask?.cancel()
+        historyTask = nil
+        startupTask?.cancel()
         networkTask?.cancel()
         refreshTask?.cancel()
         reapplyTask?.cancel()
@@ -482,7 +497,7 @@ final class WallpaperStore {
             return
         }
         // A new image that couldn't be set yet doesn't wait for the 10-minute pause after a failed attempt
-        refresh(force: usable && pendingApply, automatic: true)
+        refresh(force: usable && pendingApply && !feedDue(now: .now), automatic: true)
         // Without a check (none due), favorites that couldn't be downloaded are still fetched
         if usable, refreshTask == nil { Task { await downloadMissingFavorites() } }
     }
@@ -509,7 +524,7 @@ final class WallpaperStore {
             refreshTask = nil
             pendingRefresh = nil
             generation += 1  // drops the cancelled work's results
-            refreshing = false
+            fetching = false
             if let userRequest { enqueue(userRequest) }
         }
     }
@@ -575,6 +590,7 @@ final class WallpaperStore {
     }
 
     private func waitForRefresh() async {
+        await waitForLibrary()
         while let task = refreshTask {
             await task.value
             if refreshTask == task { break }
@@ -582,12 +598,14 @@ final class WallpaperStore {
     }
 
     private func runRefresh(_ request: RefreshRequest, generation: Int) async {
+        await waitForLibrary()
+        guard generation == self.generation, !Task.isCancelled else { return }
         let now = Date.now
         if !request.force, !isDue(now: now) { return }
         let previousAttempt = prefs.date(.lastAttempt)
         prefs.set(now, .lastAttempt)
-        refreshing = true
-        defer { if generation == self.generation { refreshing = false } }
+        fetching = true
+        defer { if generation == self.generation { fetching = false } }
         // A second Spotlight fetch would pick different images instead of retrying the outstanding one.
         if request.automatic, pendingApply, !feedDue(now: now) {
             await applyDailyIfNeeded(force: false, generation: generation)
@@ -597,6 +615,7 @@ final class WallpaperStore {
         do {
             var fetched = try await client.fetch(source, market: market, automatic: request.automatic)
             guard generation == self.generation, !Task.isCancelled else { return }
+            backoff = FeedBackoff()
             if source == .spotlight {
                 // Spotlight repeats images on later days; an image seen before keeps its first day, so its
                 // downloaded file (named after that day) is found again
@@ -629,6 +648,7 @@ final class WallpaperStore {
                 if let previousAttempt { prefs.set(previousAttempt, .lastAttempt) } else { prefs.remove(.lastAttempt) }
             }
             guard !Task.isCancelled, generation == self.generation, (error as? URLError)?.code != .cancelled else { return }
+            if !WallpaperClient.isOffline(error) { backoff.failed() }
             // Offline, slow or Low Data Mode during a background check: try again later, no error message
             if request.automatic, WallpaperClient.isTransient(error) { return }
             request.result = .failure(.message(report(error, String(localized: "Refresh"))))
@@ -652,11 +672,22 @@ final class WallpaperStore {
         }
     }
 
+    /// A minimum interval for the existing scheduler and wake events, not an extra timer.
+    nonisolated struct FeedBackoff {
+        private var minutes: TimeInterval = 0
+        private(set) var delay: TimeInterval = 10 * 60
+
+        mutating func failed() {
+            minutes = min(max(10, minutes * 2), 300)
+            if minutes > 10 { delay = minutes * 60 * .random(in: 1...1.2) }
+        }
+    }
+
     /// Bing publishes once a day (at midnight in the market). After that moment Wallglobe checks once and,
     /// if the image isn't there yet, every 30 minutes until it is – about one or two requests a day.
     /// Spotlight has no schedule; it is checked once a day.
     private func isDue(now: Date) -> Bool {
-        if let attempt = prefs.date(.lastAttempt), (0..<10 * 60).contains(now.timeIntervalSince(attempt)) { return false }
+        if let attempt = prefs.date(.lastAttempt), (0..<backoff.delay).contains(now.timeIntervalSince(attempt)) { return false }
         return pendingApply || feedDue(now: now)
     }
 
@@ -696,11 +727,13 @@ final class WallpaperStore {
         refreshTask?.cancel()
         refreshTask = nil
         pendingRefresh = nil
-        refreshing = false
+        fetching = false
+        backoff = FeedBackoff()
         prefs.remove(.lastCheck)
         lastSuccessfulCheck = nil
         prefs.remove(.lastAttempt)
-        history = Array(library.history(source: source, market: market).prefix(Self.historyLimit(source)))
+        history = []
+        loadHistory()
         // The previous feed's history is no longer in memory to be saved again (it is fetched again when chosen)
         unsavedLists = unsavedLists.filter {
             [Library.favoritesName, Library.archiveName, OwnedFiles.fileName, Library.historyName(source, market)].contains($0)
@@ -708,6 +741,32 @@ final class WallpaperStore {
         if collection == .recent { index = 0 }
         prunePreviews()
         refresh(force: true, applyNewest: true)
+    }
+
+    /// A feed switch invalidates the previous read. On retry keep the current selection and append
+    /// stored Spotlight entries – Bing's in-memory history already contains its entire latest feed.
+    private func loadHistory(retrying: Bool = false) {
+        historyTask?.cancel()
+        historyTask = Task { [source, market] in
+            let stored = await library.history(source: source, market: market)
+            guard !Task.isCancelled else { return }
+            historyTask = nil
+            let limit = Self.historyLimit(source)
+            if !retrying || history.isEmpty {
+                history = Array(stored.prefix(limit))
+            } else if source == .spotlight {
+                let known = Set(history.map(\.id))
+                history = Array((history + stored.filter { !known.contains($0.id) }).prefix(limit))
+            }
+            if retrying, !library.isUnreadable(Library.historyName(source, market)) {
+                library.saveHistory(history, source: source, market: market)
+            }
+        }
+    }
+
+    func waitForLibrary() async {
+        await startupTask?.value
+        while let task = historyTask { await task.value }
     }
 
     /// Spotlight images kept in the history (merged from several fetches).
@@ -995,6 +1054,8 @@ final class WallpaperStore {
     @discardableResult
     func applyNewest() async -> Bool {
         let generation = generation, choice = lastUserApply, changes = desktopChanges
+        await waitForLibrary()
+        guard generation == self.generation, choice == lastUserApply else { return false }
         if refreshTask != nil {
             await waitForRefresh()
         } else if history.isEmpty || feedDue(now: .now) {
@@ -1015,6 +1076,7 @@ final class WallpaperStore {
     @discardableResult
     func applyRandom() async -> Bool {
         let started = applySequence
+        await waitForLibrary()
         let downloaded = await pool(.downloaded)
         // Another image was set while the folder was being listed: that choice wins
         guard applySequence == started else { return false }
@@ -1361,23 +1423,12 @@ final class WallpaperStore {
     /// (a full disk, say) may be gone, and an unchanged list isn't written otherwise. Only those in memory.
     private func saveUnsavedLists() {
         let historyName = Library.historyName(source, market)
-        if unsavedLists.contains(historyName) {
-            // Refused because it couldn't be read: read again, and what is in memory added to what is stored
+        if unsavedLists.contains(historyName), historyTask == nil {
             if library.isUnreadable(historyName) {
-                let stored = library.history(source: source, market: market)
-                // Nothing in memory (read while it couldn't be) takes what is stored, never empties it; otherwise
-                // the order in memory stays (the selection and the image applied with it), Spotlight's stored
-                // images that aren't in it follow – Bing's history is just its feed
-                if !library.isUnreadable(historyName) {
-                    let known = Set(history.map(\.id))
-                    history =
-                        history.isEmpty
-                        ? stored
-                        : source == .spotlight
-                            ? Array((history + stored.filter { !known.contains($0.id) }).prefix(Self.historyLimit(source))) : history
-                }
+                loadHistory(retrying: true)
+            } else {
+                library.saveHistory(history, source: source, market: market)
             }
-            library.saveHistory(history, source: source, market: market)
         }
         if unsavedLists.contains(Library.favoritesName), !library.favoritesUnreadable { library.favorites = favorites }
         if unsavedLists.contains(Library.archiveName) {

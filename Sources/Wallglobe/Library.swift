@@ -45,7 +45,12 @@ final class Library {
     /// The files of favorites this version doesn't accept – kept, like those of any favorite.
     var retainedFileNames: Set<String> { Set(retained.values.joined().flatMap(\.allFileNames)) }
 
-    func history(source: Source, market: String) -> [Wallpaper] { read(historyFile(source, market)) ?? [] }
+    func history(source: Source, market: String) async -> [Wallpaper] {
+        let file = historyFile(source, market)
+        let list = await Self.loadInBackground(file)
+        guard !Task.isCancelled else { return [] }
+        return took(list, from: file.lastPathComponent) ?? []
+    }
 
     func saveHistory(_ history: [Wallpaper], source: Source, market: String) {
         write(history, to: historyFile(source, market))
@@ -53,18 +58,16 @@ final class Library {
 
     /// Every stored history (all sources and regions) – their images are kept when cleaning up.
     /// `nil` if the folder or one of them can't be read.
-    func allHistories() -> [Wallpaper]? { Self.readHistories(in: directory) }
-
-    /// `allHistories` for any thread.
-    nonisolated static func readHistories(in directory: URL) -> [Wallpaper]? {
-        io.sync {
+    @concurrent
+    nonisolated func allHistories() async -> [Wallpaper]? {
+        Self.io.sync {
             let names: [String]
             do { names = try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false)) } catch {
                 return Desktop.isMissing(directory) ? [] : nil
             }
             var all: [Wallpaper] = []
-            for name in names.sorted() where isHistoryFile(name) {
-                guard let list = load(directory.appending(path: name)) else { return nil }
+            for name in names.sorted() where Self.isHistoryFile(name) {
+                guard !Task.isCancelled, let list = Self.load(directory.appending(path: name)) else { return nil }
                 all += list.items
             }
             return all
