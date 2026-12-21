@@ -47,7 +47,7 @@ struct MenuView: View {
         .frame(width: Layout.width)
         .onAppear { store.menuOpened() }
         // Decoded previews are the largest memory use; they're cheap to recreate from the cache
-        .onDisappear { store.releasePreviews() }
+        .onDisappear { store.menuClosed() }
     }
 
     private func page(_ offset: Int, enabled: Bool) -> KeyPress.Result {

@@ -1429,10 +1429,10 @@ extension TestSandbox {
         store.select(offset: 2)
         await store.preview(for: images[3])
         #expect(Set(store.previews.keys) == [images[1].id, images[3].id])
-        store.releasePreviews()
+        store.menuClosed()
         #expect(Array(store.previews.keys) == [], "the current one has none yet")
         await store.preview(for: images[2])
-        store.releasePreviews()
+        store.menuClosed()
         #expect(Array(store.previews.keys) == [images[2].id], "the current one is kept for the next opening")
 
         service.image = Data("not an image".utf8)

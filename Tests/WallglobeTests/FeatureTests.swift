@@ -563,7 +563,7 @@ nonisolated final class Gate: @unchecked Sendable {
         await store.refreshAndWait(force: true)
         let save = store.requestSaveCopy()
         try #require(await eventually { service.started == 1 })
-        store.releasePreviews()
+        store.menuClosed()
         service.release(1)
         await save.value
         #expect(sandbox.system.panelsShown == 0)

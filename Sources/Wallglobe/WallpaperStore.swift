@@ -122,13 +122,9 @@ final class WallpaperStore {
         return unsavedLists.isEmpty
             ? nil : String(localized: "Favorites or history couldn't be saved: changes may be lost when Wallglobe quits.")
     }
-    private(set) var previews: [String: NSImage] = [:]
-    private(set) var failedPreviews: Set<String> = []
-    /// Images without a small preview (Spotlight) whose full image isn't downloaded yet – found when the
-    /// preview was asked for, so the view needs no file check per redraw.
-    private(set) var awaitingPreviewDownload: Set<String> = []
-    /// Images whose full image is being downloaded for their preview (asked for with `download`).
-    private(set) var loadingPreviewDownload: Set<String> = []
+    private let previewCache = PreviewCache()
+    var previews: [String: NSImage] { previewCache.images }
+    var failedPreviews: Set<String> { previewCache.failed }
     /// What the screens show right now (refreshed on events, not on every redraw); `nil`: unreadable.
     private(set) var shownWallpapers: [URL?] = []
     /// While > 0 (an open, save or share panel is up), the gallery panel and the
@@ -694,7 +690,7 @@ final class WallpaperStore {
                 library.saveHistory(history, source: source, market: market)
                 library.addToArchive(history)
             }
-            prunePreviews()
+            previewCache.prune(history: history, favorites: favorites)
             errorMessage = nil
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
             galleryState.selectRecent(selectedID, in: history)
@@ -812,7 +808,7 @@ final class WallpaperStore {
             [Library.favoritesName, Library.archiveName, OwnedFiles.fileName, Library.historyName(source, market)].contains($0)
         }
         galleryState.selectRecent(nil, in: history)
-        prunePreviews()
+        previewCache.prune(history: history, favorites: favorites)
         refresh(force: true, applyNewest: true)
     }
 
@@ -930,20 +926,17 @@ final class WallpaperStore {
 
     func openLoginItemSettings() { system.loginItem.openSettings() }
 
-    /// Called when the menu closes: decoded previews are the app's biggest memory use.
-    /// Keeps the current image's preview (re-creating it on every open costs more than its ~1.4 MB).
-    func releasePreviews() {
+    func menuClosed() {
         shareSequence += 1
         preparingSave?.cancel()
         preparingSave = nil
-        let keep = current?.id
-        previews = previews.filter { $0.key == keep }
+        previewCache.release(keeping: current?.id)
     }
 
     /// Spotlight has no small previews; its 4K image (~4 MB) is only loaded when asked for.
-    func needsPreviewDownload(_ wallpaper: Wallpaper) -> Bool { awaitingPreviewDownload.contains(wallpaper.id) }
+    func needsPreviewDownload(_ wallpaper: Wallpaper) -> Bool { previewCache.needsDownload(wallpaper.id) }
 
-    func isLoadingPreviewDownload(_ wallpaper: Wallpaper) -> Bool { loadingPreviewDownload.contains(wallpaper.id) }
+    func isLoadingPreviewDownload(_ wallpaper: Wallpaper) -> Bool { previewCache.isLoading(wallpaper.id) }
 
     func preview(for wallpaper: Wallpaper, download: Bool = false) async {
         guard previews[wallpaper.id] == nil else { return }
@@ -953,48 +946,15 @@ final class WallpaperStore {
             if let thumbnail = wallpaper.thumbnailURL {
                 data = try? await client.getImage(thumbnail, automatic: false)
             } else if download {
-                awaitingPreviewDownload.remove(wallpaper.id)
-                // The full image is cached, so applying it later needs no second download. Stops when the
-                // menu closes, unless something else needs the image, too.
-                loadingPreviewDownload.insert(wallpaper.id)
-                file = await ensureDownloaded(wallpaper, forPreview: true)
-                loadingPreviewDownload.remove(wallpaper.id)
+                file = await previewCache.download(wallpaper.id) { await ensureDownloaded(wallpaper, forPreview: true) }
             } else {
-                // Already on its way (asked for before browsing away and back): it shows up when it's there
-                if !loadingPreviewDownload.contains(wallpaper.id) { awaitingPreviewDownload.insert(wallpaper.id) }
+                previewCache.waitForConsent(wallpaper.id)
                 return
             }
         }
-        // The menu closed or the user browsed on meanwhile – not a failure, and nothing to keep
-        guard !Task.isCancelled, previewNeighbourhood.contains(wallpaper.id) else { return }
-        failedPreviews.remove(wallpaper.id)
-        // Sized for the preview (392 pt wide at 2x), not the 4K original
-        let image = await Desktop.thumbnail(of: file, data: data, width: Int(Layout.previewWidth) * 2)
-        let keep = previewNeighbourhood
-        guard !Task.isCancelled, keep.contains(wallpaper.id) else { return }
-        guard let image else {
-            failedPreviews.insert(wallpaper.id)
-            return
+        await previewCache.decode(wallpaper.id, file: file, data: data, width: Int(Layout.previewWidth) * 2) {
+            PreviewCache.neighbourhood(in: gallery, selection: galleryState)
         }
-        // Keep only the current image and its neighbours
-        previews = previews.filter { keep.contains($0.key) }
-        previews[wallpaper.id] = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-    }
-
-    /// The images whose previews are worth keeping: the current one and its neighbours in the list (or,
-    /// for an image shown outside the lists, the one the list shows).
-    private var previewNeighbourhood: Set<String> {
-        let gallery = gallery
-        guard gallery.indices.contains(index) else { return Set([outside?.id].compactMap { $0 }) }
-        if let outside { return [outside.id, gallery[index].id] }
-        return Set(gallery[max(0, index - 1)...min(gallery.count - 1, index + 1)].map(\.id))
-    }
-
-    private func prunePreviews() {
-        let ids = Set(history.map(\.id) + favorites.map(\.id))
-        previews = previews.filter { ids.contains($0.key) }
-        failedPreviews.formIntersection(ids)
-        awaitingPreviewDownload.formIntersection(ids)
     }
 
     // MARK: Favorites
@@ -1044,7 +1004,7 @@ final class WallpaperStore {
     private func installFavorites(_ stored: [Wallpaper]) {
         favorites = stored
         galleryState.updateFavorites(favorites)
-        prunePreviews()
+        previewCache.prune(history: history, favorites: favorites)
     }
 
     @discardableResult
@@ -1058,7 +1018,7 @@ final class WallpaperStore {
             let selected = current?.id
             favorites = updated
             galleryState.updateFavorites(favorites, keeping: selected)
-            prunePreviews()
+            previewCache.prune(history: history, favorites: favorites)
             cleanUp()
         } else {
             favorites = updated
