@@ -26,9 +26,11 @@ final class GalleryUITests: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
 
-        XCUIElement.perform(withKeyModifiers: .control) { icon.click() }
         let settings = icon.menuItems["Settings…"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCUIElement.perform(withKeyModifiers: .control) {
+            icon.click()
+            XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        }
         settings.click()
         let window = app.windows["Wallglobe Settings"]
         XCTAssertTrue(window.waitForExistence(timeout: 5))

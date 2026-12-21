@@ -119,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if window == nil {
             let content = NSHostingController(rootView: MenuView { [weak self] in self?.showSettings() }.environment(store))
             let window = MenuWindow(contentViewController: content)
+            window.galleryStore = store
             window.title = "Wallglobe"
             // Shown on the current Space, also next to a full-screen app, instead of switching Spaces
             window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -147,6 +148,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 /// The reopen window closes with Esc, like the gallery panel.
 private final class MenuWindow: NSWindow {
+    weak var galleryStore: WallpaperStore?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isKeyWindow, galleryStore?.handleSaveShortcut(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func cancelOperation(_ sender: Any?) { close() }
 }
 

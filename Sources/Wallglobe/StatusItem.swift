@@ -10,6 +10,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     /// The open gallery; created for each opening and released on closing: nothing of the UI stays in memory.
     private var panel: MenuPanel?
+    private var controlDown = false
     /// Opens the settings window (`AppDelegate.showSettings`).
     private let openSettings: () -> Void
 
@@ -94,7 +95,9 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         let event = NSApp.currentEvent.flatMap { event in
             event.window === item.button?.window && ProcessInfo.processInfo.systemUptime - event.timestamp < 1 ? event : nil
         }
-        let control = event?.modifierFlags.contains(.control) == true
+        // Control can be released between the press and the mouse-up that opens the menu.
+        let control = event?.modifierFlags.contains(.control) == true || (event?.type == .leftMouseUp && controlDown)
+        controlDown = event?.type == .leftMouseDown && control
         switch event?.type {
         case .rightMouseUp?:
             showMenuAfterClick()
@@ -128,6 +131,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     private func showPanel() {
         guard let button = item.button, let window = button.window else { return }
         let panel = MenuPanel(content: MenuView(openSettings: openSettings).environment(store))
+        panel.galleryStore = store
         panel.delegate = self
         self.panel = panel
         setLevel(panel)
