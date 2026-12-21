@@ -116,6 +116,7 @@ SWIFT
     # the old version stays as a backup until the new one has started
     STAGE=$(mktemp -d "$(dirname "$TARGET")/.Wallglobe-install.XXXXXX")
     ditto "$APP" "$STAGE/Wallglobe.app"
+    installed_id=$(stat -f '%d:%i' "$STAGE/Wallglobe.app")
     if [[ -d "$TARGET" ]]; then move_bundle "$TARGET" "$STAGE/Wallglobe-previous.app"; fi
     if ! move_bundle "$STAGE/Wallglobe.app" "$TARGET"; then
       if [[ ! -e "$TARGET" && -d "$STAGE/Wallglobe-previous.app" ]]; then
@@ -129,6 +130,10 @@ SWIFT
     for _ in {1..40}; do pid=$(pgrep -of "$BINARY") && break; sleep 0.25; done
     # Keep the backup through early launch failures, not just the first sighting of the process.
     if [[ -n "$pid" ]]; then sleep 3; fi
+    if [[ "$(stat -f '%d:%i' "$TARGET" 2>/dev/null)" != "$installed_id" ]]; then
+      echo "error: installation changed meanwhile; staging directory: $STAGE" >&2
+      exit 1
+    fi
     if running=$(pgrep -of "$BINARY"); then
       if [[ "$running" != "$pid" ]]; then
         echo "error: Wallglobe process changed during launch; backup retained in $STAGE" >&2
@@ -140,6 +145,12 @@ SWIFT
       echo "error: could not confirm launch; staging directory: $STAGE" >&2
       if [[ "$result" -eq 1 && -d "$STAGE/Wallglobe-previous.app" ]]; then
         move_bundle "$TARGET" "$STAGE/Wallglobe-failed.app"
+        # The target could have changed between the process check and the move.
+        if [[ "$(stat -f '%d:%i' "$STAGE/Wallglobe-failed.app" 2>/dev/null)" != "$installed_id" ]]; then
+          echo "error: another installer changed the app; not restoring the previous version" >&2
+          move_bundle "$STAGE/Wallglobe-failed.app" "$TARGET"
+          exit 1
+        fi
         move_bundle "$STAGE/Wallglobe-previous.app" "$TARGET"
         echo "Restored the previous Wallglobe.app" >&2
       fi

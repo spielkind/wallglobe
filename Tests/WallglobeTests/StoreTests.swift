@@ -16,7 +16,7 @@ nonisolated final class ScriptedService: WallpaperService, @unchecked Sendable {
     private var failure: Error?
     private var downloadFailures: [String: Error] = [:]
     private var data: Data
-    private var counts = (fetches: 0, downloads: [String]())
+    private var counts = (fetches: 0, downloads: [String](), automatic: false)
     /// Holds fetches until opened.
     let fetchGate: Gate?
     /// Holds background downloads (not the user's) until opened.
@@ -44,6 +44,7 @@ nonisolated final class ScriptedService: WallpaperService, @unchecked Sendable {
         set { lock.withLock { data = newValue } }
     }
     var fetches: Int { lock.withLock { counts.fetches } }
+    var lastFetchWasAutomatic: Bool { lock.withLock { counts.automatic } }
     /// The ids of the images downloaded, in order.
     var downloads: [String] { lock.withLock { counts.downloads } }
 
@@ -51,6 +52,7 @@ nonisolated final class ScriptedService: WallpaperService, @unchecked Sendable {
         // Decided when the request starts, like a network that is away at that moment
         let outcome: Result<[Wallpaper], Error> = lock.withLock {
             counts.fetches += 1
+            counts.automatic = automatic
             if let failure { return .failure(failure) }
             return .success(feeds[market] ?? feeds["*"] ?? [])
         }
@@ -58,7 +60,7 @@ nonisolated final class ScriptedService: WallpaperService, @unchecked Sendable {
         return try outcome.get()
     }
 
-    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool) {
+    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool, allowHDFallback: Bool) async throws -> (data: Data, uhd: Bool) {
         lock.withLock { counts.downloads.append(wallpaper.id) }
         if automatic { await backgroundGate?.wait() }
         return try lock.withLock {
@@ -126,10 +128,13 @@ extension TestSandbox {
         let checked = try #require(store.lastSuccessfulCheck)
         #expect(await store.cachedSize(of: a) == nil)
         try FileManager.default.createDirectory(at: sandbox.folder, withIntermediateDirectories: true)
-        try testJPEG().write(to: sandbox.folder.appending(path: a.fileName(uhd: false)))
-        #expect(await store.cachedSize(of: a) == .hd)
         try sandbox.download(a)
-        #expect(await store.cachedSize(of: a) == .uhd)
+        #expect(await store.cachedSize(of: a)?.label == "32 × 32", "the UHD filename alone does not establish the resolution")
+        try testJPEG(width: 1920, height: 1080).write(to: sandbox.folder.appending(path: a.fileName(uhd: false)))
+        #expect(await store.cachedSize(of: a)?.label == "HD")
+        try testJPEG(width: 3840, height: 2160).write(to: sandbox.file(a))
+        #expect(await store.cachedSize(of: a)?.label == "4K")
+        #expect(await store.ensureDownloaded(a, anySize: true) == sandbox.file(a))
         service.fetchError = URLError(.timedOut)
         await store.refreshAndWait(force: true)
         #expect(service.downloads.isEmpty && store.lastSuccessfulCheck == checked)
@@ -253,6 +258,49 @@ extension TestSandbox {
         #expect(sandbox.desktop.shown == [mine.fileName(uhd: true)] && sandbox.desktop.changes == 1)
         #expect(store.prefs.string(.autoAppliedID) == new.id, "not applied later either")
         #expect(store.applied?.id == mine.id)
+    }
+
+    @Test func aDailyRetryDoesNotOvertakeAUserDownload() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let today = sample("today"), mine = sample("mine", day: "2026-12-08")
+        let service = ControlledService(feed: [today, mine])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        service.fail(1)
+        await store.refreshAndWait(force: true)
+        store.select(offset: 1)
+        store.applyCurrent()
+        try #require(await eventually { service.started == 2 })
+        service.release(3)
+        store.prefs.set(Date.now.addingTimeInterval(-660), .lastAttempt)
+        await store.refreshAndWait(automatic: true)
+        service.release(2)
+        try #require(await eventually { !store.isApplying })
+        #expect(service.started == 2 && store.applied?.id == mine.id && store.prefs.string(.autoAppliedID) == today.id)
+    }
+
+    @Test func aFailedSingleDisplayChoiceDoesNotConsumeTheDailyImage() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        sandbox.desktop.setScreens(["Main", "Other"])
+        let today = sample("today"), mine = sample("mine", day: "2026-12-08")
+        let gate = Gate()
+        defer { gate.open() }
+        let service = ScriptedService(feed: [today, mine], backgroundGate: gate)
+        service.failDownload(of: mine, with: URLError(.notConnectedToInternet))
+        let store = sandbox.store(client: service)
+        let refresh = Task { await store.refreshAndWait(force: true) }
+        try #require(await eventually { gate.isWaiting })
+        store.select(offset: 1)
+        store.applyCurrent(onDisplay: store.displays[1])
+        try #require(await eventually { store.errorMessage != nil })
+        gate.open()
+        await refresh.value
+        #expect(store.prefs.string(.autoAppliedID) == nil)
+        store.prefs.set(Date.now.addingTimeInterval(-660), .lastAttempt)
+        await store.refreshAndWait(automatic: true)
+        #expect(store.applied?.id == today.id && service.fetches == 1)
     }
 
     @Test func aSwitchedRegionDropsTheOldRegionsImage() async throws {
@@ -426,6 +474,86 @@ extension TestSandbox {
         #expect(service.downloads == [a.id, a.id] && store.applied?.id == a.id)
     }
 
+    @Test(arguments: [true, false])
+    func startupDoesNotReapplyAnOlderHistoryAfterAFailedSave(legacy: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["source": "spotlight", "market": "de-DE", "autoChange": true])
+        defer { sandbox.remove() }
+        let old = spotlightSample("old", day: "2026-12-08"), new = spotlightSample("new", day: "2026-12-09")
+        let first = sandbox.store(feed: [new])
+        await first.refreshAndWait(force: true)
+        try #require(first.applied?.id == new.id)
+        first.stop()
+        if legacy { first.prefs.remove(.checkedImageID) }
+        // Only the earlier history survived on disk. The last successful check is still current.
+        sandbox.library.saveHistory([old], source: .spotlight, market: "de-DE")
+        let service = ScriptedService()
+        service.fetchError = URLError(.notConnectedToInternet)
+        let store = sandbox.store(client: service)
+        store.prefs.set(Date.now.addingTimeInterval(-660), .lastAttempt)
+        await store.refreshAndWait(automatic: true)
+        #expect(service.fetches == 1)
+        #expect(service.downloads.isEmpty)
+        #expect(sandbox.desktop.shown == [new.fileName(uhd: true)])
+    }
+
+    @Test func anUpcomingBingImageCannotDisplaceTodaysImage() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let current = bingSample("today", published: Date.now.addingTimeInterval(-3600))
+        let future = bingSample("tomorrow", day: "2026-12-10", published: Date.now.addingTimeInterval(30 * 3600))
+        let store = sandbox.store(feed: [future, current])
+        await store.refreshAndWait(force: true)
+        #expect(store.applied?.id == current.id && store.nextPublication == current.published?.addingTimeInterval(86_400))
+        #expect(await store.applyNewest())
+        #expect(store.applied?.id == current.id)
+        #expect(await store.pool(.recent).map(\.id) == [current.id])
+        #expect(!store.randomPool(downloaded: [future]).contains(future))
+    }
+
+    @Test func anImplicitMarketDoesNotInheritAnotherMarketsCheck() {
+        let previous = WallpaperClient.defaultMarket == "de-DE" ? "en-US" : "de-DE"
+        let time = Date.now.timeIntervalSince1970
+        let sandbox = TestSandbox(defaults: ["lastCheck": time, "feedChecks": [Library.historyName(.bing, previous): time]])
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        #expect(store.lastSuccessfulCheck == nil && store.prefs.date(.lastCheck) == nil)
+    }
+
+    @Test func enablingAutomaticChangesCannotOverrideALaterSuccessfulChoice() async throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        let images = [sample("today"), sample("mine", day: "2026-12-08")]
+        sandbox.library.saveHistory(images, source: .bing, market: "de-DE")
+        let gate = Gate()
+        defer { gate.open() }
+        let store = sandbox.store(client: ScriptedService(feed: images, fetchGate: gate))
+        store.autoChange = true
+        try #require(await eventually { gate.isWaiting })
+        store.select(offset: 1)
+        store.applyCurrent()
+        try #require(await eventually { store.applied?.name == "mine" })
+        gate.open()
+        await store.refreshAndWait()
+        #expect(store.applied?.name == "mine" && sandbox.desktop.changes == 1)
+    }
+
+    @Test func returningToARegionOfflineShowsItsLastSuccessfulCheck() async throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        let service = ScriptedService(feed: [sample("first")])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        let checked = try #require(store.lastSuccessfulCheck)
+        service.fetchError = URLError(.notConnectedToInternet)
+        store.market = "en-US"
+        await store.refreshAndWait()
+        #expect(store.lastSuccessfulCheck == nil)
+        store.market = "de-DE"
+        await store.refreshAndWait()
+        let restored = try #require(store.lastSuccessfulCheck)
+        #expect(abs(restored.timeIntervalSince(checked)) < 0.001 && store.current?.name == "first")
+    }
+
     @Test func theImageOfTheDayIsSetOnceNotAgainAfterTheUserChangedIt() async throws {
         let sandbox = TestSandbox(defaults: ["autoChange": true])
         defer { sandbox.remove() }
@@ -508,7 +636,8 @@ extension TestSandbox {
 }
 
 @Suite @MainActor struct SystemEventTests {
-    @Test func startingPicksUpWhereTheLastRunEnded() async throws {
+    @Test(arguments: [true, false])
+    func startingPicksUpWhereTheLastRunEnded(openEarly: Bool) async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let a = sample("a", day: "2026-12-10"), b = sample("b"), favorite = sample("fav", day: "2026-11-01")
@@ -525,12 +654,37 @@ extension TestSandbox {
         store.prefs.set(b.id, .appliedID)
 
         store.startWork()
+        if openEarly { store.menuOpened() }
         await store.waitForLibrary()
         #expect(Set(sandbox.library.archive.map(\.name)) == ["a", "b", "fav"], "images seen before keep their titles")
         #expect(store.applied?.id == b.id && store.current?.id == b.id, "the gallery opens at the image on screen")
         await store.refreshAndWait()
         #expect(service.fetches == fetches, "a restart within the hour doesn't ask the server again")
         #expect(sandbox.system.schedulers["check"] != nil && sandbox.system.schedulers["rotate"] == nil)
+    }
+
+    @Test func aManualCheckDoesNotApplyACachedImageAfterSessionSwitch() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let a = sample("a"), b = sample("b", day: "2026-12-10")
+        let service = ScriptedService(feed: [a])
+        let store = sandbox.store(client: service)
+        store.startWork()
+        try #require(await eventually { store.applied?.id == a.id && !store.refreshing })
+        service.feed = [b]
+        try sandbox.download(b)
+        let gate = Gate()
+        defer { gate.open() }
+        let check = Task {
+            await FileTestSeams.$beforeCachedImageCheck.withValue({ await gate.wait() }) {
+                await store.refreshAndWait(force: true)
+            }
+        }
+        try #require(await eventually { gate.isWaiting })
+        sandbox.system.post(NSWorkspace.sessionDidResignActiveNotification)
+        gate.open()
+        await check.value
+        #expect(store.applied?.id == a.id && store.prefs.string(.autoAppliedID) == a.id)
     }
 
     @Test func theScheduledCheckRunsOnlyWhenWantedAndAllowed() async throws {
@@ -883,26 +1037,55 @@ extension TestSandbox {
         #expect(Desktop.fileIdentity(sandbox.file(a)).map { store.ownedFiles.files[Desktop.canonicalPath(sandbox.file(a))] == $0 } == true)
     }
 
-    @Test func eachScreenKeepsItsImageWhenTheFolderChanges() async throws {
+    @Test(arguments: [true, false])
+    func eachScreenKeepsItsImageWhenTheFolderChanges(replacedMain: Bool) async throws {
         let sandbox = TestSandbox(defaults: ["perDisplay": true])
         defer { sandbox.remove() }
         sandbox.desktop.setScreens(["Main", "Side"])
         let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
         sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
         let a = sample("a", day: "2026-12-10"), b = sample("b")
-        let store = sandbox.store(feed: [a, b])
+        let c = sample("c", day: "2026-12-07")
+        let store = sandbox.store(feed: [a, b, c])
         store.startWork()
         #expect(await store.applyNewest())
+        if replacedMain {
+            store.select(offset: 2)
+            store.applyCurrent(onDisplay: store.displays[0])
+            try #require(await eventually { store.applied?.id == c.id })
+        }
+        let main = replacedMain ? c : a
 
         store.resetFolder()
         #expect(await eventually { sandbox.desktop.images.values.allSatisfy { $0.path.hasPrefix(sandbox.folder.path) } })
-        #expect(sandbox.desktop.shown == [a.fileName(uhd: true), b.fileName(uhd: true)])
-        #expect(store.prefs.string(.appliedPath) == sandbox.file(a).path)
+        #expect(sandbox.desktop.shown == [main.fileName(uhd: true), b.fileName(uhd: true)])
+        #expect(store.prefs.string(.appliedPath) == sandbox.file(main).path)
         store.rotation = 60
         sandbox.desktop.setScreens(["Main", "Side", "New"])
         sandbox.desktop.images["display-2"] = URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic")
         sandbox.system.app.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        #expect(await eventually { sandbox.desktop.shown[2] == a.fileName(uhd: true) })
+        #expect(await eventually { sandbox.desktop.shown[2] == main.fileName(uhd: true) })
+    }
+
+    @Test func onlyUnmountingTheSelectedVolumeSwitchesToTheFallback() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let disk = sandbox.directory.appending(path: "Disk", directoryHint: .isDirectory)
+        let custom = disk.appending(path: "Images", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let store = sandbox.store(feed: [sample("a")])
+        store.startWork()
+        await store.waitForLibrary()
+        func unmount(_ url: URL) {
+            sandbox.system.workspace.post(
+                name: NSWorkspace.didUnmountNotification, object: nil, userInfo: [NSWorkspace.volumeURLUserInfoKey: url])
+        }
+        unmount(sandbox.directory.appending(path: "Dis"))
+        #expect(WallpaperStore.isSameFolder(store.folder, custom))
+        unmount(disk)
+        #expect(store.folderWarning != nil && store.hasCustomFolder && WallpaperStore.isSameFolder(store.folder, sandbox.folder))
+        sandbox.system.post(NSWorkspace.didMountNotification)
+        #expect(store.folderWarning == nil && WallpaperStore.isSameFolder(store.folder, custom))
     }
 
     /// An image being set while the folder changes ends first: if it fails, the wallpaper still moves along.
@@ -1380,7 +1563,68 @@ extension TestSandbox {
         service.fetchError = URLError(.notConnectedToInternet)
         store.prefs.remove(.lastCheck)
         try await SetImageOfTheDayIntent.run(store)
-        #expect(service.fetches == 2 && store.applied?.id == current.id)
+        #expect(service.fetches == 2 && service.lastFetchWasAutomatic && store.applied?.id == current.id)
+    }
+
+    @Test func aCancelledRefreshShortcutCannotStartAnAutomaticApply() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let gate = Gate()
+        defer { gate.open() }
+        let service = ScriptedService(feed: [sample("a")], fetchGate: gate)
+        let store = sandbox.store(client: service)
+        let check = Task { try await RefreshIntent.run(store) }
+        try #require(await eventually { gate.isWaiting })
+        check.cancel()
+        gate.open()
+        await #expect(throws: CancellationError.self) { try await check.value }
+        #expect(sandbox.desktop.changes == 0 && service.downloads.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func interruptionWhileDownloadingLeavesTheDesktopUntouched(cancel: Bool) async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let service = ControlledService(feed: [sample("a")])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        let daily = Task { await store.applyNewest() }
+        try #require(await eventually { service.started == 1 })
+        if cancel { daily.cancel() } else { sandbox.system.post(NSWorkspace.sessionDidResignActiveNotification) }
+        service.release(1)
+        #expect(await !daily.value)
+        #expect(sandbox.desktop.changes == 0 && store.prefs.string(.appliedID) == nil)
+    }
+
+    @Test func aDailyShortcutUsesTheWholeAssignmentEvenWhenRotationIsDue() async throws {
+        let sandbox = TestSandbox(defaults: ["perDisplay": true, "rotation": 60, "rotationPool": "favorites"])
+        defer { sandbox.remove() }
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let a = sample("a"), b = sample("b", day: "2026-12-08")
+        try sandbox.download(a)
+        sandbox.library.favorites = [a]
+        let store = sandbox.store(feed: [a, b])
+        try await SetImageOfTheDayIntent.run(store)
+        #expect(sandbox.desktop.shown == [a.fileName(uhd: true), b.fileName(uhd: true)])
+    }
+
+    @Test func aRefreshShortcutDoesNotWaitForUnrelatedFavorites() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let gate = Gate(), returned = Flag()
+        defer { gate.open() }
+        sandbox.library.favorites = [sample("missing")]
+        let service = ScriptedService(feed: [sample("daily")], backgroundGate: gate)
+        let store = sandbox.store(client: service)
+        let check = Task {
+            try await RefreshIntent.run(store)
+            returned.set()
+        }
+        try #require(await eventually { gate.isWaiting })
+        #expect(await eventually { returned.isSet })
+        gate.open()
+        try await check.value
     }
 
     @Test func rotationCannotEraseTheRefreshIntentsFailure() async throws {

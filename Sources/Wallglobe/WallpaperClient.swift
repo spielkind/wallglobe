@@ -4,8 +4,32 @@ import ImageIO
 /// What the store needs from the network (a stub in tests).
 nonisolated protocol WallpaperService: Sendable {
     func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper]
-    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool)
+    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool, allowHDFallback: Bool) async throws -> (data: Data, uhd: Bool)
     func getImage(_ url: URL, automatic: Bool) async throws -> Data
+}
+
+/// Read the JPEG header, not the requested URL or file name. No full-size bitmap is decoded.
+nonisolated struct ImageDimensions: Sendable {
+    let width: Int
+    let height: Int
+    var isUHD: Bool { width >= 3840 && height >= 2160 }
+    var label: String {
+        if isUHD { return "4K" }
+        if width == 1920 && height == 1080 { return "HD" }
+        return "\(width) × \(height)"
+    }
+
+    init?(_ source: CGImageSource?) {
+        guard let source, CGImageSourceGetType(source) as String? == "public.jpeg",
+            CGImageSourceGetStatus(source) == .statusComplete,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+            (1...WallpaperClient.maxImagePixels).contains(width), (1...WallpaperClient.maxImagePixels).contains(height),
+            width * height <= WallpaperClient.maxImageArea
+        else { return nil }
+        self.width = width
+        self.height = height
+    }
 }
 
 /// Talks only to official Microsoft endpoints over HTTPS. No cookies, no cache, no identifiers.
@@ -119,14 +143,18 @@ nonisolated struct WallpaperClient: WallpaperService {
 
     /// Downloads the image, falling back to HD when UHD is unavailable. Returns the size actually received.
     @concurrent
-    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool = false) async throws -> (data: Data, uhd: Bool) {
+    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool = false, allowHDFallback: Bool = true) async throws -> (
+        data: Data, uhd: Bool
+    ) {
         if uhd || !wallpaper.hasSizes {
             do {
-                return (try await getImage(wallpaper.uhdURL, automatic: automatic), true)
+                let (data, size) = try await image(wallpaper.uhdURL, automatic: automatic)
+                return (data, size.isUHD)
             } catch {
                 // Only a missing or unusable UHD version falls back to HD – not network problems
                 let fallback: Set<URLError.Code> = [.badServerResponse, .cannotDecodeContentData, .dataLengthExceedsMaximum]
-                guard wallpaper.hasSizes, !Task.isCancelled, let code = (error as? URLError)?.code, fallback.contains(code) else {
+                guard allowHDFallback, wallpaper.hasSizes, !Task.isCancelled, let code = (error as? URLError)?.code, fallback.contains(code)
+                else {
                     throw error
                 }
             }
@@ -136,9 +164,14 @@ nonisolated struct WallpaperClient: WallpaperService {
 
     @concurrent
     func getImage(_ url: URL, automatic: Bool = false) async throws -> Data {
+        try await image(url, automatic: automatic).0
+    }
+
+    @concurrent
+    private func image(_ url: URL, automatic: Bool) async throws -> (Data, ImageDimensions) {
         let data = try await get(url, limit: Self.maxImageBytes, automatic: automatic, image: true)
-        guard Self.isImage(data) else { throw URLError(.cannotDecodeContentData) }
-        return data
+        guard let size = Self.imageSize(data) else { throw URLError(.cannotDecodeContentData) }
+        return (data, size)
     }
 
     /// GET with the allowlist checked before the request and after redirects, and a size limit that is
@@ -165,16 +198,9 @@ nonisolated struct WallpaperClient: WallpaperService {
     }
 
     /// A complete JPEG of sane size – truncated files, other formats and decompression bombs are rejected.
-    static func isImage(_ data: Data) -> Bool {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-            CGImageSourceGetType(source) as String? == "public.jpeg",
-            CGImageSourceGetStatus(source) == .statusComplete,
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-            let width = properties[kCGImagePropertyPixelWidth] as? Int,
-            let height = properties[kCGImagePropertyPixelHeight] as? Int
-        else { return false }
-        return (1...maxImagePixels).contains(width) && (1...maxImagePixels).contains(height)
-            && width * height <= maxImageArea && isCompleteJPEG(data)
+    static func imageSize(_ data: Data) -> ImageDimensions? {
+        guard isCompleteJPEG(data) else { return nil }
+        return ImageDimensions(CGImageSourceCreateWithData(data as CFData, nil))
     }
 
     /// JPEG files end with the EOI marker FF D9; a cut-off download doesn't.

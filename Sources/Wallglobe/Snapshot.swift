@@ -232,7 +232,7 @@
         }
 
         func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper] { feed }
-        func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool) {
+        func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool, allowHDFallback: Bool) async throws -> (data: Data, uhd: Bool) {
             (try await getImage(wallpaper.uhdURL, automatic: automatic), uhd)
         }
         func getImage(_ url: URL, automatic: Bool) async throws -> Data {

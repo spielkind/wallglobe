@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// File probes use snapshots. The store reserves the files and rechecks its state after each wait.
 nonisolated enum ImageFileChecks {
@@ -22,6 +23,26 @@ nonisolated enum ImageFileChecks {
     static func firstCachedImage(_ candidates: [URL], owned: [String: String]) async -> URL? {
         let states = await fileStates(candidates, owned: owned)
         return zip(candidates, states).first { $0.1 == .usable }?.0
+    }
+
+    @concurrent
+    static func cachedSize(_ candidates: [URL], owned: [String: String]) async -> ImageDimensions? {
+        let states = await fileStates(candidates, owned: owned)
+        var best: ImageDimensions?
+        for (file, state) in zip(candidates, states) where state == .usable {
+            guard let size = ImageDimensions(CGImageSourceCreateWithURL(file as CFURL, nil)) else { continue }
+            if size.isUHD { return size }
+            if size.width > (best?.width ?? 0) { best = size }
+        }
+        return best
+    }
+
+    @concurrent
+    static func isSmallerCopy(_ file: URL, identity: String) async -> Bool {
+        guard let ids = Desktop.identities(file), identity == ids.current || identity == ids.legacy,
+            let size = ImageDimensions(CGImageSourceCreateWithURL(file as CFURL, nil))
+        else { return false }
+        return !size.isUHD
     }
 
     /// What is at an image's name: nothing, a usable image (`Desktop.isCachedImage`), or something that

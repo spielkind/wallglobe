@@ -6,6 +6,7 @@ struct Preferences {
         case source, market, uhd, autoChange, keepArchive, retention, showDockIcon, menuBarSymbol, folderBookmark
         case rotation, rotationPool, perDisplay, dimInDarkMode
         case appliedID, appliedPath, appliedFiles, autoAppliedID, lastCheck, lastAttempt, lastRotation, screenFiles
+        case checkedImageID, feedChecks
         /// Until 0.3.2; taken over by `OwnedFiles`.
         case ownedFiles
     }
@@ -28,6 +29,17 @@ struct Preferences {
     func has(_ key: Key) -> Bool { defaults.object(forKey: key.rawValue) != nil }
 
     func dictionary(_ key: Key) -> [String: String] { defaults.dictionary(forKey: key.rawValue) as? [String: String] ?? [:] }
+
+    func checked(_ source: Source, _ market: String) -> Date? {
+        let value = defaults.dictionary(forKey: Key.feedChecks.rawValue)?[Library.historyName(source, market)] as? Double
+        return value.map(Date.init(timeIntervalSince1970:))
+    }
+
+    func recordCheck(_ date: Date, source: Source, market: String) {
+        var checks = defaults.dictionary(forKey: Key.feedChecks.rawValue) as? [String: Double] ?? [:]
+        checks[Library.historyName(source, market)] = date.timeIntervalSince1970
+        set(checks, .feedChecks)
+    }
 
     func loadRetention() -> Retention {
         if has(.retention) { return string(.retention).flatMap(Retention.init(rawValue:)) ?? .always }

@@ -108,8 +108,11 @@ classDiagram
 - **File names** are `<day>_<source>_<name>-<hash>_<uhd|hd>.jpg`, e.g.
   `2026-12-09_bing_TempleApollo-1a2b3c4d_uhd.jpg`. The hash (FNV-1a of the full `id`) keeps images
   apart that share a name – the same title in another market, Spotlight images without a title. The
-  size is part of the name, so an HD fallback never stands in for a later 4K download. Spotlight only
-  serves 4K (`hasSizes == false`).
+  size is part of the name, so an HD fallback never stands in for a later 4K download. Bing responses
+  at the UHD URL are classified by their JPEG dimensions. If a recorded HD image from an earlier
+  version already occupies the UHD name, an upgrade appends `4K` to the stem before the hash;
+  the original is never overwritten or renamed. Spotlight offers a single size
+  (`hasSizes == false`). The gallery reads the dimensions on disk, not the name.
 - **`isValid`** checks everything that ends up in a file name or URL (day, name, image hosts, link).
   Feed entries *and* stored histories are filtered with it, so an edited history file can't point
   file names outside the folder or "Learn more" at a non-web URL.
@@ -165,14 +168,17 @@ flowchart TD
     NewQ -->|no| Done["done"]
     NewQ -->|yes| Apply["apply(newest, automatic)"]
     Apply -->|"applied"| Mark["autoAppliedID = newest"]
-    Apply -->|"user chose another image meanwhile"| Mark2["autoAppliedID = newest<br/>(the user's choice wins)"]
+    Apply -->|"successful manual choice for all screens"| Mark2["autoAppliedID = newest<br/>(the user's choice wins)"]
     Apply -->|"failed / feed changed / auto-change off"| Retry["autoAppliedID unchanged →<br/>retried on the next due check"]
 ```
 
 **The daily image and a user's choice.** `autoAppliedID` remembers a daily image already handled,
-including a pending one superseded by a successful manual choice for all displays. An automatic retry
-does not fetch a different Spotlight batch when only the image is outstanding. *Set Image of the Day*
-waits for an active check or requests an overdue feed, falling back to the known history when offline.
+including a pending one superseded by a successful manual choice for all displays. A failed choice
+leaves the daily image pending. An automatic retry does not fetch a different Spotlight batch when
+only the image is outstanding. If the loaded history disagrees with `checkedImageID`, the feed needs
+a fresh check instead. *Set Image of the Day* waits for an active check or requests an overdue feed.
+With an available history, feed requests do not wait for connectivity. Neither shortcut waits for
+unrelated favorite downloads. The daily image is selected only from already published images.
 *Check for New Images* returns the result of the corresponding feed request, not a shared error label
 that a later rotation may clear.
 
@@ -223,7 +229,8 @@ then (the offline attempt may not have failed yet), the event is remembered and 
 ended.
 Automatic image downloads set `allowsConstrainedNetworkAccess` and `allowsExpensiveNetworkAccess` to
 `false` (Low Data Mode, hotspot, cellular) and fail as offline there; the few-KB feeds and everything the
-user asks for are not restricted. Only the user's requests wait for a network (up to 5 minutes). The UHD → HD
+user asks for are not restricted. User-initiated downloads and manual checks without a history
+can wait for a network (up to 5 minutes). The UHD → HD
 fallback only happens when UHD is missing or unusable, never on network errors.
 
 ### Applying an image
@@ -422,7 +429,7 @@ flowchart TB
 | Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. Entries this version doesn't accept (e.g. an image host that is no longer allowed) stay in the file when it is saved and keep their images, without being shown. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
 | Archive | `Application Support/Wallglobe/archive.json` | up to 2,000 images, including additions held in memory during read failures and merged on retry. Keeps titles for rotation and random picks; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `retention`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; `keepArchive` migrates to `always` or `current`, unknown durations fall back to `always` |
-| State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `lastRotation` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests |
+| State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `checkedImageID`, `lastCheck`, `feedChecks`, `lastAttempt`, `lastRotation` | `lastCheck`/`lastAttempt` schedule the current feed. `feedChecks` keeps each region and source's last successful check for display. |
 | Owned files | `Application Support/Wallglobe/owned-files.json` | path → file identity of every file Wallglobe wrote, flushed to disk before each gets its final name. Taken over once from the UserDefaults key `ownedFiles` of earlier versions. Unreadable: never overwritten, changes (and so new files) are refused and nothing is deleted until it can be read again; not valid JSON: set aside as `.broken-<time>` |
 | Previews | memory only | 800 px thumbnails of the current image and its neighbours; when the menu closes all but the current one are released |
 
@@ -435,8 +442,8 @@ If a history, favorite, drive or Space changes, the old batch stops.
 For a duration, only images with a valid date in the file name strictly before the local calendar
 cutoff qualify. The current day minus 1, 3 or 12 months defines that cutoff. *Only current images*
 has no minimum age. Encoded JSON must fit the same 8 MB limit used on read. A failed final record
-of a published copy stays in memory for the next check. Quitting gives active file publications and
-pending favorites changes up to five seconds to finish before flushing the write queues.
+of a published copy stays in memory for the next check. Quitting gives pending favorites reads up to
+five seconds, stops new work, then awaits active writers and flushes both write queues.
 
 **Cleanup** (only when retention isn't *Always*; after applying or a history or policy change)
 deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at

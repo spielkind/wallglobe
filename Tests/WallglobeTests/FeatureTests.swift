@@ -31,7 +31,9 @@ nonisolated struct StubService: WallpaperService {
     var image = Data()
 
     func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper] { feed }
-    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool) { (image, uhd) }
+    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool, allowHDFallback: Bool) async throws -> (data: Data, uhd: Bool) {
+        (image, uhd)
+    }
     func getImage(_ url: URL, automatic: Bool) async throws -> Data { image }
 }
 
@@ -52,7 +54,7 @@ nonisolated final class GatedService: WallpaperService, @unchecked Sendable {
     var cancelled: Int { lock.withLock { counts.cancelled } }
 
     func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper] { [] }
-    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool) {
+    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool, allowHDFallback: Bool) async throws -> (data: Data, uhd: Bool) {
         lock.withLock { counts.started += 1 }
         if automatic ? blockAutomatic : blockUser {
             do { try await Task.sleep(for: .seconds(60)) } catch {
@@ -109,7 +111,7 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
     }
 
     func fetch(_ source: Source, market: String, automatic: Bool) async throws -> [Wallpaper] { feed }
-    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool) async throws -> (data: Data, uhd: Bool) {
+    func download(_ wallpaper: Wallpaper, uhd: Bool, automatic: Bool, allowHDFallback: Bool) async throws -> (data: Data, uhd: Bool) {
         let number = lock.withLock {
             counts.started += 1
             return counts.started
@@ -360,13 +362,13 @@ nonisolated func sample(_ name: String, day: String = "2026-12-09") -> Wallpaper
         hdURL: URL(string: "https://www.bing.com/th?id=OHR.\(name)_1920x1080.jpg")!, thumbnailURL: nil)
 }
 
-nonisolated func testJPEG(red: CGFloat = 1) throws -> Data {
+nonisolated func testJPEG(red: CGFloat = 1, width: Int = 32, height: Int = 32) throws -> Data {
     let ctx = try #require(
         CGContext(
-            data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
     ctx.setFillColor(red: red, green: red, blue: red, alpha: 1)
-    ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
     let out = NSMutableData()
     let dest = try #require(CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil))
     CGImageDestinationAddImage(dest, try #require(ctx.makeImage()), nil)
@@ -552,6 +554,21 @@ nonisolated final class Gate: @unchecked Sendable {
 
 /// The save and open panels, answered by the test: the store holds the gallery open while one is up.
 @Suite @MainActor struct FilePanelTests {
+    @Test func closingTheGalleryCancelsAPendingSaveDialog() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let service = ControlledService(feed: [sample("a")])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        let save = store.requestSaveCopy()
+        try #require(await eventually { service.started == 1 })
+        store.releasePreviews()
+        service.release(1)
+        await save.value
+        #expect(sandbox.system.panelsShown == 0)
+    }
+
     @Test func savingACopyHoldsTheGalleryAndWritesTheImage() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }

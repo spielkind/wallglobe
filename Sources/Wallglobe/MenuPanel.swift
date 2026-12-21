@@ -103,7 +103,7 @@ extension WallpaperStore {
         guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "s", current != nil, holdingUI == 0 else {
             return false
         }
-        if !event.isARepeat { Task { await saveCopy() } }
+        if !event.isARepeat { requestSaveCopy() }
         return true
     }
 }

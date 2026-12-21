@@ -186,6 +186,12 @@ jobs:
             ${{ runner.temp }}/coverage/sonar-coverage.xml
           if-no-files-found: error
           retention-days: 7
+      - name: Check APFS, exFAT and FAT disk images
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 5
+        run: |
+          volumes=$(mktemp -d "$RUNNER_TEMP/wallglobe-volumes.XXXXXX")
+          WALLGLOBE_VOLUME_TESTS="$volumes" xcrun swift test --filter VolumeTests
       - name: Build app (universal)
         run: scripts/build.sh dist
         env:
