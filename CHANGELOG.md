@@ -31,6 +31,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Retrying a pending image no longer refreshes an otherwise current feed or replaces a Spotlight
   selection. A missing 4K version no longer causes repeated downloads of the same HD fallback.
 - A slow Share request cannot reopen the picker for an earlier selection.
+- The gallery reports the size of the actual JPEG. An HD response at a 4K URL no longer prevents
+  a later upgrade. Offline rotation prefers the selected resolution when both sizes are present.
+- Opening the gallery early restores its position. Save a copy (⌘S) works with More closed.
+- A cancelled shortcut or an inactive session no longer sets a pending wallpaper. Daily changes
+  wait for a successful manual choice, and a failed choice no longer consumes the daily image.
 - Installing a build from source restores the previous app when the new one fails to start.
 
 ### Changed

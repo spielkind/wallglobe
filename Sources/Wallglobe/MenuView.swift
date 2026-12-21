@@ -16,6 +16,8 @@ struct MenuView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Gallery()
+                .onKeyPress(.leftArrow) { page(1, enabled: store.canShowOlder) }
+                .onKeyPress(.rightArrow) { page(-1, enabled: store.canShowNewer) }
             Messages()
             Divider()
             HStack {
@@ -46,6 +48,12 @@ struct MenuView: View {
         .onAppear { store.menuOpened() }
         // Decoded previews are the largest memory use; they're cheap to recreate from the cache
         .onDisappear { store.releasePreviews() }
+    }
+
+    private func page(_ offset: Int, enabled: Bool) -> KeyPress.Result {
+        guard enabled else { return .ignored }
+        store.select(offset: offset)
+        return .handled
     }
 }
 
@@ -80,7 +88,7 @@ private struct Gallery: View {
     /// Where the share picker opens.
     @State private var shareAnchor = ViewAnchorBox()
     @State private var sharing: Task<Void, Never>?
-    @State private var availability: WallpaperStore.CachedSize?
+    @State private var availability: ImageDimensions?
     @State private var checkedID: String?
     /// Previews loaded on request; all cancelled when the menu closes.
     @State private var previewTasks: [Task<Void, Never>] = []
@@ -137,7 +145,7 @@ private struct Gallery: View {
                             } else if let availability {
                                 HStack(spacing: 4) {
                                     Image(systemName: "checkmark.circle").foregroundStyle(.green).accessibilityHidden(true)
-                                    Text(verbatim: availability.rawValue)
+                                    Text(verbatim: availability.label)
                                     Text("Available offline")
                                 }
                             } else {
@@ -172,9 +180,6 @@ private struct Gallery: View {
                 initialFocusDone = true
                 DispatchQueue.main.async { focused = true }
             }
-            // Arrive here from the focused preview, or from a focused button or text that doesn't use them
-            .onKeyPress(.leftArrow) { page(1, enabled: store.canShowOlder) }
-            .onKeyPress(.rightArrow) { page(-1, enabled: store.canShowNewer) }
             .onDisappear {
                 sharing?.cancel()
                 sharing = nil
@@ -262,13 +267,6 @@ private struct Gallery: View {
     /// A load started earlier for another image keeps going (it shows up when browsing back).
     private func loadPreview(_ wallpaper: Wallpaper) {
         previewTasks.append(Task { await store.preview(for: wallpaper, download: true) })
-    }
-
-    /// ← / → browse, like the pager buttons.
-    private func page(_ offset: Int, enabled: Bool) -> KeyPress.Result {
-        guard enabled else { return .ignored }
-        store.select(offset: offset)
-        return .handled
     }
 
     private func pager(_ symbol: String, label: LocalizedStringKey, offset: Int, enabled: Bool) -> some View {

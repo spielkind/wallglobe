@@ -169,6 +169,8 @@ nonisolated final class StubProtocol: URLProtocol, @unchecked Sendable {
         #expect(await store.ensureDownloaded(wallpaper) == first)
         #expect(StubProtocol.requests.compactMap(\.url) == [wallpaper.uhdURL, wallpaper.hdURL, wallpaper.uhdURL])
         StubProtocol.reset([wallpaper.uhdURL.absoluteString: .ok(image)])
+        #expect(await store.ensureDownloaded(wallpaper) == first, "a smaller image from the UHD endpoint is still a fallback")
+        StubProtocol.reset([wallpaper.uhdURL.absoluteString: .ok(try testJPEG(width: 3840, height: 2160))])
         #expect(await store.ensureDownloaded(wallpaper)?.lastPathComponent == wallpaper.fileName(uhd: true))
     }
 

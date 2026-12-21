@@ -737,14 +737,14 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
 
     @Test func onlyCompleteJPEGsOfSaneSizeAreImages() throws {
         let full = try jpeg()
-        #expect(WallpaperClient.isImage(full))
-        #expect(!WallpaperClient.isImage(Data(full.prefix(full.count / 3))), "truncated JPEG")
+        #expect(WallpaperClient.imageSize(full) != nil)
+        #expect(WallpaperClient.imageSize(Data(full.prefix(full.count / 3))) == nil, "truncated JPEG")
         let gif = Data([
             0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF,
             0x21, 0xF9, 4, 1, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3B,
         ])
-        #expect(!WallpaperClient.isImage(gif), "GIF")
-        #expect(!WallpaperClient.isImage(try jpeg(width: 12_000, height: 8)), "wider than 10,000 px")
+        #expect(WallpaperClient.imageSize(gif) == nil, "GIF")
+        #expect(WallpaperClient.imageSize(try jpeg(width: 12_000, height: 8)) == nil, "wider than 10,000 px")
     }
 }
 
