@@ -67,6 +67,78 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: store.library.directory.path) == ["bing-fr-FR.json"])
     }
 
+    @Test func aChangedSetOfCandidatesNeedsAnotherConfirmation() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        let before = await store.storagePreview(for: .current)
+        let added = try #require(await store.ensureDownloaded(sample("added")))
+        let revised = try #require(await store.confirmRetention(before))
+        #expect(revised.removableCount == 1 && store.retention == .always && !Desktop.isMissing(added))
+        #expect(await store.confirmRetention(revised) == nil)
+        #expect(await eventually { Desktop.isMissing(added) })
+    }
+
+    @Test(arguments: [true, false])
+    func cleanupRechecksTheDesktopAndHistoryAfterQueuing(protectByHistory: Bool) async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let image = sample("protected")
+        let store = sandbox.store(feed: [image])
+        let file = try #require(await store.ensureDownloaded(image))
+        let gate = Gate()
+        defer { gate.open() }
+        let cleanup = Task {
+            await FileTestSeams.$beforeDeleting.withValue({ await gate.wait() }) {
+                store.retention = .current
+                await store.cleanUpAndWait()
+            }
+        }
+        try #require(await eventually { gate.isWaiting })
+        if protectByHistory {
+            await store.refreshAndWait(force: true)
+        } else {
+            sandbox.desktop.images["display-0"] = file
+        }
+        gate.open()
+        await cleanup.value
+        #expect(!Desktop.isMissing(file) && store.ownedFiles.files[Desktop.canonicalPath(file)] != nil)
+    }
+
+    @Test func aPartialHistoryProtectsItsImageWithoutWritingACopyOnPreview() async throws {
+        let sandbox = TestSandbox(defaults: ["market": "en-US"])
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        let image = sample("partial")
+        _ = try #require(await store.ensureDownloaded(image))
+        _ = try #require(await store.ensureDownloaded(sample("another")))
+        let file = store.library.directory.appending(path: "bing-fr-FR.json")
+        let broken = Data("[{\"id\":\"\(image.id)\"}]".utf8)
+        try broken.write(to: file)
+        let preview = await store.storagePreview(for: .current)
+        #expect(preview.canEvaluate && preview.removableCount == 1)
+        #expect(preview.candidates[Desktop.canonicalPath(sandbox.file(image))] == nil)
+        #expect(try Data(contentsOf: file) == broken)
+        let files = try FileManager.default.contentsOfDirectory(atPath: store.library.directory.path)
+        #expect(!files.contains { $0.contains(".broken-") })
+    }
+
+    @Test func retryCanReadRestoredFavoritesWithoutChangingThem() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let file = sandbox.library.directory.appending(path: Library.favoritesName)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        let store = sandbox.store()
+        #expect(await !store.storagePreview(for: .month).canEvaluate)
+        try FileManager.default.removeItem(at: file)
+        let data = try JSONEncoder().encode([sample("restored")])
+        try data.write(to: file)
+        await store.retryStorageReads()
+        #expect(await store.storagePreview(for: .month).canEvaluate)
+        #expect(store.isFavorite(sample("restored")))
+        #expect(try Data(contentsOf: file) == data)
+    }
+
     @Test func inUseImagesProtectBothDimmedAndOriginalPaths() {
         let a = "/tmp/2026-01-01_bing_A-12345678_hd.jpg", b = "/tmp/2026-01-02_bing_B-12345678_hd_dim.heic"
         let keep = Plan.protectedPaths([a, b])

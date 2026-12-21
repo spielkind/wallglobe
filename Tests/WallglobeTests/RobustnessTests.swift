@@ -588,6 +588,40 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         #expect(FileManager.default.fileExists(atPath: file.path), "downloaded again, not the deleted file")
     }
 
+    @Test func aLookupWaitingForDeletionDoesNotUseThePreviousFolder() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        sandbox.defaults.set(try custom.bookmarkData(options: .withSecurityScope), forKey: "folderBookmark")
+        let image = sample("selected")
+        try sandbox.download(image)
+        try testJPEG().write(to: custom.appending(path: image.fileName(uhd: true)))
+        let store = sandbox.store(feed: [image])
+        store.startWork()
+        await store.refreshAndWait()
+        _ = try #require(await store.ensureDownloaded(sample("old")))
+        let deleting = Gate(), waiting = Flag()
+        defer { deleting.open() }
+        let cleanup = Task {
+            await FileTestSeams.$beforeDeleting.withValue({ await deleting.wait() }) {
+                store.retention = .current
+                await store.cleanUpAndWait()
+            }
+        }
+        try #require(await eventually { deleting.isWaiting })
+        let lookup = Task {
+            await FileTestSeams.$waitingForDeletion.withValue({ waiting.set() }) {
+                await store.ensureDownloaded(image, anySize: true)
+            }
+        }
+        try #require(await eventually { waiting.isSet })
+        store.resetFolder()
+        deleting.open()
+        await cleanup.value
+        #expect(await lookup.value == sandbox.file(image))
+    }
+
     /// A download given up while its name is looked at (sleep) writes nothing and reports nothing.
     @Test func aDownloadCancelledWhileLookedAtWritesNothing() async throws {
         let sandbox = TestSandbox()

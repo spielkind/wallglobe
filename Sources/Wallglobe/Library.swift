@@ -25,6 +25,13 @@ final class Library {
     /// when the process exits) and in tests that look at the files themselves.
     nonisolated static func waitForPendingWrites() { io.sync {} }
 
+    /// `tell` posts results on the main queue in write order. Await those reports without blocking it.
+    nonisolated static func waitForSaveReports() async {
+        await withCheckedContinuation { done in
+            io.async { DispatchQueue.main.async { done.resume() } }
+        }
+    }
+
     /// The archive is read once and then kept in memory (it is consulted on every random pick and lookup).
     private var archiveCache: [Wallpaper]?
     /// Additions refused before a write could even be queued, including images of a previous feed.
@@ -176,8 +183,21 @@ final class Library {
         return took(list, from: Self.favoritesName)
     }
 
+    /// A storage retry can recover a temporarily unavailable list, never create a backup or repair it.
+    func retryUnreadableLists(_ install: (String, [Wallpaper]) -> Void) async {
+        for name in unreadable where name != Self.archiveName {
+            let list = await Self.loadInBackground(directory.appending(path: name), preview: true)
+            guard !Task.isCancelled, unreadable.contains(name), let list, !list.copyFailed,
+                let items = took(list, from: name)
+            else { continue }
+            install(name, items)
+        }
+    }
+
     @concurrent
-    nonisolated private static func loadInBackground(_ url: URL) async -> StoredList? { io.sync { load(url) } }
+    nonisolated private static func loadInBackground(_ url: URL, preview: Bool = false) async -> StoredList? {
+        io.sync { load(url, preview: preview) }
+    }
 
     var archive: [Wallpaper] {
         get {
@@ -282,9 +302,8 @@ final class Library {
                 let decoded = entries.compactMap(\.value)
                 var list = StoredList(items: decoded.filter(\.isValid), retained: decoded.filter { !$0.isValid })
                 if decoded.count < entries.count {
-                    guard !preview else { return nil }
                     list.protectedHashes = protectedHashes(in: data)
-                    list.copyFailed = !keepCopy(url, data)
+                    list.copyFailed = preview || !keepCopy(url, data)
                 }
                 return list
             }
@@ -441,21 +460,24 @@ final class OwnedFiles {
         }
     }
 
+    func retryReading(preview: Bool) async {
+        guard isUnreadable else { return }
+        let stored = await withCheckedContinuation { continuation in
+            Self.queue.async { [url] in continuation.resume(returning: Self.load(url, preview: preview)) }
+        }
+        // Only the first of overlapping reads installs its result.
+        if isUnreadable, let stored {
+            files = stored
+            isUnreadable = false
+        }
+    }
+
     /// Changes the entries and waits until they are on disk – written in the order of the changes. Throws
     /// if the file can't be read (it is tried again first) or written; a file must then not get its name.
     /// A change that couldn't be written stays in memory and is written with the next one.
     func update(_ change: (inout [String: String]) -> Void) async throws {
-        if isUnreadable {
-            let stored = await withCheckedContinuation { continuation in
-                Self.queue.async { [url] in continuation.resume(returning: Self.load(url)) }
-            }
-            // Only the first of overlapping reads installs its result; the others change what it installed
-            if isUnreadable, let stored {
-                files = stored
-                isUnreadable = false
-            }
-            guard !isUnreadable else { throw CocoaError(.fileReadNoPermission) }
-        }
+        if isUnreadable { await retryReading(preview: false) }
+        guard !isUnreadable else { throw CocoaError(.fileReadNoPermission) }
         var changed = files
         change(&changed)
         guard changed != files || needsRetry else { return }
@@ -492,14 +514,14 @@ final class OwnedFiles {
     }
 
     /// No file: empty. `nil`: the file exists but couldn't be read.
-    nonisolated private static func load(_ url: URL) -> [String: String]? {
+    nonisolated private static func load(_ url: URL, preview: Bool = false) -> [String: String]? {
         var info = stat()
         guard stat(url.path(percentEncoded: false), &info) == 0 else { return errno == ENOENT ? [:] : nil }
         if info.st_size <= Library.maxFileBytes {
             guard let data = try? Data(contentsOf: url) else { return nil }
             if let files = try? JSONDecoder().decode([String: String].self, from: data) { return files }
         }
-        return Library.setAside(url) ? [:] : nil
+        return !preview && Library.setAside(url) ? [:] : nil
     }
 
 }
@@ -525,7 +547,7 @@ nonisolated enum Plan {
         return keep
     }
 
-    /// Files to delete when the archive is off: recorded downloads (path → identity) that are still the
+    /// Files eligible for cleanup: recorded downloads (path → identity) that are still the
     /// same file, not in any history or the favorites, and not (possibly) on a desktop.
     static func removableFiles(
         owned: [String: String], keepNames: Set<String>, keepHashes: Set<String> = [], keepPaths: Set<String>,

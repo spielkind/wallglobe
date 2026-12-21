@@ -70,16 +70,19 @@ nonisolated enum ImageFileChecks {
     {
         var scan = OwnedFilesScan()
         var readable: [String: Bool] = [:]
+        var volumes: [URL: String] = [:]
         let dataVolume = Desktop.volumeUUID(of: data)
         for (path, recorded) in owned {
             if Task.isCancelled { return OwnedFilesScan() }
             let url = URL(filePath: path)
-            let key = Desktop.canonicalPath(url)
-            if key != path, Desktop.isSameFile(path, key) { scan.rekeys[path] = key }
             // Both identities from one descriptor: they describe the same file
             if let ids = Desktop.identities(url) {
                 // A volume whose UUID can't be read: unknown – neither ours nor another file
                 guard Desktop.allowsDeletion(ids.current) else { continue }
+                // A different drive may temporarily occupy the same mount point.
+                if let slash = recorded.firstIndex(of: "/"), !ids.current.hasPrefix(recorded[...slash]) { continue }
+                let key = Desktop.canonicalPath(url)
+                if key != path, Desktop.isSameFile(path, key) { scan.rekeys[path] = key }
                 scan.identities[url.path(percentEncoded: false)] = ids.current
                 if preview, ids.current == recorded, Desktop.isOwnFileName(url.lastPathComponent) {
                     scan.sizes[path] = ids.bytes
@@ -98,13 +101,19 @@ nonisolated enum ImageFileChecks {
             // A folder or link in its place, or gone – the latter only if the folder can be read and says so,
             // not on an unmounted volume, without access or on an I/O error. A regular file that can't be
             // opened (no access, I/O error) is unknown, not gone.
+            let parent = url.deletingLastPathComponent()
+            if !Desktop.isLegacyIdentity(recorded) {
+                let volume = volumes[parent] ?? Desktop.volumeUUID(of: parent) ?? Desktop.unknownVolume
+                volumes[parent] = volume
+                guard volume != Desktop.unknownVolume, recorded.hasPrefix(volume + "/") else { continue }
+            }
             var info = stat()
             guard lstat(url.path(percentEncoded: false), &info) != 0 else {
                 if (info.st_mode & S_IFMT) != S_IFREG { scan.gone[path] = recorded }
                 continue
             }
             guard errno == ENOENT else { continue }
-            let folder = url.deletingLastPathComponent().path(percentEncoded: false)
+            let folder = parent.path(percentEncoded: false)
             let isReadable = readable[folder] ?? Desktop.isReadableFolder(folder)
             readable[folder] = isReadable
             if isReadable { scan.gone[path] = recorded }
