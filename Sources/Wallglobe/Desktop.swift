@@ -13,11 +13,14 @@ nonisolated enum FileTestSeams {
     @TaskLocal static var failMetadataCopy = false
     /// Tests act here: right after a file was put back by copying (`putBack`), before its original goes.
     @TaskLocal static var afterExclusiveCopy: (@Sendable () -> Void)?
-    /// Tests hold the check of downloaded images (`WallpaperStore.fileStates`) before it, look at it while it
+    /// Tests hold the check of downloaded images (`ImageFileChecks.fileStates`) before it, look at it while it
     /// runs (synchronously, on its thread) and hold it after it.
     @TaskLocal static var beforeCachedImageCheck: (@Sendable () async -> Void)?
     @TaskLocal static var duringCachedImageCheck: (@Sendable () -> Void)?
     @TaskLocal static var afterCachedImageCheck: (@Sendable () async -> Void)?
+    @TaskLocal static var beforePublicationCheck: (@Sendable () async -> Void)?
+    @TaskLocal static var followingReplacement: (@Sendable () -> Void)?
+    @TaskLocal static var waitingForDeletion: (@Sendable () -> Void)?
     /// Tests hold the cleanup's deletion here (`Desktop.removeOwnFiles`), before anything is deleted.
     @TaskLocal static var beforeDeleting: (@Sendable () async -> Void)?
 }
@@ -312,15 +315,7 @@ enum Desktop {
         return zip(tail, tail.dropFirst()).contains { $0 == 0xFF && $1 == 0xD9 }
     }
 
-    /// File I/O off the main thread. Writes a temporary file, then moves it into place only if nothing
-    /// is there yet: complete files only, and never replacing a file someone else put there meanwhile.
-    @concurrent
-    nonisolated static func write(_ data: Data, to url: URL) async throws {
-        let (partial, _) = try await writePartial(data, for: url)
-        try await publish(partial, to: url)
-    }
-
-    /// First half of `write`: the complete temporary file next to `url` and its identity. The identity
+    /// The complete temporary file next to `url` and its identity. The identity
     /// stays the same when `publish` renames it, so it can be recorded as Wallglobe's before the file
     /// appears under its real name (a crash in between leaves no unrecorded file).
     @concurrent

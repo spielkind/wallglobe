@@ -540,11 +540,10 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let store = sandbox.store(client: ScriptedService(feed: [a], image: try testJPEG()))
         store.startWork()
         try #require(WallpaperStore.isSameFolder(store.folder, custom))
-        // Looked at three times: in the cache, before and after downloading – held at the last one
-        let gate = Gate(), calls = Counter()
+        let gate = Gate()
         defer { gate.open() }
         let download = Task {
-            await FileTestSeams.$beforeCachedImageCheck.withValue({ if calls.next() == 3 { await gate.wait() } }) {
+            await FileTestSeams.$beforePublicationCheck.withValue({ await gate.wait() }) {
                 await store.ensureDownloaded(a)
             }
         }
@@ -563,7 +562,8 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let old = sample("old", day: "2026-11-01")
         try await favoriteDownloaded(sandbox, old)
         let store = sandbox.store(client: ScriptedService(feed: [sample("a")], image: try testJPEG()))
-        let deleting = Gate(), looked = Flag()
+        let deleting = Gate(), looked = Flag(), waiting = Flag()
+        defer { deleting.open() }
         // No longer a favorite: the cleanup deletes it – held just before
         let cleanup = Task {
             await FileTestSeams.$beforeDeleting.withValue({ await deleting.wait() }) {
@@ -573,9 +573,12 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         }
         try #require(await eventually { deleting.isWaiting })
         let request = Task {
-            await FileTestSeams.$duringCachedImageCheck.withValue({ looked.set() }) { await store.ensureDownloaded(old, anySize: true) }
+            await FileTestSeams.$waitingForDeletion.withValue({ waiting.set() }) {
+                await FileTestSeams.$duringCachedImageCheck.withValue({ looked.set() }) { await store.ensureDownloaded(old, anySize: true) }
+            }
         }
-        #expect(await !eventually(within: .milliseconds(500)) { looked.isSet }, "not looked at while deleting")
+        try #require(await eventually { waiting.isSet || looked.isSet })
+        #expect(waiting.isSet && !looked.isSet, "not looked at while deleting")
         deleting.open()
         await cleanup.value
         let file = try #require(await request.value)
@@ -589,10 +592,10 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let a = sample("a")
         let store = sandbox.store(client: ScriptedService(feed: [a], image: try testJPEG()))
         store.startWork()
-        let gate = Gate(), calls = Counter()
+        let gate = Gate()
         defer { gate.open() }
         let download = Task {
-            await FileTestSeams.$beforeCachedImageCheck.withValue({ if calls.next() == 3 { await gate.wait() } }) {
+            await FileTestSeams.$beforePublicationCheck.withValue({ await gate.wait() }) {
                 await store.ensureDownloaded(a, automatic: true)
             }
         }
@@ -718,19 +721,6 @@ nonisolated final class Once: @unchecked Sendable {
         lock.withLock {
             defer { done = true }
             return !done
-        }
-    }
-}
-
-/// Counts calls from any thread.
-nonisolated final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    /// 1 for the first call, 2 for the second, …
-    func next() -> Int {
-        lock.withLock {
-            count += 1
-            return count
         }
     }
 }

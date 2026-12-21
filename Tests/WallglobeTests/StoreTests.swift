@@ -507,8 +507,7 @@ extension TestSandbox {
         system.network(satisfied: true, usable: true)
         try #require(await system.networkChangesHandled())
         system.afterNetworkChange = nil
-        #expect(
-            await !eventually(within: .milliseconds(500)) { service.started > 1 }, "a network change while asleep starts nothing")
+        #expect(service.started == 1, "a network change while asleep starts nothing")
         // Awake: the network coming back fetches what is missing
         system.network(satisfied: false, usable: false)
         system.network(satisfied: true, usable: true)
@@ -537,7 +536,8 @@ extension TestSandbox {
         } else {
             #expect(await eventually { !store.refreshing })
             gate.open()
-            #expect(await !eventually(within: .milliseconds(500)) { service.fetches > 1 }, "dropped while another user is active")
+            await store.refreshAndWait(automatic: true)
+            #expect(service.fetches == 1, "dropped while another user is active")
         }
     }
 

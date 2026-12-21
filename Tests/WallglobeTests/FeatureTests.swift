@@ -7,6 +7,22 @@ import UniformTypeIdentifiers
 
 @testable import Wallglobe
 
+extension Desktop {
+    nonisolated static func write(_ data: Data, to url: URL) async throws {
+        let (partial, _) = try await writePartial(data, for: url)
+        try await publish(partial, to: url)
+    }
+}
+
+extension Dimming {
+    @discardableResult
+    static func makeAppearanceImage(from source: URL, to target: URL) async throws -> Bool {
+        guard let (partial, _) = try await makeAppearancePartial(from: source, for: target) else { return false }
+        try await Desktop.publish(partial, to: target)
+        return true
+    }
+}
+
 // Favorites, archive, rotation, dimming and per-display planning. The store runs against a stub
 // network, temporary folders and its own defaults – never the real desktop, ~/Pictures or settings.
 
@@ -151,8 +167,10 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
     }
 
     func store(client: any WallpaperService) -> WallpaperStore {
-        WallpaperStore(
+        let store = WallpaperStore(
             preferences: Preferences(defaults), library: library, client: client, folder: folder, desktop: desktop, system: system.hooks)
+        system.onRemove.append { [weak store] in store?.stop() }
+        return store
     }
 
     /// macOS sometimes writes an empty plist for a suite after it was removed, and background work of a
@@ -166,6 +184,8 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
     }
 
     func remove() {
+        system.onRemove.forEach { $0() }
+        OwnedFiles.waitForPendingWrites()
         Library.waitForPendingWrites()  // a write landing later would leave the folder behind
         defaults.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: directory)
@@ -226,6 +246,9 @@ final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable 
 /// System events of a test's own: notifications on private centers, network changes it sends, schedulers
 /// it runs.
 @MainActor final class TestSystem {
+    var onRemove: [() -> Void] = []
+    private(set) var opened: [URL] = []
+    private(set) var revealed: [URL] = []
     let workspace = NotificationCenter()
     let app = NotificationCenter()
     private let network: AsyncStream<(satisfied: Bool, usable: Bool)>
@@ -265,6 +288,8 @@ final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable 
                 self?.schedulers[identifier.components(separatedBy: ".").last ?? identifier] = scheduler
                 return scheduler
             },
+            open: { [weak self] in self?.opened.append($0) },
+            reveal: { [weak self] in self?.revealed.append($0) },
             dockIcon: { [weak self] shown, activate in self?.dockIconRequests.append((shown, activate)) },
             loginItem: LoginItem(
                 status: { [weak self] in self?.loginStatus ?? .notFound },
@@ -874,25 +899,29 @@ extension DownloadTests {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let favorite = sample("fav")
-        sandbox.library.favorites = [favorite]
         let service = ControlledService()
         defer { service.releaseAll() }
         let store = sandbox.store(client: service)
-        // After the refresh, the missing favorite is downloaded in the background (#1)
-        let background = Task { await store.refreshAndWait(force: true) }
+        let followed = Flag()
+        let background = Task {
+            await FileTestSeams.$followingReplacement.withValue({ followed.set() }) {
+                await store.ensureDownloaded(favorite, automatic: true)
+            }
+        }
         try #require(await eventually { service.started == 1 })
-        let user = Task { await store.addFavorite(favorite) }
+        let user = Task { await store.ensureDownloaded(favorite) }
         try #require(await eventually { service.started == 2 && service.cancelled == 1 }, "#2 replaces #1")
         if successorFirst {
             service.release(2)
-            #expect(await user.value)
+            try #require(await user.value != nil)
             service.release(1)
         } else {
             service.release(1)
+            try #require(await eventually { followed.isSet })
             service.release(2)
-            #expect(await user.value)
         }
-        await background.value
+        let file = try #require(await user.value)
+        #expect(await background.value == file)
         #expect(service.started == 2, "no download of its own after #1 failed")
         #expect(FileManager.default.fileExists(atPath: sandbox.folder.appending(path: favorite.fileName(uhd: true)).path))
     }
@@ -918,6 +947,18 @@ extension DownloadTests {
 }
 
 @Suite @MainActor struct GalleryTests {
+    @Test func openingAnImageAndRevealingItUseTheSameFile() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let image = sample("gallery")
+        let store = sandbox.store(feed: [image])
+        await store.refreshAndWait(force: true)
+        await store.openFullSize()
+        await store.revealInFinder()
+        #expect(sandbox.system.opened == [sandbox.file(image)])
+        #expect(sandbox.system.revealed == sandbox.system.opened)
+    }
+
     @Test func thePreviewFollowsAnImageSetFromElsewhere() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -941,7 +982,6 @@ extension DownloadTests {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let store = sandbox.store(feed: [sample("a", day: "2026-12-11"), sample("b", day: "2026-12-10")])
-        store.dryRun = true  // never the real desktop
         await store.refreshAndWait(force: true)
         store.toggleFavorite(sample("fav"))
         store.show(.favorites)
