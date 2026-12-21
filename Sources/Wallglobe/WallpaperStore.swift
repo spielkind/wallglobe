@@ -185,16 +185,8 @@ final class WallpaperStore {
     @ObservationIgnored private let system: SystemHooks
     /// `~/Pictures/Wallglobe`, unless the user chose another folder.
     @ObservationIgnored private let defaultFolder: URL
-    /// No automatic work while the Mac sleeps, the screens sleep or another user is active. Each is
-    /// tracked on its own: the screens waking up while the session is still inactive resumes nothing.
-    @ObservationIgnored private var away: Set<Absence> = []
-    private var sessionActive: Bool { away.isEmpty }
-    private var applySession: ApplyArbiter.Session {
-        if away.contains(.sessionInactive) { return .inactive }
-        return sessionActive ? .active : .asleep
-    }
-    private enum Absence { case systemAsleep, screensAsleep, sessionInactive }
-    @ObservationIgnored private var reapplyTask: Task<Void, Never>?
+    private let events: SystemEvents
+    private var sessionActive: Bool { events.session == .active }
     /// Bumped when source or region change, so that work for the old feed is dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var applyArbiter = ApplyArbiter()
@@ -210,16 +202,11 @@ final class WallpaperStore {
     @ObservationIgnored private var backoff = FeedBackoff()
     private let downloadPool = DownloadPool()
     @ObservationIgnored private var scopedFolder: URL?
-    @ObservationIgnored private var scheduler: NSBackgroundActivityScheduler?
-    @ObservationIgnored private var rotationScheduler: NSBackgroundActivityScheduler?
-    @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// Bumped when the folder changes, so that moving images to an earlier choice stops.
     @ObservationIgnored private var folderRevision = 0
     private let fileActivity = FileActivity()
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var confirmedRemovals: [String: String]?
-    /// Watches for the network coming back: a background check that found none is retried then.
-    @ObservationIgnored private var networkTask: Task<Void, Never>?
     @ObservationIgnored private var cleanupAgain = false
     /// Reading the favorites again after a failed read (see `setFavorite`).
     @ObservationIgnored private var favoritesReload: Task<Void, Never>?
@@ -246,6 +233,7 @@ final class WallpaperStore {
         self.client = client
         self.desktop = desktop
         self.system = system
+        events = SystemEvents(system)
         defaultFolder = folder
         self.folder = folder
         source = Source(rawValue: preferences.string(.source) ?? "") ?? .bing
@@ -300,6 +288,7 @@ final class WallpaperStore {
 
     /// Everything `start` does but the Dock icon (tests run without an app).
     func startWork() {
+        guard !stopped else { return }
         resolveFolder()
         recoverFavorites(from: defaultFolder)
         let folder = folder
@@ -308,8 +297,14 @@ final class WallpaperStore {
             await Desktop.removeStalePartials(in: folder)
             await DurableFile.removeLeftovers(in: library.directory)
         }
-        observeSystem()
-        scheduleChecks()
+        events.start(
+            check: { [weak self] in await self?.refreshAndWait(automatic: true) },
+            reapply: { [weak self] in
+                await self?.reapply()
+                guard !Task.isCancelled else { return }
+                self?.updateShownWallpapers()
+            },
+            onChange: { [weak self] in self?.handle($0) })
         scheduleRotation()
         startupTask = Task { [generation, historyTask, navigation = galleryState.revision] in
             await historyTask?.value
@@ -347,20 +342,12 @@ final class WallpaperStore {
         applyArbiter.invalidateAll()
         folderRevision += 1
         dimmingRevision += 1
-        scheduler?.invalidate()
-        rotationScheduler?.invalidate()
-        observers.forEach {
-            system.workspaceNotifications.removeObserver($0)
-            system.appNotifications.removeObserver($0)
-        }
-        observers.removeAll()
+        events.stop()
         historyTask?.cancel()
         historyTask = nil
         startupTask?.cancel()
         preparingSave?.cancel()
-        networkTask?.cancel()
         refreshQueue.cancel()
-        reapplyTask?.cancel()
         favoriteRecovery?.cancel()
         favoriteDownloads?.cancel()
         folderWork?.cancel()
@@ -371,100 +358,25 @@ final class WallpaperStore {
         OwnedFiles.waitForPendingWrites()
     }
 
-    /// The OS runs this check about once an hour at a time that suits it (coalesced with other work,
-    /// never waking the Mac). It only uses the network when something is due, see `isDue`.
-    private func scheduleChecks() {
-        scheduler = schedule("check", every: 60 * 60, rotation: false) { store in
-            await store.refreshAndWait(automatic: true)
-        }
-    }
-
     private func scheduleRotation() {
-        rotationScheduler?.invalidate()
-        rotationScheduler = nil
-        guard rotation > 0 else { return }
-        let interval = TimeInterval(rotation * 60)
-        rotationScheduler = schedule("rotate", every: interval, rotation: true) { store in
-            await store.rotateIfDue()
-        }
+        guard !stopped else { return }
+        events.scheduleRotation(minutes: rotation) { [weak self] in await self?.rotateIfDue() }
     }
 
-    private func schedule(
-        _ name: String, every interval: TimeInterval, rotation: Bool,
-        _ work: @escaping @MainActor (WallpaperStore) async -> Void
-    ) -> NSBackgroundActivityScheduler {
-        let s = system.makeScheduler("io.github.spielkind.wallglobe.\(name)")
-        s.repeats = true
-        s.interval = interval
-        s.tolerance = interval / 10
-        s.qualityOfService = .utility
-        s.schedule { [weak self] done in
-            Task { @MainActor in
-                // macOS asks to defer (e.g. on battery under load, or going to sleep): try again later
-                guard let self, (rotation ? self.rotationScheduler : self.scheduler)?.shouldDefer != true else { return done(.deferred) }
-                // While the screens sleep there's nothing to do; waking up triggers a check anyway
-                guard !self.stopped, self.sessionActive else { return done(.finished) }
-                await work(self)
-                done(.finished)
-            }
-        }
-        return s
-    }
-
-    private func observeSystem() {
-        let ws = system.workspaceNotifications
-        func on(_ center: NotificationCenter, _ name: Notification.Name, _ action: @escaping @MainActor (WallpaperStore) -> Void) {
-            observers.append(
-                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { if let self { action(self) } }
-                })
-        }
-        let absences: [(Absence, leaving: Notification.Name, back: Notification.Name)] = [
-            (.systemAsleep, NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification),
-            (.screensAsleep, NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification),
-            (.sessionInactive, NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification),
-        ]
-        for (absence, leaving, back) in absences {
-            // Going away: stop automatic work so it never holds up sleep
-            on(ws, leaving) { store in
-                store.away.insert(absence)
-                store.pauseAutomaticWork()
-            }
-            // Coming back (wake, screens wake, unlock, user switch): check – only if something is due
-            on(ws, back) { store in
-                store.away.remove(absence)
-                store.resumeAutomaticWork()
-            }
-        }
-        // A custom folder on a volume that wasn't mounted at launch
-        on(ws, NSWorkspace.didMountNotification) {
-            $0.storageRevision += 1; $0.retryFolder()
-        }
-        observers.append(
-            ws.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] note in
-                let volume = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
-                MainActor.assumeIsolated { self?.volumeUnmounted(volume) }
-            })
-        on(ws, NSWorkspace.activeSpaceDidChangeNotification) {
-            $0.storageRevision += 1; $0.scheduleReapply()
-        }
-        // Back from System Settings, where the login item may have been approved
-        on(system.appNotifications, NSApplication.didBecomeActiveNotification) { $0.checkLoginItem() }
-        on(system.appNotifications, NSApplication.didChangeScreenParametersNotification) { store in
-            store.storageRevision += 1
-            store.updateDisplays()
-            store.scheduleReapply()
-        }
-        // Background checks don't wait for a network: when one comes back, a due check runs (feeds may use
-        // any network); when one comes back that background downloads may use (not in Low Data Mode, not
-        // expensive), missing images are fetched, too
-        let network = system.network()
-        networkTask = Task { [weak self] in
-            var wasSatisfied = true, wasUsable = true
-            for await (satisfied, usable) in network {
-                if (satisfied && !wasSatisfied) || (usable && !wasUsable) { self?.networkCameBack(usable: usable) }
-                (wasSatisfied, wasUsable) = (satisfied, usable)
-            }
+    private func handle(_ change: SystemEvents.Change) {
+        switch change {
+        case .leaving: pauseAutomaticWork()
+        case .returning: resumeAutomaticWork()
+        case .networkReturned(let usable): networkCameBack(usable: usable)
+        case .volumeMounted:
+            storageRevision += 1
+            retryFolder()
+        case .volumeUnmounted(let volume): volumeUnmounted(volume)
+        case .appActivated: checkLoginItem()
+        case .spaceChanged: storageRevision += 1
+        case .displaysChanged:
+            storageRevision += 1
+            updateDisplays()
         }
     }
 
@@ -485,11 +397,10 @@ final class WallpaperStore {
     }
 
     private func pauseAutomaticWork() {
-        reapplyTask?.cancel()
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
         downloadPool.cancel(automaticOnly: true)
-        if case .cancelled(let userRequest) = refreshQueue.pause(sessionInactive: away.contains(.sessionInactive)) {
+        if case .cancelled(let userRequest) = refreshQueue.pause(sessionInactive: events.session == .inactive) {
             generation += 1  // drops the cancelled work's results
             fetching = false
             if let userRequest { enqueue(userRequest) }
@@ -1237,7 +1148,7 @@ final class WallpaperStore {
         func stillWanted() -> Bool {
             guard !Task.isCancelled, !stopped else { return false }
             return applyArbiter.isCurrent(
-                request, generation: self.generation, session: applySession, autoChange: autoChange, rotationEnabled: rotation > 0)
+                request, generation: self.generation, session: events.session, autoChange: autoChange, rotationEnabled: rotation > 0)
         }
         // The first image (main display) is required; one for another display that fails to load just
         // leaves that display as it is
@@ -1412,17 +1323,6 @@ final class WallpaperStore {
 
     /// New Spaces and newly connected displays get Wallglobe's image – but only while Wallglobe manages
     /// the wallpaper, and only where the macOS default or an earlier Wallglobe image is shown.
-    /// Space switches and display changes often come in bursts: handle them once they have settled.
-    private func scheduleReapply() {
-        reapplyTask?.cancel()
-        reapplyTask = Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            await reapply()
-            updateShownWallpapers()
-        }
-    }
-
     private func reapply() async {
         if dryRun { return }
         guard autoChange || rotation > 0, sessionActive else { return }

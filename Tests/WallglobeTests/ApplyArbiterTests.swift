@@ -58,7 +58,7 @@ import Testing
         for reason: ApplyArbiter.Reason in [.user, .folderMove, .daily, .rotation] {
             var arbiter = ApplyArbiter()
             let request = arbiter.begin(.allScreens, reason: reason, generation: 1)
-            func allowed(_ session: ApplyArbiter.Session, generation: Int = 1, daily: Bool = true, rotation: Bool = true) -> Bool {
+            func allowed(_ session: DesktopSession, generation: Int = 1, daily: Bool = true, rotation: Bool = true) -> Bool {
                 arbiter.isCurrent(request, generation: generation, session: session, autoChange: daily, rotationEnabled: rotation)
             }
             #expect(allowed(.active) && !allowed(.inactive))
