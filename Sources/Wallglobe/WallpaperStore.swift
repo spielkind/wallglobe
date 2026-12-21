@@ -1,6 +1,5 @@
 import AppKit
 import Observation
-import Synchronization
 
 /// The app's state and everything it does: fetching feeds, downloading, setting wallpapers, scheduling.
 /// Persistence lives in `Preferences` and `Library`, decisions without side effects in `Plan`.
@@ -217,29 +216,8 @@ final class WallpaperStore {
     @ObservationIgnored private var dimmingRevision = 0
     /// Tests: runs once a dimming switch has made its variants, before it records them.
     @ObservationIgnored var beforeDimmingBookkeeping: (() async -> Void)?
-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshQueue = RefreshQueue()
     @ObservationIgnored private var backoff = FeedBackoff()
-    /// A request that came in while a refresh was running: force/applyNewest add up, it stays automatic
-    /// (Low Data Mode, cancelled on sleep) only if all merged requests were.
-    private final class RefreshRequest {
-        var force: Bool
-        var applyNewestAfter: Int?
-        var automatic: Bool
-        var result: Result<Void, WallglobeError> = .failure(.failed)
-        // Cancellation handlers can run off the main actor. A coalesced check may have other callers.
-        nonisolated private let callers = Mutex(1)
-        var wanted: Bool { callers.withLock { $0 > 0 } }
-        func join() { callers.withLock { $0 += 1 } }
-        nonisolated func withdraw() { callers.withLock { $0 -= 1 } }
-
-        init(force: Bool, applyNewestAfter: Int? = nil, automatic: Bool) {
-            self.force = force
-            self.applyNewestAfter = applyNewestAfter
-            self.automatic = automatic
-        }
-    }
-    @ObservationIgnored private var pendingRefresh: RefreshRequest?
-    @ObservationIgnored private var automaticRefreshRunning = false
     /// A running download, shared by everyone who asks for the same image and size.
     private struct Download {
         let token: UUID
@@ -276,8 +254,6 @@ final class WallpaperStore {
     @ObservationIgnored private var publishedSinceScan: Set<String> = []
     /// Watches for the network coming back: a background check that found none is retried then.
     @ObservationIgnored private var networkTask: Task<Void, Never>?
-    /// The network came back while a refresh was running (see `networkCameBack`): whether it is usable.
-    @ObservationIgnored private var networkReturned: Bool?
     @ObservationIgnored private var cleanupAgain = false
     /// Reading the favorites again after a failed read (see `setFavorite`).
     @ObservationIgnored private var favoritesReload: Task<Void, Never>?
@@ -381,7 +357,7 @@ final class WallpaperStore {
                 updateShownWallpapers()
             }
             startupTask = nil
-            if refreshTask == nil { refresh(force: history.isEmpty, automatic: true) }
+            if !refreshQueue.isRunning { refresh(force: history.isEmpty, automatic: true) }
         }
     }
 
@@ -419,7 +395,7 @@ final class WallpaperStore {
         startupTask?.cancel()
         preparingSave?.cancel()
         networkTask?.cancel()
-        refreshTask?.cancel()
+        refreshQueue.cancel()
         reapplyTask?.cancel()
         favoriteRecovery?.cancel()
         favoriteDownloads?.cancel()
@@ -530,16 +506,11 @@ final class WallpaperStore {
 
     /// `usable`: background downloads may use the network.
     private func networkCameBack(usable: Bool) {
-        guard sessionActive else { return }
-        // A check running now may still be failing for lack of network: checked again once it has ended
-        if refreshTask != nil {
-            networkReturned = networkReturned == true || usable
-            return
-        }
+        guard sessionActive, !refreshQueue.deferNetworkReturn(usable: usable) else { return }
         // A new image that couldn't be set yet doesn't wait for the 10-minute pause after a failed attempt
         refresh(force: usable && pendingApply && !feedDue(now: .now), automatic: true)
         // Without a check (none due), favorites that couldn't be downloaded are still fetched
-        if usable, refreshTask == nil { scheduleMissingFavorites() }
+        if usable, !refreshQueue.isRunning { scheduleMissingFavorites() }
     }
 
     private func resumeAutomaticWork() {
@@ -553,18 +524,11 @@ final class WallpaperStore {
         reapplyTask?.cancel()
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
-        networkReturned = nil
         for (key, download) in downloads where download.automatic {
             downloads[key] = nil  // first, so nobody joins a download that is being cancelled
             download.task.cancel()
         }
-        if automaticRefreshRunning {
-            // A request of the user waiting behind it isn't paused by sleep: it runs now. With another
-            // user active it is dropped – it could set the wallpaper of a session nobody is looking at
-            let userRequest = away.contains(.sessionInactive) ? nil : pendingRefresh.flatMap { $0.automatic ? nil : $0 }
-            refreshTask?.cancel()
-            refreshTask = nil
-            pendingRefresh = nil
+        if case .cancelled(let userRequest) = refreshQueue.pause(sessionInactive: away.contains(.sessionInactive)) {
             generation += 1  // drops the cancelled work's results
             fetching = false
             if let userRequest { enqueue(userRequest) }
@@ -576,51 +540,36 @@ final class WallpaperStore {
     /// Fetches the feed if due (or forced). With auto-change on, a newly published image is applied once;
     /// `applyNewest` applies the newest image even if it was applied before (after switching feeds).
     func refresh(force: Bool = false, applyNewest: Bool = false, automatic: Bool = false) {
-        enqueue(RefreshRequest(force: force, applyNewestAfter: applyNewest ? lastSuccessfulPick : nil, automatic: automatic))
+        enqueue(.init(force: force, applyNewestAfter: applyNewest ? lastSuccessfulPick : nil, automatic: automatic))
     }
 
     @discardableResult
-    private func enqueue(_ request: RefreshRequest) -> RefreshRequest {
+    private func enqueue(_ request: RefreshQueue.Request) -> RefreshQueue.Request {
         guard !stopped else { return request }
         saveUnsavedLists()  // also when not due (no network needed)
         // Until the history is loaded, only runRefresh can decide whether an image needs a retry.
         if request.automatic && (!sessionActive || (!request.force && historyTask == nil && !isDue(now: .now))) { return request }
-        if refreshTask != nil {
-            // One refresh at a time; remember the request and run it afterwards
-            if let pending = pendingRefresh, pending.wanted {
-                pending.join()
-                pending.force = request.force || pending.force
-                pending.applyNewestAfter = request.applyNewestAfter ?? pending.applyNewestAfter
-                pending.automatic = request.automatic && pending.automatic
-                return pending
-            }
-            pendingRefresh = request
-            return request
-        }
         let generation = generation
-        automaticRefreshRunning = request.automatic
-        refreshTask = Task {
-            await runRefresh(request, generation: generation)
-            guard generation == self.generation else { return }
-            refreshTask = nil
-            automaticRefreshRunning = false
-            let next = pendingRefresh
-            pendingRefresh = nil
-            if let next, next.wanted {
-                enqueue(next)
-                return
+        return refreshQueue.enqueue(request) {
+            Task {
+                await runRefresh(request, generation: generation)
+                guard generation == self.generation else { return }
+                switch refreshQueue.finish(request) {
+                case .superseded: return
+                case .refresh(let next):
+                    enqueue(next)
+                    return
+                case .network(let usable):
+                    networkCameBack(usable: usable)
+                    if refreshQueue.isRunning { return }
+                case .idle: break
+                }
+                // Work that waited for the refresh: a due rotation and missing favorites.
+                guard request.wanted else { return }
+                await rotateIfDue()
+                scheduleMissingFavorites()
             }
-            if let usable = networkReturned {
-                networkReturned = nil
-                networkCameBack(usable: usable)
-                if refreshTask != nil { return }
-            }
-            // Work that waited for the refresh: a due rotation (skipped while refreshing), missing favorites
-            guard request.wanted else { return }
-            await rotateIfDue()
-            scheduleMissingFavorites()
         }
-        return request
     }
 
     func refreshAndWait(force: Bool = false, automatic: Bool = false) async {
@@ -631,7 +580,7 @@ final class WallpaperStore {
     /// A rotation or download after the fetch can change the UI's error message, not this request's result.
     func checkForNewImages() async throws {
         try Task.checkCancellation()
-        let request = enqueue(RefreshRequest(force: true, automatic: false))
+        let request = enqueue(.init(force: true, automatic: false))
         await withTaskCancellationHandler {
             await waitForRefresh()
         } onCancel: {
@@ -643,13 +592,13 @@ final class WallpaperStore {
 
     private func waitForRefresh() async {
         await waitForLibrary()
-        while let task = refreshTask {
+        while let task = refreshQueue.currentTask {
             await task.value
-            if refreshTask == task { break }
+            if refreshQueue.currentTask == task { break }
         }
     }
 
-    private func runRefresh(_ request: RefreshRequest, generation: Int) async {
+    private func runRefresh(_ request: RefreshQueue.Request, generation: Int) async {
         await waitForLibrary()
         guard generation == self.generation, !Task.isCancelled, request.wanted else { return }
         let now = Date.now
@@ -711,7 +660,7 @@ final class WallpaperStore {
         }
     }
 
-    private func applyDailyIfNeeded(_ request: RefreshRequest, generation: Int) async {
+    private func applyDailyIfNeeded(_ request: RefreshQueue.Request, generation: Int) async {
         let available = publishedHistory
         guard request.wanted, autoChange, sessionActive, userChoices == 0, let newest = available.first,
             request.applyNewestAfter == lastSuccessfulPick || pendingApply
@@ -790,11 +739,9 @@ final class WallpaperStore {
 
     private func feedChanged() {
         generation += 1
-        refreshTask?.cancel()
-        refreshTask = nil
+        refreshQueue.cancel()
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
-        pendingRefresh = nil
         fetching = false
         backoff = FeedBackoff()
         prefs.remove(.lastCheck)
@@ -1078,7 +1025,7 @@ final class WallpaperStore {
         let generation = generation, choice = lastUserApply, changes = desktopChanges
         await waitForLibrary()
         guard !Task.isCancelled, generation == self.generation, choice == lastUserApply else { return false }
-        if refreshTask != nil {
+        if refreshQueue.isRunning {
             await waitForRefresh()
         } else if publishedHistory.isEmpty || feedDue(now: .now) {
             // With a fallback, don't wait for connectivity before using it.
