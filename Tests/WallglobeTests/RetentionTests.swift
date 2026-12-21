@@ -36,7 +36,8 @@ import Testing
         defer { sandbox.remove() }
         let old = sample("old", day: "2001-01-01"), older = sample("older", day: "2000-02-01")
         let current = sample("new", day: Wallpaper.dayFormat.string(from: .now))
-        let data = try testJPEG()
+        // A smaller JPEG in the UHD slot would trigger a second, upgraded copy when favorited.
+        let data = try testJPEG(width: 3840, height: 2160)
         let store = sandbox.store(image: data)
         for w in [old, older, current] { try #require(await store.ensureDownloaded(w) != nil) }
         try sandbox.download(sample("foreign", day: "2002-01-01"))
@@ -50,7 +51,8 @@ import Testing
         #expect(Desktop.isMissing(sandbox.file(older)) && !Desktop.isMissing(sandbox.file(old)))
         #expect(!Desktop.isMissing(sandbox.file(current)))
         let after = await store.storagePreview(for: .month)
-        #expect(after.count == 2 && after.removableCount == 0)
+        #expect(after.count == 2)
+        #expect(after.removableCount == 0)
     }
 
     @Test func previewNeverMovesOrRepairsAList() async throws {
