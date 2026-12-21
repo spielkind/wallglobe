@@ -65,14 +65,14 @@
                 let source = Source(rawValue: value("--source") ?? "bing"),
                 WallpaperClient.markets.contains(market),
                 // The gallery keeps only that many images: further shots would repeat
-                samples.count <= WallpaperStore.historyLimit(source)
+                samples.count <= Plan.historyLimit(source)
             else {
                 FileHandle.standardError.write(
                     Data(
                         """
                         usage: Wallglobe --snapshot <dir> [--source bing|spotlight] [--market \(WallpaperClient.markets.joined(separator: "|"))]
                                          [--sample <jpeg> [--title <text>] [--caption <text>] [--credit <text>]]…
-                               (at most \(WallpaperStore.historyLimit(.bing)) samples with Bing, \(WallpaperStore.historyLimit(.spotlight)) with Spotlight)
+                               (at most \(Plan.historyLimit(.bing)) samples with Bing, \(Plan.historyLimit(.spotlight)) with Spotlight)
 
                         """.utf8))
                 exit(64)  // EX_USAGE

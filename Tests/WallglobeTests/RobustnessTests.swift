@@ -158,7 +158,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         #expect(images.map(\.name) == ["Tomorrow", "Today"], "an image published in the next day and a half is fine")
 
         let next = try #require(images.compactMap(\.published).max()).addingTimeInterval(24 * 3600)
-        #expect(WallpaperStore.isDue(source: .bing, lastCheck: now, nextPublication: next, now: now + 3 * 86_400))
+        #expect(Plan.isFeedDue(source: .bing, lastCheck: now, nextPublication: next, now: now + 3 * 86_400))
     }
 
     /// Text limits also count bytes: one character can carry a megabyte of combining marks, and five such
@@ -181,7 +181,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let feed = try JSONSerialization.data(withJSONObject: [
             "images": (0..<100).map { bingImage("20261209", "N\($0)_DE-DE\($0)") }
         ])
-        #expect(WallpaperStore.merge(Bing.parse(feed), into: [], source: .bing).count == WallpaperStore.bingHistoryLimit)
+        #expect(Plan.mergeHistory(Bing.parse(feed), into: [], source: .bing, archive: []).count == Plan.historyLimit(.bing))
     }
 
     @Test func deeplyNestedFeedsAreRejected() throws {
@@ -260,7 +260,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         Library.waitForPendingWrites()
         let store = sandbox.store()
         await store.waitForLibrary()
-        let next = try #require(store.nextPublication)
+        let next = try #require(Plan.nextPublication(in: store.history, source: store.source, now: .now))
         #expect(abs(next.timeIntervalSince(Date.now.addingTimeInterval(23 * 3600))) < 60)
     }
 
@@ -273,7 +273,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         Library.waitForPendingWrites()
         let store = sandbox.store()
         await store.waitForLibrary()
-        #expect(store.history.map(\.name) == Array(long.prefix(WallpaperStore.bingHistoryLimit)).map(\.name))
+        #expect(store.history.map(\.name) == Array(long.prefix(Plan.historyLimit(.bing))).map(\.name))
     }
 
     /// A favorite this version doesn't accept (e.g. an image host no longer allowed – Spotlight's changed

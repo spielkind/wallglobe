@@ -630,7 +630,7 @@ nonisolated final class Gate: @unchecked Sendable {
         #expect(await eventually { FileManager.default.fileExists(atPath: file.path) }, "kept offline")
         #expect(await store.pool(.downloaded).map(\.name) == ["b"])
 
-        store.show(.favorites)
+        store.collection = .favorites
         #expect(store.gallery.map(\.name) == ["b"] && store.current?.name == "b")
         store.toggleFavorite(b)
         #expect(store.collection == .recent && sandbox.library.favorites.isEmpty, "back to recent when none are left")
@@ -1002,7 +1002,7 @@ extension DownloadTests {
         let store = sandbox.store(feed: [sample("a", day: "2026-12-11"), sample("b", day: "2026-12-10")])
         await store.refreshAndWait(force: true)
         store.toggleFavorite(sample("fav"))
-        store.show(.favorites)
+        store.collection = .favorites
         try #require(store.current?.name == "fav")
 
         #expect(await store.applyNewest())

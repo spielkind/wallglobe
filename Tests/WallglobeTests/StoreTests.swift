@@ -423,7 +423,7 @@ extension TestSandbox {
         await store.refreshAndWait(automatic: true)
         #expect(store.history.count == 1 && sandbox.desktop.shown == [nil])
         #expect(store.errorMessage == nil, "a background download stays quiet when the network is away")
-        #expect(store.nextPublication == a.published?.addingTimeInterval(24 * 60 * 60))
+        #expect(Plan.nextPublication(in: store.history, source: store.source, now: .now) == a.published?.addingTimeInterval(24 * 60 * 60))
 
         // Due again once the 10-minute pause is over, although the next image is a day away
         service.failDownload(of: a, with: nil)
@@ -503,7 +503,8 @@ extension TestSandbox {
         let future = bingSample("tomorrow", day: "2026-12-10", published: Date.now.addingTimeInterval(30 * 3600))
         let store = sandbox.store(feed: [future, current])
         await store.refreshAndWait(force: true)
-        #expect(store.applied?.id == current.id && store.nextPublication == current.published?.addingTimeInterval(86_400))
+        #expect(store.applied?.id == current.id)
+        #expect(Plan.nextPublication(in: store.history, source: store.source, now: .now) == current.published?.addingTimeInterval(86_400))
         #expect(await store.applyNewest())
         #expect(store.applied?.id == current.id)
         #expect(await store.pool(.recent).map(\.id) == [current.id])
@@ -604,10 +605,10 @@ extension TestSandbox {
         await store.refreshAndWait()
         #expect(store.history.map(\.name) == ["lake", "new", "old"], "new images first, the earlier ones stay")
         #expect(store.history[0].fileName(uhd: true) == seen.fileName(uhd: true), "its downloaded file is found again")
-        #expect(store.nextPublication == nil)
+        #expect(Plan.nextPublication(in: store.history, source: store.source, now: .now) == nil)
 
         let many = (0..<20).map { spotlightSample("i\($0)", day: "2026-12-10") }
-        #expect(WallpaperStore.merge(many, into: store.history, source: .spotlight).count == 12)
+        #expect(Plan.mergeHistory(many, into: store.history, source: .spotlight, archive: []).count == 12)
     }
 
     @Test func anotherRegionShowsItsStoredImagesBeforeItsFeed() async throws {
@@ -796,7 +797,7 @@ extension TestSandbox {
         let a = sample("a"), b = sample("b", day: "2026-12-08")
         let store = sandbox.store(feed: [a, b])
         #expect(await store.applyNewest())
-        store.show(.favorites)
+        store.collection = .favorites
         #expect(store.collection == .recent, "no favorites to show")
 
         // Changed on another Space or in System Settings meanwhile
@@ -1404,7 +1405,7 @@ extension TestSandbox {
         defer { sandbox.remove() }
         let store = sandbox.store()
         for name in ["c", "b", "a"] { #expect(await store.setFavorite(sample(name), true)) }
-        store.show(.favorites)
+        store.collection = .favorites
         store.select(offset: 2)
         #expect(store.current?.name == "c")
         store.toggleFavorite(sample("a"))
