@@ -215,17 +215,9 @@ final class WallpaperStore {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// Bumped when the folder changes, so that moving images to an earlier choice stops.
     @ObservationIgnored private var folderRevision = 0
-    /// Files being written (path → the writer), from before they are recorded as Wallglobe's until they
-    /// have their name.
-    @ObservationIgnored private var writers: [String: Task<Bool, Error>] = [:]
+    private let fileActivity = FileActivity()
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var confirmedRemovals: [String: String]?
-    /// Files being deleted by the cleanup (off the main actor); downloads and writes wait for it.
-    @ObservationIgnored private var deletion: Task<Set<String>, Never>?
-    /// Files being checked off the main actor (`reservedCachedFile`), with how many checks: never deleted meanwhile.
-    @ObservationIgnored private var checking: [String: Int] = [:]
-    /// Files that got their name since the cleanup's last scan started (see `runCleanUp`).
-    @ObservationIgnored private var publishedSinceScan: Set<String> = []
     /// Watches for the network coming back: a background check that found none is retried then.
     @ObservationIgnored private var networkTask: Task<Void, Never>?
     @ObservationIgnored private var cleanupAgain = false
@@ -335,15 +327,14 @@ final class WallpaperStore {
         }
     }
 
-    var hasPendingWrites: Bool { waitingFavoriteChanges > 0 || !writers.isEmpty }
+    var hasPendingWrites: Bool { waitingFavoriteChanges > 0 || fileActivity.hasPendingWrites }
 
     /// Allow a pending favorites change and the final record of an exFAT copy to finish before quitting.
     func finishPendingWrites() async {
         let deadline = ContinuousClock.now + .seconds(5)
         while waitingFavoriteChanges > 0, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
         stop()
-        // No new writers can start. A slow copy must still commit its final identity.
-        for writer in writers.values { _ = try? await writer.value }
+        await fileActivity.finishWrites()
         Library.waitForPendingWrites()
         OwnedFiles.waitForPendingWrites()
     }
@@ -374,7 +365,7 @@ final class WallpaperStore {
         favoriteDownloads?.cancel()
         folderWork?.cancel()
         cleanupTask?.cancel()
-        deletion?.cancel()
+        fileActivity.cancelDeletion()
         downloadPool.cancel()
         Library.waitForPendingWrites()
         OwnedFiles.waitForPendingWrites()
@@ -1119,11 +1110,11 @@ final class WallpaperStore {
     func cachedSize(of wallpaper: Wallpaper) async -> ImageDimensions? {
         let revision = folderRevision
         let candidates = wallpaper.fileNames.map { folder.appending(path: $0) } + fallbackFiles(for: wallpaper)
-        let keys = await reserve(candidates)
-        defer { release(keys) }
-        guard revision == folderRevision, !Task.isCancelled else { return nil }
-        let size = await ImageFileChecks.cachedSize(candidates, owned: ownedFiles.files)
-        return revision == folderRevision ? size : nil
+        return await fileActivity.withReservation(candidates) {
+            guard revision == folderRevision, !Task.isCancelled else { return nil }
+            let size = await ImageFileChecks.cachedSize(candidates, owned: ownedFiles.files)
+            return revision == folderRevision ? size : nil
+        }
     }
 
     func fileToShare(_ wallpaper: Wallpaper) async -> URL? {
@@ -1157,7 +1148,7 @@ final class WallpaperStore {
             // Only an atomic write: an existing file is replaced by the complete copy or left untouched
             try await Desktop.copy(file, to: target)
             // A copy the user saved is theirs – never clean it up, even if it has one of our names
-            try? await ownedFiles.update { $0[Self.ownedKey(target)] = nil }
+            try? await ownedFiles.update { $0[Desktop.canonicalPath(target)] = nil }
         } catch { report(error, String(localized: "Save")) }
     }
 
@@ -1476,7 +1467,7 @@ final class WallpaperStore {
         let regular = folder.appending(path: wallpaper.fileName(uhd: true))
         guard wallpaper.hasSizes else { return [regular] }
         let upgrade = folder.appending(path: wallpaper.fileName(uhd: true, upgrade: true))
-        return ownedFiles.files[Self.ownedKey(upgrade)] == nil ? [regular] : [upgrade, regular]
+        return ownedFiles.files[Desktop.canonicalPath(upgrade)] == nil ? [regular] : [upgrade, regular]
     }
 
     private func fallbackFiles(for wallpaper: Wallpaper) -> [URL] {
@@ -1491,30 +1482,14 @@ final class WallpaperStore {
         return await ImageFileChecks.firstCachedImage(candidates, owned: ownedFiles.files)
     }
 
-    /// `fileStates` with the files reserved meanwhile (see `reserve`). A folder changed meanwhile: `stale`.
+    /// A file lookup that outlives a folder change describes the old folder, not the new one.
     private func reservedFileStates(_ urls: [URL], beforeCheck: (@Sendable () async -> Void)? = nil) async -> [ImageFileChecks.FileState] {
         let revision = folderRevision
-        let keys = await reserve(urls)
-        defer { release(keys) }
-        guard revision == folderRevision else { return urls.map { _ in .stale } }
-        if let beforeCheck { await beforeCheck() }
-        let states = await ImageFileChecks.fileStates(urls, owned: ownedFiles.files)
-        return revision == folderRevision ? states : urls.map { _ in .stale }
-    }
-
-    /// Reserves files, so the cleanup leaves them alone until `release` (see `checking`): once a deletion
-    /// that is running has ended, and with no suspension in between – a deletion can't start before.
-    private func reserve(_ urls: [URL]) async -> [String] {
-        await waitForDeletion()
-        let keys = urls.map(Self.ownedKey)
-        for key in keys { checking[key, default: 0] += 1 }
-        return keys
-    }
-
-    private func release(_ keys: [String]) {
-        for key in keys {
-            checking[key, default: 1] -= 1
-            if checking[key] == 0 { checking[key] = nil }
+        return await fileActivity.withReservation(urls) {
+            guard revision == folderRevision else { return urls.map { _ in .stale } }
+            if let beforeCheck { await beforeCheck() }
+            let states = await ImageFileChecks.fileStates(urls, owned: ownedFiles.files)
+            return revision == folderRevision ? states : urls.map { _ in .stale }
         }
     }
 
@@ -1525,17 +1500,17 @@ final class WallpaperStore {
             uhd && anySize
             ? wallpaper.fileNames.map { folder.appending(path: $0) }
             : cachedFileCandidates(for: wallpaper, uhd: uhd)
-        let keys = await reserve(candidates)
-        defer { release(keys) }
-        guard revision == folderRevision,
-            let file = await ImageFileChecks.firstCachedImage(candidates, owned: ownedFiles.files),
-            revision == folderRevision
-        else { return nil }
-        guard uhd, !anySize, wallpaper.hasSizes, file.lastPathComponent == wallpaper.fileName(uhd: true),
-            let identity = ownedFiles.files[Self.ownedKey(file)]
-        else { return (file, false) }
-        let upgrade = await ImageFileChecks.isSmallerCopy(file, identity: identity)
-        return revision == folderRevision ? (file, upgrade) : nil
+        return await fileActivity.withReservation(candidates) {
+            guard revision == folderRevision,
+                let file = await ImageFileChecks.firstCachedImage(candidates, owned: ownedFiles.files),
+                revision == folderRevision
+            else { return nil }
+            guard uhd, !anySize, wallpaper.hasSizes, file.lastPathComponent == wallpaper.fileName(uhd: true),
+                let identity = ownedFiles.files[Desktop.canonicalPath(file)]
+            else { return (file, false) }
+            let upgrade = await ImageFileChecks.isSmallerCopy(file, identity: identity)
+            return revision == folderRevision ? (file, upgrade) : nil
+        }
     }
 
     /// An unrelated favorite must not hold up a completed refresh or its Shortcut.
@@ -1589,7 +1564,7 @@ final class WallpaperStore {
     /// deleted, and the user is told to remove it – on each of their own requests, for background work once
     /// per run.
     private func reportBlocked(_ file: URL, user: Bool) {
-        let first = blockedFiles.insert(Self.ownedKey(file)).inserted
+        let first = blockedFiles.insert(Desktop.canonicalPath(file)).inserted
         if first { log.error("Something at an image's name blocks it") }
         if user || first {
             errorMessage = String(
@@ -1655,28 +1630,20 @@ final class WallpaperStore {
         }
     }
 
-    /// The key of a file in `ownedFiles` (see `Desktop.canonicalPath`).
-    nonisolated private static func ownedKey(_ url: URL) -> String { Desktop.canonicalPath(url) }
-
     /// Writes a file and records it as Wallglobe's – before it appears under its name, so a crash in
     /// between leaves no file of ours unrecorded: the record is on disk first (see `OwnedFiles.update`); if
     /// it can't be saved, the file doesn't get its name. `make` writes the temporary file (`nil`: something
     /// is at `file` already). Returns whether the file at `file` is Wallglobe's now: written here, or by
     /// another of its writers that finished first. Writes of the same file at once share the first one.
     func writeOwned(_ file: URL, _ make: @escaping () async throws -> (partial: URL, identity: String)?) async throws -> Bool {
-        let path = Self.ownedKey(file)
-        if let writer = writers[path] { return try await writer.value }
-        guard !stopped else { throw CancellationError() }
-        let writer = Task { try await publishOwned(file, path: path, make) }
-        writers[path] = writer
-        defer { if writers[path] == writer { writers[path] = nil } }
-        return try await writer.value
+        try await fileActivity.write(file, allowNew: !stopped) { path in
+            try await self.publishOwned(file, path: path, make)
+        }
     }
 
     private func publishOwned(_ file: URL, path: String, _ make: () async throws -> (partial: URL, identity: String)?) async throws
         -> Bool
     {
-        await waitForDeletion()
         guard let (partial, identity) = try await make() else { return isRecordedOwnFile(file) }
         let previous = ownedFiles.files[path]
         do {
@@ -1688,7 +1655,7 @@ final class WallpaperStore {
                     log.error("Recording the published copy failed: \((error as NSError).code, privacy: .public)")
                 }
             }
-            publishedSinceScan.insert(path)
+            fileActivity.published(path)
             storageRevision += 1
             return true
         } catch {
@@ -1700,19 +1667,10 @@ final class WallpaperStore {
         }
     }
 
-    /// Waits while the cleanup deletes files – a file it is about to delete must not be used or replaced.
-    private func waitForDeletion() async {
-        while let task = deletion {
-            FileTestSeams.waitingForDeletion?()
-            _ = await task.value
-            if deletion == task { break }
-        }
-    }
-
     /// A regular file with our naming scheme that is still the file Wallglobe recorded at that path (as far
     /// as an identity recorded by an earlier version can tell – enough to use the file, never to delete it).
     private func isRecordedOwnFile(_ file: URL) -> Bool {
-        guard Desktop.isOwnFileName(file.lastPathComponent), let recorded = ownedFiles.files[Self.ownedKey(file)],
+        guard Desktop.isOwnFileName(file.lastPathComponent), let recorded = ownedFiles.files[Desktop.canonicalPath(file)],
             let ids = Desktop.identities(file)
         else { return false }
         return Desktop.isLegacyIdentity(recorded) ? ids.legacy == recorded : ids.current == recorded
@@ -1771,7 +1729,7 @@ final class WallpaperStore {
             policy: policy, count: sizes.count, bytes: sizes.values.reduce(0, +), candidates: eligible,
             removableBytes: eligible.keys.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) },
             canEvaluate: revision == storageRevision && scan.protection != nil && !library.hasUnreadableLists && !ownedFiles.isUnreadable
-                && !isApplying && deletion == nil
+                && !isApplying && !fileActivity.isDeleting
         )
     }
 
@@ -1787,7 +1745,7 @@ final class WallpaperStore {
     private func runCleanUp() async {
         let policy = retention, approved = confirmedRemovals, revision = storageRevision
         confirmedRemovals = nil
-        publishedSinceScan.removeAll()
+        fileActivity.beginScan()
         func currentScan() -> Bool {
             guard !Task.isCancelled, !stopped, policy == retention else { return false }
             guard revision == storageRevision else {
@@ -1809,18 +1767,15 @@ final class WallpaperStore {
         // Downloads and writes wait until it is done.
         var removed: Set<String> = []
         if !removable.isEmpty {
-            let task = Task {
+            removed = await fileActivity.withDeletion { [self] in
                 await Desktop.removeOwnFiles(removable) { [self] path in
                     guard !stopped, !isApplying, storageRevision == revision, !library.hasUnreadableLists,
-                        writers[path] == nil, checking[path] == nil, ownedFiles.files[path] == removable[path]
+                        fileActivity.canRemove(path), ownedFiles.files[path] == removable[path]
                     else { return false }
                     let shown = Desktop.shownWallpapers(on: desktop).compactMap { $0?.path(percentEncoded: false) }
                     return !Plan.protectedPaths(shown).contains(Desktop.canonicalPath(URL(filePath: path)))
                 }
             }
-            deletion = task
-            removed = await task.value
-            if deletion == task { deletion = nil }
         }
         guard currentScan() else { return }
         await updateOwnedFiles(after: scan, removable: removable, removed: removed)
@@ -1840,9 +1795,7 @@ final class WallpaperStore {
         let inUse =
             shown + prefs.strings(.appliedFiles) + prefs.screenFiles.values + [prefs.string(.appliedPath)].compactMap { $0 }
         let keepPaths = Plan.protectedPaths(inUse)
-        let candidates = ownedFiles.files.filter {
-            writers[$0.key] == nil && checking[$0.key] == nil && (preview || !publishedSinceScan.contains($0.key))
-        }
+        let candidates = ownedFiles.files.filter { fileActivity.canRemove($0.key, preview: preview) }
         var removable: [String: String] = [:]
         for path in Plan.removableFiles(
             owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths, policy: policy,
@@ -1858,7 +1811,7 @@ final class WallpaperStore {
         // Forget entries whose file is gone or was replaced by another file – unless it is being written
         // or got its name while the scan ran (entries in a folder that is unavailable are never "gone")
         try? await ownedFiles.update { owned in
-            for (path, identity) in scan.gone where owned[path] == identity && writers[path] == nil && !publishedSinceScan.contains(path) {
+            for (path, identity) in scan.gone where owned[path] == identity && fileActivity.canDropRecord(path) {
                 owned[path] = nil
             }
             for (path, upgrade) in scan.upgrades where owned[path] == upgrade.legacy { owned[path] = upgrade.identity }
@@ -1941,11 +1894,10 @@ final class WallpaperStore {
             guard !Task.isCancelled, !stopped, Self.isSameFolder(folder, self.folder) else { return }
             let source = oldFolder.appending(path: name), target = folder.appending(path: name)
             // Checked and read off the main actor (either folder may be on a network drive), reserved meanwhile
-            let keys = await reserve([source, target])
-            let data =
+            let data = await fileActivity.withReservation([source, target]) {
                 await ImageFileChecks.fileStates([source, target], owned: ownedFiles.files) == [.usable, .missing]
-                ? try? await Desktop.read(source) : nil
-            release(keys)
+                    ? try? await Desktop.read(source) : nil
+            }
             guard !Task.isCancelled, let data, Self.isSameFolder(folder, self.folder) else { continue }
             do {
                 _ = try await writeOwned(target) { try await Desktop.writePartial(data, for: target) }
