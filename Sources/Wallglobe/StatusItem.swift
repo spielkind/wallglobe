@@ -21,6 +21,9 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         // item by it, and renaming it (as 0.2 did) leaves them a second, orphaned entry. Like other status
         // items there is no accessibility title either – VoiceOver reads the image description.
         if let button = item.button {
+            #if WALLGLOBE_UI_TEST
+                button.setAccessibilityIdentifier("gallery.status")
+            #endif
             button.target = self
             button.action = #selector(clicked)
             // The panel opens on the press, the menu on the release: a menu shown while the button still

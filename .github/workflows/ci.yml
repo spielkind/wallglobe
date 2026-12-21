@@ -126,6 +126,12 @@ jobs:
           path: ${{ runner.temp }}/screenshots/*.png
           if-no-files-found: error
           retention-days: 7
+      - name: Gallery and status menu (XCUITest)
+        timeout-minutes: 5
+        run: |
+          xcodebuild test -project Tests/UI/WallglobeUI.xcodeproj -scheme WallglobeUI \
+            -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/WallglobeUI.noindex" \
+            -parallel-testing-enabled NO
       # Line coverage of the logic per file and in total, in the job summary (no third-party service). The
       # UI-only files (SwiftUI views, the menu bar item, the app delegate, snapshots, the UI check) are checked with
       # --snapshot and --ui-check, not tests, and left out. The job fails below the minimum (see CONTRIBUTING.md).

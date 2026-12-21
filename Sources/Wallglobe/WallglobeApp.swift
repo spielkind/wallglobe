@@ -21,13 +21,16 @@ struct WallglobeApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let store: WallpaperStore = {
-        #if DEBUG
-            if let request = Snapshot.request { return Snapshot.makeStore(request) }
-            if UICheck.isRequested { return .temporary(name: "ui-check") }
+        #if WALLGLOBE_UI_TEST
+            return UITestHost.makeStore()
+        #else
+            #if DEBUG
+                if let request = Snapshot.request { return Snapshot.makeStore(request) }
+                if UICheck.isRequested { return .temporary(name: "ui-check") }
+            #endif
+            // A bare executable has no bundle identifier. Never use real settings or change the desktop there.
+            return Bundle.main.bundleIdentifier == nil ? .temporary(name: "unbundled") : .live()
         #endif
-        // A bare executable (`swift run`) has no bundle identifier and isn't the installed app: it runs on
-        // temporary settings and folders and never changes the desktop or the login item
-        return Bundle.main.bundleIdentifier == nil ? .temporary(name: "unbundled") : .live()
     }()
     private var statusItem: StatusItemController?
 

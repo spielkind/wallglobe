@@ -84,12 +84,20 @@ only clears away the leftovers of runs that have ended.
 CI measures line coverage and shows it per file and in total in the job summary; the covered lines
 are uploaded as the `coverage-<commit>-<attempt>` artifact (7 days). The UI-only files – `MenuView`,
 `MenuPanel`, `FilePanels`, `StatusItem`, `WallglobeApp`, `Snapshot` and `UICheck`, SwiftUI views and AppKit glue – are
-left out. `--snapshot` and `--ui-check` cover part of them (rendering, pull-down menus, the gallery panel
-opening and closing, the save panel, the right-click menu, the share picker's hold), not everything:
-browsing a filled gallery, the ctrl-click menu (a synthetic left click doesn't start the menu bar button's
-tracking on CI runners), the gallery staying while the share picker has the keyboard (on CI runners the
-picker's popover doesn't take it, and closes when another window does), the share services and the settings'
-routing are checked by hand before a release. The build fails if the total line coverage of the rest drops below the minimum
+left out. `--snapshot` and `--ui-check` cover rendering, pull-down menus, the panel opening and
+closing, the save panel, the right-click menu and the share picker's hold. In addition, XCUITest clicks
+the real menu bar button, browses two offline samples by mouse and keyboard, checks Esc, opens Settings
+by Control-click and dismisses the share picker without sharing. The test host has its own bundle ID and
+temporary data. It is not part of the Swift package. **Run only on a disposable Mac or VM**, not on a
+desktop with a menu bar manager that remembers test items:
+
+```sh
+xcodebuild test -project Tests/UI/WallglobeUI.xcodeproj -scheme WallglobeUI \
+  -destination 'platform=macOS' -parallel-testing-enabled NO
+```
+
+Real share services and integration with menu bar managers still need a separate check.
+The build fails if the total line coverage of the rest drops below the minimum
 in `.github/workflows/ci.yml` (`MIN`, currently 91 %). Keep it one to two points below the measured total
 (92.09 % for 0.6.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: opening Finder
