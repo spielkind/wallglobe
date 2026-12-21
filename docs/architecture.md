@@ -504,7 +504,8 @@ For a duration, only images with a valid date in the file name strictly before t
 cutoff qualify. The current day minus 1, 3 or 12 months defines that cutoff. *Only current images*
 has no minimum age. Encoded JSON must fit the same 8 MB limit used on read. A failed final record
 of a published copy stays in memory for the next check. Quitting gives pending favorites reads up to
-five seconds, stops new work, then awaits active writers and flushes both write queues.
+five seconds. `FileActivity.close()` rejects new writes and deletions but keeps existing writers
+joinable. The store drains those writers and flushes both write queues before quitting.
 
 **Cleanup** (only when retention isn't *Always*; after applying or a history or policy change)
 deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at
@@ -747,8 +748,9 @@ rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks a
 selection, thumbnail lifetime, queue transitions and competing wallpaper requests without a store.
 `DownloadPoolTests`, `FileActivityTests` and `SystemEventsTests` cover handoff order, overlapping
 reservations, writer shutdown, deletion barriers and stale scheduler callbacks in isolation.
-`VolumeTests` on the hosted runner also pairs real files with the same file number on two different
-APFS volumes mounted at the same path; it checks both the foreign file and the original record.
+`VolumeTests` on the hosted runner advances the lower of two APFS file numbers until a real pair
+matches. It then mounts the second volume at the first volume's path and checks that both the
+foreign file and the original record survive.
 `RobustnessTests` collects the hostile-input cases from an adversarial test run. `FeatureTests` covers
 favorites (also after a failed read), the archive, cleanup with favorites, deleting through the trash (a
 file that takes the name meanwhile is put back, leftovers are recovered, volumes without ownership), the

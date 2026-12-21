@@ -6,6 +6,7 @@ final class FileActivity {
     private var writers: [String: Task<Bool, Error>] = [:]
     private var deletion: Task<Set<String>, Never>?
     private var publishedSinceScan: Set<String> = []
+    private var closed = false
 
     var hasPendingWrites: Bool { !writers.isEmpty }
     var isDeleting: Bool { deletion != nil }
@@ -25,10 +26,10 @@ final class FileActivity {
     }
 
     /// Register before waiting. A second writer shares the first result, including a failure.
-    func write(_ file: URL, allowNew: Bool, _ publish: @escaping @MainActor (String) async throws -> Bool) async throws -> Bool {
+    func write(_ file: URL, _ publish: @escaping @MainActor (String) async throws -> Bool) async throws -> Bool {
         let path = Desktop.canonicalPath(file)
         if let writer = writers[path] { return try await writer.value }
-        guard allowNew else { throw CancellationError() }
+        guard !closed else { throw CancellationError() }
         let writer = Task {
             await waitForDeletion()
             return try await publish(path)
@@ -38,8 +39,14 @@ final class FileActivity {
         return try await writer.value
     }
 
-    /// Stop accepting new writes before draining; never cancel the final identity update of a copy.
+    /// Reject new work, but never cancel the final identity update of a copy.
+    func close() {
+        closed = true
+        deletion?.cancel()
+    }
+
     func finishWrites() async {
+        close()
         for writer in writers.values { _ = try? await writer.value }
     }
 
@@ -57,14 +64,12 @@ final class FileActivity {
 
     func withDeletion(_ remove: @escaping @MainActor () async -> Set<String>) async -> Set<String> {
         await waitForDeletion()
-        guard !Task.isCancelled else { return [] }
+        guard !closed, !Task.isCancelled else { return [] }
         let task = Task { await remove() }
         deletion = task
         defer { if deletion == task { deletion = nil } }
         return await task.value
     }
-
-    func cancelDeletion() { deletion?.cancel() }
 
     private func waitForDeletion() async {
         while let task = deletion {
