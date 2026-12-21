@@ -21,6 +21,56 @@
         }
       }
     },
+    "%lld files · %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Dateien · %@"
+          }
+        }
+      }
+    },
+    "%lld older files · %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld ältere Dateien · %@"
+          }
+        }
+      }
+    },
+    "1 month": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 Monat"
+          }
+        }
+      }
+    },
+    "1 year": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 Jahr"
+          }
+        }
+      }
+    },
+    "3 months": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3 Monate"
+          }
+        }
+      }
+    },
     "A damaged or unknown file blocks this image. Delete it to download the image again: %@": {
       "localizations": {
         "de": {
@@ -101,12 +151,52 @@
         }
       }
     },
+    "Always": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Immer"
+          }
+        }
+      }
+    },
+    "Apply rule": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Regel anwenden"
+          }
+        }
+      }
+    },
+    "Applying this rule removes eligible files now and automatically in future. This cannot be undone.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Regel löscht passende Dateien jetzt und künftig automatisch. Das lässt sich nicht rückgängig machen."
+          }
+        }
+      }
+    },
     "Bing shows different images, titles and descriptions per country.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
             "value": "Bing zeigt je Land andere Bilder, Titel und Beschreibungen."
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abbrechen"
           }
         }
       }
@@ -137,6 +227,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nach neuen Bildern suchen"
+          }
+        }
+      }
+    },
+    "Checking storage…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speicher wird geprüft …"
           }
         }
       }
@@ -237,6 +337,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Geladene Bilder"
+          }
+        }
+      }
+    },
+    "Estimates cover accessible Wallglobe downloads in all folders. Favorites, history and wallpapers in use are protected.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Schätzung umfasst erreichbare Wallglobe-Downloads in allen Ordnern. Favoriten, Verläufe und verwendete Hintergrundbilder bleiben geschützt."
           }
         }
       }
@@ -371,22 +481,22 @@
         }
       }
     },
-    "Keep downloaded images": {
+    "Keep images for": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Geladene Bilder behalten"
+            "value": "Aufbewahrung"
           }
         }
       }
     },
-    "Keeps every image in the folder. When off, old images are deleted – never favorites, the recent images or what is on screen.": {
+    "Keep: %lld files": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Behält jedes Bild im Ordner. Wenn deaktiviert, werden alte Bilder gelöscht – nie Favoriten, die neuesten Bilder oder was gerade angezeigt wird."
+            "value": "Behalten: %lld Dateien"
           }
         }
       }
@@ -481,6 +591,16 @@
         }
       }
     },
+    "No files to remove": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Dateien zu entfernen"
+          }
+        }
+      }
+    },
     "No images yet": {
       "localizations": {
         "de": {
@@ -531,6 +651,16 @@
         }
       }
     },
+    "Only current images": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur aktuelle Bilder"
+          }
+        }
+      }
+    },
     "Open full size": {
       "localizations": {
         "de": {
@@ -557,6 +687,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Fotos"
+          }
+        }
+      }
+    },
+    "Preview…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorschau …"
           }
         }
       }
@@ -667,6 +807,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Aus Favoriten entfernen (⌘D)"
+          }
+        }
+      }
+    },
+    "Remove: %lld files": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entfernen: %lld Dateien"
           }
         }
       }
@@ -956,7 +1106,27 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Speicherort"
+            "value": "Speicher"
+          }
+        }
+      }
+    },
+    "Storage estimate unavailable": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speicherbedarf nicht ermittelbar"
+          }
+        }
+      }
+    },
+    "Storage preview": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speichervorschau"
           }
         }
       }
@@ -981,16 +1151,6 @@
         }
       }
     },
-    "The list of downloaded files couldn't be saved. Wallglobe will try again.": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Die Liste geladener Dateien konnte nicht gesichert werden. Wallglobe versucht es erneut."
-          }
-        }
-      }
-    },
     "The image is already saved at this location.": {
       "localizations": {
         "de": {
@@ -1007,6 +1167,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Woraus gewechselt wird: die neuesten Bilder, deine Favoriten oder alle geladenen Bilder."
+          }
+        }
+      }
+    },
+    "The list of downloaded files couldn't be saved. Wallglobe will try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Liste geladener Dateien konnte nicht gesichert werden. Wallglobe versucht es erneut."
           }
         }
       }

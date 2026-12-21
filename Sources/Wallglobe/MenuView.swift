@@ -315,6 +315,9 @@ struct SettingsView: View {
     @Environment(WallpaperStore.self) private var store
     /// Reports the height of the rows, which the window takes as its own (see `SettingsWindow`).
     var contentHeight: (CGFloat) -> Void = { _ in }
+    @State private var storage: StoragePreview?
+    @State private var proposed: Retention?
+    @State private var measuring = false
 
     var body: some View {
         @Bindable var store = store
@@ -365,7 +368,7 @@ struct SettingsView: View {
                         "Adds a darker version of each image that macOS shows in Dark Mode – it switches by itself, like Apple's light and dark wallpapers."
                     )
             }
-            Section("Storage") {
+            Section {
                 LabeledContent("Folder") {
                     HStack(spacing: 4) {
                         Text(folderLabel)
@@ -381,11 +384,45 @@ struct SettingsView: View {
                     }
                 }
                 .explained("Where the images are saved.")
-                Toggle("Keep downloaded images", isOn: $store.keepArchive)
-                    .toggleStyle(.switch)
-                    .explained(
-                        "Keeps every image in the folder. When off, old images are deleted – never favorites, the recent images or what is on screen."
-                    )
+                pullDown(
+                    "Keep images for", check: "Retention",
+                    selection: Binding(
+                        get: { store.retention },
+                        set: { value in
+                            if value == .always { store.retention = value } else { proposed = value }
+                        }),
+                    options: Retention.allCases
+                ) { Text($0.label) }
+                HStack {
+                    if let storage, storage.canEvaluate, !measuring {
+                        Label {
+                            if storage.removableCount > 0 {
+                                Text("\(storage.removableCount) older files · \(size(storage.removableBytes))")
+                            } else {
+                                Text("No files to remove")
+                            }
+                        } icon: {
+                            Image(systemName: "info.circle")
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
+                    } else if measuring {
+                        ProgressView().controlSize(.small)
+                        Text("Checking storage…").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Storage estimate unavailable").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Preview…") { proposed = store.retention }.buttonStyle(.link)
+                }
+            } header: {
+                HStack {
+                    Text("Storage")
+                    Spacer()
+                    if let storage, !measuring {
+                        Text("\(storage.count) files · \(size(storage.bytes))")
+                            .font(.caption).fontWeight(.regular).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
             }
             Section {
                 LabeledContent("Menu bar icon") {
@@ -435,7 +472,23 @@ struct SettingsView: View {
         }
         .frame(width: Self.width)
         .uiCheckSpace()
+        .task(id: [
+            store.folder.path, store.retention.rawValue, String(store.loginItemCheck),
+            String(store.storageRevision), String(store.isApplying),
+        ]) {
+            measuring = true
+            guard !store.isApplying else { return }
+            let result = await store.storagePreview(for: store.retention)
+            guard !Task.isCancelled else { return }
+            storage = result
+            measuring = false
+        }
+        .sheet(item: $proposed) { policy in
+            CleanupPreview(policy: policy).environment(store)
+        }
     }
+
+    private func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 
     private var folderLabel: String {
         #if DEBUG
@@ -498,6 +551,70 @@ struct SettingsView: View {
             // Voice Control: the row's title as well as the choice shown on the button
             .accessibilityInputLabels([Text(title), text(selection.wrappedValue)])
             .uiCheckTarget(check)
+        }
+    }
+}
+
+private struct CleanupPreview: View {
+    @Environment(WallpaperStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var estimate: StoragePreview?
+    @State private var retry = 0
+    let policy: Retention
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Label("Storage preview", systemImage: "folder.fill").font(.title2.bold())
+            LabeledContent("Keep images for") { Text(policy.label) }
+            if let estimate {
+                if estimate.canEvaluate {
+                    let removed = estimate.removableBytes
+                    let kept = estimate.bytes - removed
+                    GeometryReader { proxy in
+                        Capsule().fill(.orange)
+                            .overlay(alignment: .leading) {
+                                Rectangle().fill(.blue)
+                                    .frame(width: proxy.size.width * CGFloat(kept) / CGFloat(max(estimate.bytes, 1)))
+                            }.clipShape(Capsule())
+                    }
+                    .frame(height: 9).accessibilityHidden(true)
+                    LabeledContent("Keep: \(estimate.count - estimate.removableCount) files") {
+                        Text(kept, format: .byteCount(style: .file))
+                    }
+                    LabeledContent("Remove: \(estimate.removableCount) files") {
+                        Text(removed, format: .byteCount(style: .file))
+                    }
+                } else {
+                    Text("Storage estimate unavailable")
+                }
+            } else {
+                ProgressView("Checking storage…").controlSize(.small)
+            }
+            Text("Estimates cover accessible Wallglobe downloads in all folders. Favorites, history and wallpapers in use are protected.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if policy != .always {
+                Text("Applying this rule removes eligible files now and automatically in future. This cannot be undone.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                if estimate?.canEvaluate == false {
+                    Button("Retry") { retry += 1 }
+                } else if policy != .always {
+                    Button("Apply rule", role: .destructive) {
+                        if policy == store.retention { store.cleanUp() } else { store.retention = policy }
+                        dismiss()
+                    }
+                    .disabled(estimate == nil || store.isApplying)
+                }
+            }
+        }
+        .padding(22).frame(width: 394)
+        .task(id: retry) {
+            estimate = nil
+            let result = await store.storagePreview(for: policy)
+            if !Task.isCancelled { estimate = result }
         }
     }
 }

@@ -82,7 +82,7 @@ final class Library {
 
     /// For the cleanup, off the main thread. `nil` if the folder, one of the lists or one of their set-aside
     /// copies can't be read, or a list had to be set aside right now.
-    nonisolated static func protection(in directory: URL) -> Protection? {
+    nonisolated static func protection(in directory: URL, preview: Bool = false) -> Protection? {
         io.sync {
             let names: [String]
             do { names = try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false)) } catch {
@@ -94,7 +94,7 @@ final class Library {
                 if isHistoryFile(name) || name == favoritesName {
                     // Set aside only now: its copy wasn't listed – nothing is deleted this time, the next
                     // cleanup reads the copy
-                    guard let list = load(url), !list.setAside else { return nil }
+                    guard let list = load(url, preview: preview), !list.setAside else { return nil }
                     protection.images += list.items + list.retained
                     protection.hashes.formUnion(list.protectedHashes)
                 } else if isSetAsideList(name) {
@@ -271,7 +271,7 @@ final class Library {
     /// skipped, not the whole list (the file is kept as it was, `.broken-<time>`); a file that isn't a list
     /// at all is set aside (`.broken-<time>`) instead of being overwritten by the next save. No file: an
     /// empty list. `nil`: the file couldn't be read.
-    nonisolated private static func load(_ url: URL) -> StoredList? {
+    nonisolated private static func load(_ url: URL, preview: Bool = false) -> StoredList? {
         var info = stat()
         guard stat(url.path(percentEncoded: false), &info) == 0 else { return errno == ENOENT ? StoredList() : nil }
         if info.st_size <= maxFileBytes {
@@ -280,6 +280,7 @@ final class Library {
                 let decoded = entries.compactMap(\.value)
                 var list = StoredList(items: decoded.filter(\.isValid), retained: decoded.filter { !$0.isValid })
                 if decoded.count < entries.count {
+                    guard !preview else { return nil }
                     list.protectedHashes = protectedHashes(in: data)
                     list.copyFailed = !keepCopy(url, data)
                 }
@@ -287,6 +288,7 @@ final class Library {
             }
         }
         // Still there: not overwritten either
+        guard !preview else { return nil }
         return setAside(url) ? StoredList(setAside: true) : nil
     }
 
@@ -525,13 +527,15 @@ nonisolated enum Plan {
     /// same file, not in any history or the favorites, and not (possibly) on a desktop.
     static func removableFiles(
         owned: [String: String], keepNames: Set<String>, keepHashes: Set<String> = [], keepPaths: Set<String>,
+        policy: Retention = .current, now: Date = .now,
         identity: (URL) -> String?, isOwnFile: (URL) -> Bool
     ) -> [String] {
-        owned.compactMap { path, recorded in
+        let cutoff = policy.cutoff(at: now)
+        return owned.compactMap { path, recorded in
             let url = URL(filePath: path)
             guard !keepPaths.contains(path), !keepPaths.contains(Desktop.canonicalPath(url)), !keepNames.contains(url.lastPathComponent),
                 !(Desktop.nameHash(url.lastPathComponent).map(keepHashes.contains) ?? false), isOwnFile(url),
-                Desktop.allowsDeletion(recorded),
+                policy.permits(url.lastPathComponent, before: cutoff), Desktop.allowsDeletion(recorded),
                 identity(url) == recorded
             else { return nil }
             return path

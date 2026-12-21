@@ -1205,7 +1205,7 @@ extension TestSandbox {
         #expect(store.ownedFiles.files.keys.sorted() == [Desktop.canonicalPath(sandbox.file(a))])
 
         // Switching the archive on keeps everything from then on
-        store.keepArchive = true
+        store.retention = .always
         await store.cleanUpAndWait()
         #expect(FileManager.default.fileExists(atPath: sandbox.file(a).path))
     }
