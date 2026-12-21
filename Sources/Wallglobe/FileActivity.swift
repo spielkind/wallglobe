@@ -1,0 +1,76 @@
+import Foundation
+
+/// Coordinates access to canonical paths. The store decides which files are eligible for cleanup.
+final class FileActivity {
+    private var reservations: [String: Int] = [:]
+    private var writers: [String: Task<Bool, Error>] = [:]
+    private var deletion: Task<Set<String>, Never>?
+    private var publishedSinceScan: Set<String> = []
+
+    var hasPendingWrites: Bool { !writers.isEmpty }
+    var isDeleting: Bool { deletion != nil }
+
+    /// No suspension between waiting out a deletion and protecting every path used by the lookup.
+    func withReservation<Value>(_ files: [URL], _ read: @MainActor () async -> Value) async -> Value {
+        await waitForDeletion()
+        let paths = files.map(Desktop.canonicalPath)
+        for path in paths { reservations[path, default: 0] += 1 }
+        defer {
+            for path in paths {
+                reservations[path, default: 0] -= 1
+                if reservations[path] == 0 { reservations[path] = nil }
+            }
+        }
+        return await read()
+    }
+
+    /// Register before waiting. A second writer shares the first result, including a failure.
+    func write(_ file: URL, allowNew: Bool, _ publish: @escaping @MainActor (String) async throws -> Bool) async throws -> Bool {
+        let path = Desktop.canonicalPath(file)
+        if let writer = writers[path] { return try await writer.value }
+        guard allowNew else { throw CancellationError() }
+        let writer = Task {
+            await waitForDeletion()
+            return try await publish(path)
+        }
+        writers[path] = writer
+        defer { writers[path] = nil }
+        return try await writer.value
+    }
+
+    /// Stop accepting new writes before draining; never cancel the final identity update of a copy.
+    func finishWrites() async {
+        for writer in writers.values { _ = try? await writer.value }
+    }
+
+    func beginScan() { publishedSinceScan.removeAll() }
+    func published(_ path: String) { publishedSinceScan.insert(path) }
+
+    func canDropRecord(_ path: String) -> Bool {
+        writers[path] == nil && !publishedSinceScan.contains(path)
+    }
+
+    /// A storage estimate uses its own snapshot, not the last cleanup scan.
+    func canRemove(_ path: String, preview: Bool = false) -> Bool {
+        reservations[path] == nil && (preview ? writers[path] == nil : canDropRecord(path))
+    }
+
+    func withDeletion(_ remove: @escaping @MainActor () async -> Set<String>) async -> Set<String> {
+        await waitForDeletion()
+        guard !Task.isCancelled else { return [] }
+        let task = Task { await remove() }
+        deletion = task
+        defer { if deletion == task { deletion = nil } }
+        return await task.value
+    }
+
+    func cancelDeletion() { deletion?.cancel() }
+
+    private func waitForDeletion() async {
+        while let task = deletion {
+            FileTestSeams.waitingForDeletion?()
+            _ = await task.value
+            if deletion == task { break }
+        }
+    }
+}
