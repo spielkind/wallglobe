@@ -159,6 +159,19 @@ nonisolated final class StubProtocol: URLProtocol, @unchecked Sendable {
         #expect(try await client.download(wallpaper, uhd: false).uhd == false)
     }
 
+    @Test @MainActor func aCachedHDFallbackIsNotDownloadedAgain() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let image = try testJPEG()
+        let store = sandbox.store(client: client)
+        StubProtocol.reset([wallpaper.uhdURL.absoluteString: .status(404), wallpaper.hdURL.absoluteString: .ok(image)])
+        let first = try #require(await store.ensureDownloaded(wallpaper))
+        #expect(await store.ensureDownloaded(wallpaper) == first)
+        #expect(StubProtocol.requests.compactMap(\.url) == [wallpaper.uhdURL, wallpaper.hdURL, wallpaper.uhdURL])
+        StubProtocol.reset([wallpaper.uhdURL.absoluteString: .ok(image)])
+        #expect(await store.ensureDownloaded(wallpaper)?.lastPathComponent == wallpaper.fileName(uhd: true))
+    }
+
     @Test func aCancelledRequestEnds() async throws {
         StubProtocol.reset([wallpaper.hdURL.absoluteString: .hang])
         let request = Task { try await client.getImage(wallpaper.hdURL) }

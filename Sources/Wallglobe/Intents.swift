@@ -52,8 +52,7 @@ struct RefreshIntent: AppIntent {
     }
 
     @MainActor static func run(_ store: WallpaperStore) async throws {
-        await store.refreshAndWait(force: true)
-        if let error = store.errorMessage { throw WallglobeError.message(error) }
+        try await store.checkForNewImages()
     }
 }
 
