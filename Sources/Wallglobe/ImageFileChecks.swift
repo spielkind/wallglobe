@@ -50,6 +50,7 @@ nonisolated enum ImageFileChecks {
     struct OwnedFilesScan: Sendable {
         /// Path → identity of the regular files there now.
         var identities: [String: String] = [:]
+        var sizes: [String: Int64] = [:]
         /// Recorded entries (path → identity) whose file is gone or another one, in a folder that can be read.
         var gone: [String: String] = [:]
         /// Entries recorded by an earlier version (see `Desktop.isLegacyIdentity`) whose file is still there,
@@ -65,11 +66,13 @@ nonisolated enum ImageFileChecks {
 
     /// `dataIn`: the app's data folder, whose volume (the startup disk's) can't be replaced while it runs.
     @concurrent
-    static func scan(owned: [String: String], historiesIn directory: URL?, dataIn data: URL) async -> OwnedFilesScan {
+    static func scan(owned: [String: String], historiesIn directory: URL?, dataIn data: URL, preview: Bool = false) async -> OwnedFilesScan
+    {
         var scan = OwnedFilesScan()
         var readable: [String: Bool] = [:]
         let dataVolume = Desktop.volumeUUID(of: data)
         for (path, recorded) in owned {
+            if Task.isCancelled { return OwnedFilesScan() }
             let url = URL(filePath: path)
             let key = Desktop.canonicalPath(url)
             if key != path, Desktop.isSameFile(path, key) { scan.rekeys[path] = key }
@@ -78,6 +81,9 @@ nonisolated enum ImageFileChecks {
                 // A volume whose UUID can't be read: unknown – neither ours nor another file
                 guard Desktop.allowsDeletion(ids.current) else { continue }
                 scan.identities[url.path(percentEncoded: false)] = ids.current
+                if preview, ids.current == recorded, Desktop.isOwnFileName(url.lastPathComponent) {
+                    scan.sizes[path] = ids.bytes
+                }
                 if Desktop.isLegacyIdentity(recorded) {
                     if ids.legacy != recorded {
                         scan.gone[path] = recorded
@@ -103,7 +109,7 @@ nonisolated enum ImageFileChecks {
             readable[folder] = isReadable
             if isReadable { scan.gone[path] = recorded }
         }
-        scan.protection = directory.flatMap(Library.protection(in:))
+        scan.protection = directory.flatMap { Library.protection(in: $0, preview: preview) }
         return scan
     }
 }

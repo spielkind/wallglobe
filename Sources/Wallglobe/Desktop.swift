@@ -231,7 +231,7 @@ enum Desktop {
     nonisolated static func fileIdentity(_ url: URL) -> String? { identities(url)?.current }
 
     /// The identity and the one versions before 0.4.0 recorded (`<device>:<file number>`), of one file.
-    nonisolated static func identities(_ url: URL) -> (current: String, legacy: String)? {
+    nonisolated static func identities(_ url: URL) -> (current: String, legacy: String, bytes: Int64)? {
         let file = open(url.path(percentEncoded: false), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else { return nil }
         defer { close(file) }
@@ -247,11 +247,14 @@ enum Desktop {
     }
 
     /// Both identities of an open regular file.
-    nonisolated static func identities(of file: Int32) -> (current: String, legacy: String)? {
+    nonisolated static func identities(of file: Int32) -> (current: String, legacy: String, bytes: Int64)? {
         var info = stat()
         guard fstat(file, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
         let birth = info.st_birthtimespec
-        return ("\(volumeUUID(file) ?? unknownVolume)/\(info.st_ino)/\(birth.tv_sec).\(birth.tv_nsec)", "\(info.st_dev):\(info.st_ino)")
+        return (
+            "\(volumeUUID(file) ?? unknownVolume)/\(info.st_ino)/\(birth.tv_sec).\(birth.tv_nsec)",
+            "\(info.st_dev):\(info.st_ino)", info.st_size
+        )
     }
 
     nonisolated static let unknownVolume = "-"

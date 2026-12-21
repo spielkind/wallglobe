@@ -36,8 +36,14 @@ final class WallpaperStore {
             if autoChange { refresh(force: true, applyNewest: true) }
         }
     }
-    var keepArchive: Bool {
-        didSet { prefs.set(keepArchive, .keepArchive); cleanUp() }
+    var retention: Retention {
+        didSet {
+            guard retention != oldValue else { return }
+            prefs.set(retention.rawValue, .retention)
+            // Older versions must not interpret a limited duration as "delete everything unprotected".
+            prefs.set(retention != .current, .keepArchive)
+            cleanUp()
+        }
     }
     var menuBarSymbol: String {
         didSet { prefs.set(menuBarSymbol, .menuBarSymbol) }
@@ -141,6 +147,7 @@ final class WallpaperStore {
     @ObservationIgnored var onHoldChange: ((Bool) -> Void)?
     /// Bumped when the login item may have changed in System Settings.
     private(set) var loginItemCheck = 0
+    private(set) var storageRevision = 0
     private(set) var refreshing = false
     private var applying = 0 {
         didSet { if applying == 0 { resumeApplyWaiters() } }
@@ -293,7 +300,7 @@ final class WallpaperStore {
             preferences.string(.market).flatMap { WallpaperClient.markets.contains($0) ? $0 : nil } ?? WallpaperClient.defaultMarket
         uhd = preferences.bool(.uhd, default: true)
         autoChange = preferences.bool(.autoChange, default: true)
-        keepArchive = preferences.bool(.keepArchive, default: true)
+        retention = preferences.loadRetention()
         menuBarSymbol =
             preferences.string(.menuBarSymbol).flatMap { s in MenuBarSymbol.all.first { $0.name == s }?.name } ?? MenuBarSymbol.all[0].name
         showDockIcon = preferences.bool(.showDockIcon, default: false)
@@ -608,7 +615,7 @@ final class WallpaperStore {
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
             if collection == .recent { index = selectedID.flatMap { id in history.firstIndex { $0.id == id } } ?? 0 }
             await applyDailyIfNeeded(force: request.applyNewest, generation: generation)
-            if generation == self.generation, changed || !keepArchive { cleanUp() }
+            if generation == self.generation, changed || retention != .always { cleanUp() }
         } catch {
             // Without a network nothing was asked of the server: no 10-minute pause, the next event may retry
             if WallpaperClient.isOffline(error), generation == self.generation,
@@ -1675,6 +1682,7 @@ final class WallpaperStore {
                 }
             }
             publishedSinceScan.insert(path)
+            storageRevision += 1
             return true
         } catch {
             Desktop.unlinkFile(partial)  // gone already if publishing failed
@@ -1728,14 +1736,27 @@ final class WallpaperStore {
         while let task = cleanupTask { await task.value }
     }
 
+    /// A read-only estimate. Applying a setting never reuses these candidates: cleanup scans again.
+    func storagePreview(for policy: Retention) async -> StoragePreview {
+        let owned = ownedFiles.files
+        let scan = await ImageFileChecks.scan(owned: owned, historiesIn: library.directory, dataIn: library.directory, preview: true)
+        let sizes = scan.sizes.filter { ownedFiles.files[$0.key] == owned[$0.key] }
+        let eligible = removableFiles(after: scan, policy: policy, preview: true)
+        return StoragePreview(
+            policy: policy, count: sizes.count, bytes: sizes.values.reduce(0, +),
+            removableCount: eligible.count, removableBytes: eligible.keys.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) },
+            canEvaluate: scan.protection != nil && !library.hasUnreadableLists && !ownedFiles.isUnreadable && !isApplying && deletion == nil
+        )
+    }
+
     private func runCleanUp() async {
         publishedSinceScan.removeAll()
         // Off the main thread: a file check per recorded file and the stored histories (the folder may
         // be on a network drive)
         let scan = await ImageFileChecks.scan(
-            owned: ownedFiles.files, historiesIn: keepArchive ? nil : library.directory, dataIn: library.directory)
+            owned: ownedFiles.files, historiesIn: retention == .always ? nil : library.directory, dataIn: library.directory)
         guard !Task.isCancelled else { return }
-        let removable = removableFiles(after: scan)
+        let removable = removableFiles(after: scan, policy: retention)
         // Off the main actor; the identity is checked once more while deleting, and never recursively.
         // Downloads and writes wait until it is done.
         var removed: Set<String> = []
@@ -1746,15 +1767,16 @@ final class WallpaperStore {
             if deletion == task { deletion = nil }
         }
         await updateOwnedFiles(after: scan, removable: removable, removed: removed)
+        if !removed.isEmpty || !scan.gone.isEmpty { storageRevision += 1 }
     }
 
     /// The recorded files to delete, rechecked after the scan: files may have been written, applied or
     /// recorded meanwhile.
-    private func removableFiles(after scan: ImageFileChecks.OwnedFilesScan) -> [String: String] {
+    private func removableFiles(after scan: ImageFileChecks.OwnedFilesScan, policy: Retention, preview: Bool = false) -> [String: String] {
         // Nothing is deleted on an incomplete picture: a history or the favorites that can't be read might
         // name the file, an image being set might be one of them, and the record of what is Wallglobe's may
         // be incomplete. Images that lists only partly read or set aside may name are kept (`protection`)
-        guard !keepArchive, let protection = scan.protection, !library.hasUnreadableLists, !isApplying, !ownedFiles.isUnreadable
+        guard policy != .always, let protection = scan.protection, !library.hasUnreadableLists, !isApplying, !ownedFiles.isUnreadable
         else { return [:] }
         let keepNames = Set((protection.images + history + favorites).flatMap(\.allFileNames)).union(library.retainedFileNames)
         let shown = Desktop.shownWallpapers(on: desktop).compactMap { $0?.path(percentEncoded: false) }
@@ -1762,11 +1784,11 @@ final class WallpaperStore {
             shown + prefs.strings(.appliedFiles) + prefs.screenFiles.values + [prefs.string(.appliedPath)].compactMap { $0 }
         let keepPaths = Plan.protectedPaths(inUse)
         let candidates = ownedFiles.files.filter {
-            writers[$0.key] == nil && checking[$0.key] == nil && !publishedSinceScan.contains($0.key)
+            writers[$0.key] == nil && checking[$0.key] == nil && (preview || !publishedSinceScan.contains($0.key))
         }
         var removable: [String: String] = [:]
         for path in Plan.removableFiles(
-            owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths,
+            owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths, policy: policy,
             identity: { scan.identities[$0.path(percentEncoded: false)] }, isOwnFile: { Desktop.isOwnFileName($0.lastPathComponent) })
         {
             removable[path] = candidates[path]

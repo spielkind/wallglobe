@@ -3,7 +3,7 @@ import Foundation
 /// Typed access to the app's settings and bookkeeping in UserDefaults. Injectable for tests.
 struct Preferences {
     enum Key: String {
-        case source, market, uhd, autoChange, keepArchive, showDockIcon, menuBarSymbol, folderBookmark
+        case source, market, uhd, autoChange, keepArchive, retention, showDockIcon, menuBarSymbol, folderBookmark
         case rotation, rotationPool, perDisplay, dimInDarkMode
         case appliedID, appliedPath, appliedFiles, autoAppliedID, lastCheck, lastAttempt, lastRotation, screenFiles
         /// Until 0.3.2; taken over by `OwnedFiles`.
@@ -28,6 +28,13 @@ struct Preferences {
     func has(_ key: Key) -> Bool { defaults.object(forKey: key.rawValue) != nil }
 
     func dictionary(_ key: Key) -> [String: String] { defaults.dictionary(forKey: key.rawValue) as? [String: String] ?? [:] }
+
+    func loadRetention() -> Retention {
+        if has(.retention) { return string(.retention).flatMap(Retention.init(rawValue:)) ?? .always }
+        let policy: Retention = bool(.keepArchive, default: true) ? .always : .current
+        if has(.keepArchive) { set(policy.rawValue, .retention) }
+        return policy
+    }
 
     /// Per-display wallpapers: display UUID → path. Displays without an entry show `appliedPath`.
     var screenFiles: [String: String] {

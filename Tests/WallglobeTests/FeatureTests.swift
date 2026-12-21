@@ -1136,7 +1136,7 @@ extension DownloadTests {
         try install("v0.1.1", into: sandbox)
         let store = sandbox.store()
         #expect(store.history.count == 8 && store.history.first?.name == "CheshireDeer")
-        #expect(!store.uhd && !store.keepArchive && store.menuBarSymbol == "mountain.2" && store.rotation == 0)
+        #expect(!store.uhd && store.retention == .current && store.menuBarSymbol == "mountain.2" && store.rotation == 0)
         #expect(store.favorites.isEmpty && store.prefs.date(.lastCheck) != nil)
         // What start() does for data from before the archive existed
         store.library.addToArchive((store.library.allHistories() ?? []) + store.favorites)

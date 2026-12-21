@@ -1,0 +1,75 @@
+import Foundation
+import Testing
+
+@testable import Wallglobe
+
+@Suite @MainActor struct RetentionTests {
+    @Test func oldSettingsAndUnknownFutureValuesAreSafe() {
+        for (values, expected): ([String: Any], Retention) in [
+            ([:], .always), (["keepArchive": true], .always), (["keepArchive": false], .current),
+            (["retention": "unknown", "keepArchive": false], .always), (["retention": "month", "keepArchive": false], .month),
+        ] {
+            let sandbox = TestSandbox(defaults: values)
+            defer { sandbox.remove() }
+            let store = sandbox.store()
+            #expect(store.retention == expected)
+            store.retention = .quarter
+            #expect(sandbox.store().retention == .quarter && sandbox.defaults.bool(forKey: "keepArchive"))
+        }
+    }
+
+    @Test func monthEndUsesTheLocalCalendarDayAndKeepsTheBoundary() throws {
+        let now = try #require(ISO8601DateFormatter().date(from: "2024-03-31T23:30:00Z"))
+        let cutoff = Retention.month.cutoff(at: now, timeZone: .gmt)
+        #expect(cutoff == "2024-02-29")
+        #expect(Retention.month.cutoff(at: now, timeZone: try #require(TimeZone(secondsFromGMT: 7200))) == "2024-03-01")
+        #expect(Retention.quarter.cutoff(at: now, timeZone: .gmt) == "2023-12-31")
+        #expect(Retention.year.cutoff(at: now, timeZone: .gmt) == "2023-03-31")
+        let last = sample("last", day: "2024-02-28"), boundary = sample("boundary", day: "2024-02-29")
+        for name in last.allFileNames { #expect(Retention.month.permits(name, before: cutoff)) }
+        for name in boundary.allFileNames { #expect(!Retention.month.permits(name, before: cutoff)) }
+        #expect(!Retention.month.permits("2024-02-31_bing_a-12345678_hd.jpg", before: "2025-01-01"))
+    }
+
+    @Test func estimatesUseOnlyRecordedFilesAndRecheckProtectionBeforeDeletion() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2001-01-01"), older = sample("older", day: "2000-02-01")
+        let current = sample("new", day: Wallpaper.dayFormat.string(from: .now))
+        let data = try testJPEG()
+        let store = sandbox.store(image: data)
+        for w in [old, older, current] { try #require(await store.ensureDownloaded(w) != nil) }
+        try sandbox.download(sample("foreign", day: "2002-01-01"))
+        let preview = await store.storagePreview(for: .month)
+        #expect(preview.canEvaluate && preview.count == 3 && preview.removableCount == 2)
+        #expect(preview.bytes == Int64(data.count * 3) && preview.removableBytes == Int64(data.count * 2))
+        #expect(store.retention == .always && !Desktop.isMissing(sandbox.file(older)))
+        try #require(await store.addFavorite(old))
+        store.retention = .month
+        await store.cleanUpAndWait()
+        #expect(Desktop.isMissing(sandbox.file(older)) && !Desktop.isMissing(sandbox.file(old)))
+        #expect(!Desktop.isMissing(sandbox.file(current)))
+        let after = await store.storagePreview(for: .month)
+        #expect(after.count == 2 && after.removableCount == 0)
+    }
+
+    @Test func previewNeverMovesOrRepairsAList() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        let file = store.library.directory.appending(path: "bing-fr-FR.json")
+        try FileManager.default.createDirectory(at: store.library.directory, withIntermediateDirectories: true)
+        let broken = Data("[1,".utf8)
+        try broken.write(to: file)
+        let preview = await store.storagePreview(for: .current)
+        #expect(!preview.canEvaluate && preview.removableCount == 0)
+        #expect(try Data(contentsOf: file) == broken)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: store.library.directory.path) == ["bing-fr-FR.json"])
+    }
+
+    @Test func inUseImagesProtectBothDimmedAndOriginalPaths() {
+        let a = "/tmp/2026-01-01_bing_A-12345678_hd.jpg", b = "/tmp/2026-01-02_bing_B-12345678_hd_dim.heic"
+        let keep = Plan.protectedPaths([a, b])
+        #expect(keep == ["/private" + a, "/private" + Desktop.dimmedName(a), "/private" + b, "/private" + Desktop.undimmedName(b)])
+    }
+}

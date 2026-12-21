@@ -35,7 +35,7 @@ extension View {
         nonisolated static let space = "ui-check"
         /// The marked buttons and their frames in the window's content (top-left origin).
         static var targets: [String: CGRect] = [:]
-        static let expected = ["Region", "Rotate"]
+        static let expected = ["Region", "Rotate", "Retention"]
 
         static func run(_ store: WallpaperStore, openSettings: @escaping () -> NSWindow?) {
             NSApp.setActivationPolicy(.accessory)

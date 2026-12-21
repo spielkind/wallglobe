@@ -6,6 +6,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- Choose how long to keep downloaded images: always, a year, three months, a month or only current
+  images. Settings shows disk usage and a preview before applying a cleanup rule. Your previous choice
+  carries over. Favorites, histories and wallpapers in use stay protected.
+
 ### Fixed
 - A save cannot replace the last readable favorites list with one too large to open. Missing archive
   additions and failed file records (including copies on exFAT/FAT) are retried on the next check.
