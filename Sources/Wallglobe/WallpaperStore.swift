@@ -188,6 +188,8 @@ final class WallpaperStore {
     @ObservationIgnored private var generation = 0
     /// Bumped for every apply when it starts, so that a slow download can't override a newer choice.
     @ObservationIgnored private var applySequence = 0
+    /// Picks on different displays can finish in either order. An all-display action supersedes every pick.
+    @ObservationIgnored private var displayPicks: [CGDirectDisplayID: Int] = [:]
     /// Bumped whenever an apply has changed the desktop and its bookkeeping (`record`) – unlike
     /// `applySequence`, only by an apply that got that far, also one that was already running.
     @ObservationIgnored private var desktopChanges = 0
@@ -207,7 +209,19 @@ final class WallpaperStore {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     /// A request that came in while a refresh was running: force/applyNewest add up, it stays automatic
     /// (Low Data Mode, cancelled on sleep) only if all merged requests were.
-    @ObservationIgnored private var pendingRefresh: (force: Bool, applyNewest: Bool, automatic: Bool)?
+    private final class RefreshRequest {
+        var force: Bool
+        var applyNewest: Bool
+        var automatic: Bool
+        var result: Result<Void, WallglobeError> = .failure(.failed)
+
+        init(force: Bool, applyNewest: Bool, automatic: Bool) {
+            self.force = force
+            self.applyNewest = applyNewest
+            self.automatic = automatic
+        }
+    }
+    @ObservationIgnored private var pendingRefresh: RefreshRequest?
     @ObservationIgnored private var automaticRefreshRunning = false
     /// A running download, shared by everyone who asks for the same image and size.
     private struct Download {
@@ -450,7 +464,7 @@ final class WallpaperStore {
             pendingRefresh = nil
             generation += 1  // drops the cancelled work's results
             refreshing = false
-            if let userRequest { refresh(force: userRequest.force, applyNewest: userRequest.applyNewest) }
+            if let userRequest { enqueue(userRequest) }
         }
     }
 
@@ -459,26 +473,34 @@ final class WallpaperStore {
     /// Fetches the feed if due (or forced). With auto-change on, a newly published image is applied once;
     /// `applyNewest` applies the newest image even if it was applied before (after switching feeds).
     func refresh(force: Bool = false, applyNewest: Bool = false, automatic: Bool = false) {
+        enqueue(RefreshRequest(force: force, applyNewest: applyNewest, automatic: automatic))
+    }
+
+    @discardableResult
+    private func enqueue(_ request: RefreshRequest) -> RefreshRequest {
         saveUnsavedLists()  // also when not due (no network needed)
-        if automatic && (!sessionActive || (!force && !isDue(now: .now))) { return }
+        if request.automatic && (!sessionActive || (!request.force && !isDue(now: .now))) { return request }
         if refreshTask != nil {
             // One refresh at a time; remember the request and run it afterwards
-            let pending = pendingRefresh
-            pendingRefresh = (
-                force || pending?.force == true, applyNewest || pending?.applyNewest == true,
-                automatic && (pending?.automatic ?? true)
-            )
-            return
+            if let pending = pendingRefresh {
+                pending.force = request.force || pending.force
+                pending.applyNewest = request.applyNewest || pending.applyNewest
+                pending.automatic = request.automatic && pending.automatic
+                return pending
+            }
+            pendingRefresh = request
+            return request
         }
         let generation = generation
-        automaticRefreshRunning = automatic
+        automaticRefreshRunning = request.automatic
         refreshTask = Task {
-            await runRefresh(force: force, applyNewest: applyNewest, automatic: automatic, generation: generation)
+            await runRefresh(request, generation: generation)
             guard generation == self.generation else { return }
             refreshTask = nil
+            automaticRefreshRunning = false
             if let next = pendingRefresh {
                 pendingRefresh = nil
-                refresh(force: next.force, applyNewest: next.applyNewest, automatic: next.automatic)
+                enqueue(next)
                 return
             }
             if let usable = networkReturned {
@@ -490,27 +512,43 @@ final class WallpaperStore {
             await rotateIfDue()
             await downloadMissingFavorites()
         }
+        return request
     }
 
     func refreshAndWait(force: Bool = false, automatic: Bool = false) async {
         refresh(force: force, automatic: automatic)
+        await waitForRefresh()
+    }
+
+    /// A rotation or download after the fetch can change the UI's error message, not this request's result.
+    func checkForNewImages() async throws {
+        let request = enqueue(RefreshRequest(force: true, applyNewest: false, automatic: false))
+        await waitForRefresh()
+        try request.result.get()
+    }
+
+    private func waitForRefresh() async {
         while let task = refreshTask {
             await task.value
             if refreshTask == task { break }
         }
     }
 
-    private func runRefresh(force: Bool, applyNewest: Bool, automatic: Bool, generation: Int) async {
+    private func runRefresh(_ request: RefreshRequest, generation: Int) async {
         let now = Date.now
-        // Not due, or a failed attempt less than 10 minutes ago: nothing to do (no network)
-        if !force, !isDue(now: now) { return }
+        if !request.force, !isDue(now: now) { return }
         let previousAttempt = prefs.date(.lastAttempt)
         prefs.set(now, .lastAttempt)
         refreshing = true
         defer { if generation == self.generation { refreshing = false } }
+        // A second Spotlight fetch would pick different images instead of retrying the outstanding one.
+        if request.automatic, pendingApply, !feedDue(now: now) {
+            await applyDailyIfNeeded(force: false, generation: generation)
+            return
+        }
         let source = source, market = market
         do {
-            var fetched = try await client.fetch(source, market: market, automatic: automatic)
+            var fetched = try await client.fetch(source, market: market, automatic: request.automatic)
             guard generation == self.generation, !Task.isCancelled else { return }
             if source == .spotlight {
                 // Spotlight repeats images on later days; an image seen before keeps its first day, so its
@@ -519,9 +557,11 @@ final class WallpaperStore {
                 fetched = fetched.map { new in archived[new.id].map { new.withDay($0.day) } ?? new }
             }
             prefs.set(Date.now, .lastCheck)
+            request.result = .success(())
             let selectedID = current?.id
             let merged = Self.merge(fetched, into: history, source: source)
-            if merged != history {
+            let changed = merged != history
+            if changed {
                 history = merged
                 library.saveHistory(history, source: source, market: market)
                 library.addToArchive(history)
@@ -530,23 +570,8 @@ final class WallpaperStore {
             errorMessage = nil
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
             if collection == .recent { index = selectedID.flatMap { id in history.firstIndex { $0.id == id } } ?? 0 }
-            if autoChange, let newest = history.first, applyNewest || newest.id != prefs.string(.autoAppliedID) {
-                let images = perDisplay ? Plan.daily(history, count: desktop.screens.count) : [newest]
-                let outcome = await apply(images, reason: .daily, generation: generation)
-                guard generation == self.generation, !Task.isCancelled else { return }
-                switch outcome {
-                case .applied:
-                    prefs.set(newest.id, .autoAppliedID)
-                    // The new image of the day stays for a full rotation interval
-                    prefs.set(Date.now, .lastRotation)
-                    if collection == .recent { index = history.firstIndex { $0.id == newest.id } ?? 0 }
-                case .replacedByUserChoice:
-                    prefs.set(newest.id, .autoAppliedID)  // the user's pick wins; don't apply this one later
-                case .invalidated, .failed:
-                    break  // retried with the next due check
-                }
-            }
-            if merged != history || !keepArchive { cleanUp() }
+            await applyDailyIfNeeded(force: request.applyNewest, generation: generation)
+            if generation == self.generation, changed || !keepArchive { cleanUp() }
         } catch {
             // Without a network nothing was asked of the server: no 10-minute pause, the next event may retry
             if WallpaperClient.isOffline(error), generation == self.generation,
@@ -556,8 +581,25 @@ final class WallpaperStore {
             }
             guard !Task.isCancelled, generation == self.generation, (error as? URLError)?.code != .cancelled else { return }
             // Offline, slow or Low Data Mode during a background check: try again later, no error message
-            if automatic, WallpaperClient.isTransient(error) { return }
-            report(error, String(localized: "Refresh"))
+            if request.automatic, WallpaperClient.isTransient(error) { return }
+            request.result = .failure(.message(report(error, String(localized: "Refresh"))))
+        }
+    }
+
+    private func applyDailyIfNeeded(force: Bool, generation: Int) async {
+        guard autoChange, let newest = history.first, force || pendingApply else { return }
+        let images = perDisplay ? Plan.daily(history, count: desktop.screens.count) : [newest]
+        let outcome = await apply(images, reason: .daily, generation: generation)
+        guard generation == self.generation, !Task.isCancelled else { return }
+        switch outcome {
+        case .applied:
+            prefs.set(newest.id, .autoAppliedID)
+            prefs.set(Date.now, .lastRotation)
+            if collection == .recent { index = history.firstIndex { $0.id == newest.id } ?? 0 }
+        case .replacedByUserChoice:
+            prefs.set(newest.id, .autoAppliedID)
+        case .invalidated, .failed:
+            break
         }
     }
 
@@ -566,8 +608,11 @@ final class WallpaperStore {
     /// Spotlight has no schedule; it is checked once a day.
     private func isDue(now: Date) -> Bool {
         if let attempt = prefs.date(.lastAttempt), (0..<10 * 60).contains(now.timeIntervalSince(attempt)) { return false }
-        return pendingApply
-            || Self.isDue(source: source, lastCheck: prefs.date(.lastCheck), nextPublication: nextPublication, now: now)
+        return pendingApply || feedDue(now: now)
+    }
+
+    private func feedDue(now: Date) -> Bool {
+        Self.isDue(source: source, lastCheck: prefs.date(.lastCheck), nextPublication: nextPublication, now: now)
     }
 
     /// A new image that couldn't be applied yet (download failed or was cancelled by sleep): it is retried.
@@ -898,8 +943,17 @@ final class WallpaperStore {
     /// The newest image of the day, on every display (or the days before on the others, see `perDisplay`).
     @discardableResult
     func applyNewest() async -> Bool {
-        if history.isEmpty { await refreshAndWait(force: true) }
-        guard !history.isEmpty else { return false }
+        let generation = generation, choice = lastUserApply, changes = desktopChanges
+        if refreshTask != nil {
+            await waitForRefresh()
+        } else if history.isEmpty || feedDue(now: .now) {
+            await refreshAndWait(force: true)
+        }
+        guard generation == self.generation, choice == lastUserApply, !history.isEmpty else { return false }
+        if changes != desktopChanges, applied?.id == history[0].id {
+            focus(history[0])
+            return true
+        }
         let images = perDisplay ? Plan.daily(history, count: desktop.screens.count) : [history[0]]
         guard await apply(images, reason: .user) == .applied else { return false }
         focus(images[0])  // the preview follows
@@ -1096,8 +1150,19 @@ final class WallpaperStore {
         applySequence += 1
         let sequence = applySequence
         if reason == .user { lastUserApply = sequence }
+        let single: CGDirectDisplayID?
+        if case .screen(let number) = target, !folderMove {
+            single = number
+            displayPicks[number] = sequence
+        } else {
+            single = nil
+            displayPicks.removeAll()
+        }
         applying += 1
-        defer { applying -= 1 }
+        defer {
+            if let single, displayPicks[single] == sequence { displayPicks.removeValue(forKey: single) }
+            applying -= 1
+        }
         if dryRun { return .applied }  // no download, no desktop change
         // Checked after every wait and right before the desktop changes: downloads and dimming take time
         func stillWanted() -> ApplyResult? {
@@ -1109,6 +1174,7 @@ final class WallpaperStore {
                     return .invalidated
                 }
             }
+            if let single, displayPicks[single] == sequence { return nil }
             guard sequence != applySequence else { return nil }
             // Only the user's own choice counts as "replaced"; a rotation in between just invalidates it
             return lastUserApply > sequence ? .replacedByUserChoice : .invalidated
@@ -1149,7 +1215,14 @@ final class WallpaperStore {
             record(assignment.filter { succeeded.contains($0.key) }, target: target, main: first, mainFile: mainFile, screens: screens)
             if folderMove { folderMoves += 1 }
             // A picked image stays for a full rotation interval
-            if reason == .user { prefs.set(Date.now, .lastRotation) }
+            if reason == .user {
+                prefs.set(Date.now, .lastRotation)
+                if !folderMove, target == .allScreens, generation == self.generation, autoChange,
+                    let main = screens.first, succeeded.contains(main.key), let newest = history.first
+                {
+                    prefs.set(newest.id, .autoAppliedID)
+                }
+            }
             updateShownWallpapers()
             cleanUp()
         }
@@ -1445,8 +1518,8 @@ final class WallpaperStore {
         let uhd = uhd
         if anySize, let file = await reservedCachedFile(for: wallpaper, uhd: false) { return file }
         if let file = await reservedCachedFile(for: wallpaper, uhd: uhd) { return file }
-        // Given up meanwhile (a preview whose menu closed): no download is started or joined
-        guard !Task.isCancelled else { return nil }
+        // A cache lookup may have outlived the active session, before a download existed to cancel.
+        guard !Task.isCancelled, !automatic || sessionActive else { return nil }
         let key = "\(wallpaper.id)-\(uhd)"
         var download: Download
         // A cancelled download that hasn't ended yet is not joined
@@ -1521,17 +1594,30 @@ final class WallpaperStore {
                 // Already there (another request published it meanwhile): no network. Not downloaded again
                 // and again only to find the name taken.
                 let planned = folder.appending(path: wallpaper.fileName(uhd: uhd))
-                let before = await reservedFileStates([planned])[0]
+                let candidates = uhd && wallpaper.hasSizes ? [planned, folder.appending(path: wallpaper.fileName(uhd: false))] : [planned]
+                let before = await reservedFileStates(candidates)
                 // Given up meanwhile (sleep, a preview whose menu closed): nothing is reported or written
-                if Task.isCancelled { return nil }
-                switch before {
+                guard !Task.isCancelled, !automatic || sessionActive else { return nil }
+                switch before[0] {
                 case .usable: return planned
                 case .blocked:
                     reportBlocked(planned, user: !automatic)
                     return nil
                 case .missing, .stale: break  // stale: looked at again once downloaded
                 }
-                let (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic)
+                let data: Data, gotUHD: Bool
+                if before.dropFirst().first == .usable {
+                    // Try for UHD, but don't have the client fetch a second copy of the HD fallback.
+                    do {
+                        data = try await client.getImage(wallpaper.uhdURL, automatic: automatic)
+                        gotUHD = true
+                    } catch {
+                        if !Task.isCancelled, let hd = await reservedCachedFile(for: wallpaper, uhd: false) { return hd }
+                        throw error
+                    }
+                } else {
+                    (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic)
+                }
                 // Written to the current folder – it may change while downloading, or while it is looked at.
                 // Someone else's file, folder or link under that name is neither used nor overwritten.
                 var file: URL
@@ -1935,11 +2021,14 @@ final class WallpaperStore {
     /// stay open.
     func hold(_ up: Bool) { holdingUI += up ? 1 : -1 }
 
-    private func report(_ error: Error, _ context: String) {
-        errorMessage = "\(context): \(error.localizedDescription)"
+    @discardableResult
+    private func report(_ error: Error, _ context: String) -> String {
+        let message = "\(context): \(error.localizedDescription)"
+        errorMessage = message
         let code = (error as NSError).code, domain = (error as NSError).domain
         log.error(
             "\(context, privacy: .public) failed: \(domain, privacy: .public) \(code, privacy: .public) – \(String(describing: error))")
+        return message
     }
 }
 

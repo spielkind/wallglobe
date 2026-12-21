@@ -10,6 +10,12 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A save cannot replace the last readable favorites list with one too large to open. Missing archive
   additions and failed file records (including copies on exFAT/FAT) are retried on the next check.
 - Favorites downloaded while a custom drive was unavailable follow it when it reconnects, even offline.
+- A manual wallpaper now wins over a pending automatic download. Separate displays can finish their
+  own choices independently, and a rotation doesn't start a new download after display sleep.
+- The image of the day checks for an overdue update before using the cache. A successful rotation
+  no longer masks a failed check in Shortcuts.
+- Retrying a pending image no longer refreshes an otherwise current feed or replaces a Spotlight
+  selection. A missing 4K version no longer causes repeated downloads of the same HD fallback.
 
 ## [0.6.2] - 2026-12-13
 
