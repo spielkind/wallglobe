@@ -1,8 +1,8 @@
 import AppKit
 import Observation
 
-/// The app's state and everything it does: fetching feeds, downloading, setting wallpapers, scheduling.
-/// Persistence lives in `Preferences` and `Library`, decisions without side effects in `Plan`.
+/// Observable state and coordination of feed checks, downloads, desktop changes and storage.
+/// GalleryState, PreviewCache, RefreshQueue and ApplyArbiter own their respective state transitions.
 @Observable
 final class WallpaperStore {
     typealias Collection = GalleryState.Collection
@@ -51,10 +51,10 @@ final class WallpaperStore {
     }
     /// Minutes between changes (0: off).
     var rotation: Int {
-        didSet { prefs.set(rotation, .rotation); rotationRevision += 1; scheduleRotation() }
+        didSet { prefs.set(rotation, .rotation); applyArbiter.rotationSettingsChanged(); scheduleRotation() }
     }
     var rotationPool: RotationPool {
-        didSet { prefs.set(rotationPool.rawValue, .rotationPool); rotationRevision += 1 }
+        didSet { prefs.set(rotationPool.rawValue, .rotationPool); applyArbiter.rotationSettingsChanged() }
     }
     /// Automatic changes put a different image on each display.
     var perDisplay: Bool {
@@ -189,29 +189,19 @@ final class WallpaperStore {
     /// tracked on its own: the screens waking up while the session is still inactive resumes nothing.
     @ObservationIgnored private var away: Set<Absence> = []
     private var sessionActive: Bool { away.isEmpty }
+    private var applySession: ApplyArbiter.Session {
+        if away.contains(.sessionInactive) { return .inactive }
+        return sessionActive ? .active : .asleep
+    }
     private enum Absence { case systemAsleep, screensAsleep, sessionInactive }
     @ObservationIgnored private var reapplyTask: Task<Void, Never>?
     /// Bumped when source or region change, so that work for the old feed is dropped.
     @ObservationIgnored private var generation = 0
-    /// Bumped for every apply when it starts, so that a slow download can't override a newer choice.
-    @ObservationIgnored private var applySequence = 0
-    /// Picks on different displays can finish in either order. An all-display action supersedes every pick.
-    @ObservationIgnored private var displayPicks: [CGDirectDisplayID: Int] = [:]
-    /// Bumped whenever an apply has changed the desktop and its bookkeeping (`record`) – unlike
-    /// `applySequence`, only by an apply that got that far, also one that was already running.
-    @ObservationIgnored private var desktopChanges = 0
+    @ObservationIgnored private var applyArbiter = ApplyArbiter()
     /// The last folder change's moving of the wallpapers (tests wait for it).
     @ObservationIgnored private(set) var folderWork: Task<Void, Never>?
     @ObservationIgnored private var favoriteRecovery: Task<Void, Never>?
     @ObservationIgnored private var favoriteDownloads: Task<Void, Never>?
-    /// The part of `desktopChanges` that moving the wallpapers to a new folder made (see `folderChanged`).
-    @ObservationIgnored private var folderMoves = 0
-    /// The sequence number of the last apply the user asked for.
-    @ObservationIgnored private var lastUserApply = 0
-    @ObservationIgnored private var lastSuccessfulPick = 0
-    @ObservationIgnored private var userChoices = 0
-    /// Bumped when the rotation settings change, so that a slow rotation for the old settings is dropped.
-    @ObservationIgnored private var rotationRevision = 0
     /// Bumped when dimming is switched, so that a slow switch can't undo a later one.
     @ObservationIgnored private var dimmingRevision = 0
     /// Tests: runs once a dimming switch has made its variants, before it records them.
@@ -379,8 +369,7 @@ final class WallpaperStore {
         guard !stopped else { return }
         stopped = true
         generation += 1
-        applySequence += 1
-        displayPicks.removeAll()
+        applyArbiter.invalidateAll()
         folderRevision += 1
         dimmingRevision += 1
         scheduler?.invalidate()
@@ -540,7 +529,7 @@ final class WallpaperStore {
     /// Fetches the feed if due (or forced). With auto-change on, a newly published image is applied once;
     /// `applyNewest` applies the newest image even if it was applied before (after switching feeds).
     func refresh(force: Bool = false, applyNewest: Bool = false, automatic: Bool = false) {
-        enqueue(.init(force: force, applyNewestAfter: applyNewest ? lastSuccessfulPick : nil, automatic: automatic))
+        enqueue(.init(force: force, applyNewestAfter: applyNewest ? applyArbiter.lastSuccessfulPick : nil, automatic: automatic))
     }
 
     @discardableResult
@@ -662,8 +651,8 @@ final class WallpaperStore {
 
     private func applyDailyIfNeeded(_ request: RefreshQueue.Request, generation: Int) async {
         let available = publishedHistory
-        guard request.wanted, autoChange, sessionActive, userChoices == 0, let newest = available.first,
-            request.applyNewestAfter == lastSuccessfulPick || pendingApply
+        guard request.wanted, autoChange, sessionActive, let newest = available.first,
+            applyArbiter.allowsDaily(applyNewestAfter: request.applyNewestAfter, pending: pendingApply)
         else { return }
         let images = perDisplay ? Plan.daily(available, count: desktop.screens.count) : [newest]
         let outcome = await apply(images, reason: .daily, generation: generation, unchanged: { request.wanted })
@@ -1020,11 +1009,14 @@ final class WallpaperStore {
     @discardableResult
     func applyNewest() async -> Bool {
         guard !Task.isCancelled else { return false }
-        userChoices += 1
-        defer { userChoices -= 1 }
-        let generation = generation, choice = lastUserApply, changes = desktopChanges
+        applyArbiter.beginUserChoice()
+        defer { applyArbiter.endUserChoice() }
+        let generation = generation, choice = applyArbiter.lastUserApply, changes = applyArbiter.desktopChanges
+        func stillWanted() -> Bool {
+            !Task.isCancelled && generation == self.generation && choice == applyArbiter.lastUserApply
+        }
         await waitForLibrary()
-        guard !Task.isCancelled, generation == self.generation, choice == lastUserApply else { return false }
+        guard stillWanted() else { return false }
         if refreshQueue.isRunning {
             await waitForRefresh()
         } else if publishedHistory.isEmpty || feedDue(now: .now) {
@@ -1032,10 +1024,10 @@ final class WallpaperStore {
             await refreshAndWait(force: true, automatic: !publishedHistory.isEmpty)
         }
         let available = publishedHistory
-        guard !Task.isCancelled, generation == self.generation, choice == lastUserApply, let newest = available.first else { return false }
+        guard stillWanted(), let newest = available.first else { return false }
         let screens = desktop.screens
         let images = perDisplay ? Plan.daily(available, count: screens.count) : [newest]
-        if changes != desktopChanges, !screens.isEmpty,
+        if changes != applyArbiter.desktopChanges, !screens.isEmpty,
             screens.enumerated().allSatisfy({ i, screen in
                 guard let url = desktop.imageURL(for: screen) else { return false }
                 return ownFiles(of: images[i % images.count]).contains(url.standardizedFileURL)
@@ -1052,16 +1044,15 @@ final class WallpaperStore {
     /// A random image that is already downloaded – works offline. Falls back to the recent images.
     @discardableResult
     func applyRandom() async -> Bool {
-        userChoices += 1
-        defer { userChoices -= 1 }
-        let started = applySequence
+        applyArbiter.beginUserChoice()
+        defer { applyArbiter.endUserChoice() }
+        let started = applyArbiter.sequence
         await waitForLibrary()
         let downloaded = await pool(.downloaded)
         // Another image was set while the folder was being listed: that choice wins
-        guard applySequence == started else { return false }
+        guard applyArbiter.sequence == started else { return false }
         let picks = randomPicks(from: randomPool(downloaded: downloaded))
         guard !picks.isEmpty else { return false }
-        let sequence = applySequence + 1
         let result = await apply(picks, reason: .user, anySize: true)
         if result == .applied {
             focus(picks[0])  // the preview follows
@@ -1069,7 +1060,7 @@ final class WallpaperStore {
         }
         // Not downloaded and the network is away: a downloaded one instead – unless another image was
         // chosen meanwhile, which wins
-        guard result == .failed, applySequence == sequence else { return false }
+        guard result == .failed, applyArbiter.onlyOneRequest(since: started) else { return false }
         let offline = randomPicks(from: downloaded, preferring: [])
         guard !offline.isEmpty, offline.map(\.id) != picks.map(\.id),
             await apply(offline, reason: .user, anySize: true) == .applied
@@ -1091,13 +1082,13 @@ final class WallpaperStore {
             Plan.isRotationDue(last: prefs.date(.lastRotation), interval: TimeInterval(rotation * 60), now: .now)
         else { return }
         // Not while the new image of the day is being fetched or set – it has priority
-        guard !refreshing, !isApplying, userChoices == 0 else { return }
-        let revision = rotationRevision, last = prefs.date(.lastRotation), sequence = applySequence, generation = generation
+        guard !refreshing, !isApplying, !applyArbiter.userIsChoosing else { return }
+        let checkpoint = applyArbiter.rotationCheckpoint, last = prefs.date(.lastRotation), generation = generation
         // Downloaded images first: rotation then works offline and right after wake, before the network is back
         let (pool, downloadedIDs) = await listedPool(rotationPool)
         // Settings changed, an image was set or rotation ran while the folder was being listed: that wins
-        guard rotation > 0, sessionActive, !refreshing, !isApplying, userChoices == 0, revision == rotationRevision,
-            sequence == applySequence,
+        guard rotation > 0, sessionActive, !refreshing, !isApplying, !applyArbiter.userIsChoosing,
+            checkpoint == applyArbiter.rotationCheckpoint,
             generation == self.generation, prefs.date(.lastRotation) == last,
             Plan.isRotationDue(last: last, interval: TimeInterval(rotation * 60), now: .now)
         else { return }
@@ -1250,68 +1241,38 @@ final class WallpaperStore {
 
     enum ApplyResult {
         case applied
-        /// The feed changed or the automatic change was switched off meanwhile.
+        /// The request was cancelled, superseded or no longer applicable.
         case invalidated
         case failed
     }
 
-    enum ApplyReason { case user, daily, rotation }
-
-    enum Target: Equatable {
-        case allScreens
-        /// One display, by its number (`Desktop.number`).
-        case screen(CGDirectDisplayID)
-    }
-
     /// Downloads (if needed) and sets the images: one on every screen, or one per screen in screen order
-    /// (repeating if there are fewer images). Skipped when a newer choice or a feed change came in meanwhile.
+    /// (repeating if there are fewer images). A feed change invalidates only automatic requests.
     @discardableResult
     private func apply(
-        _ wallpapers: [Wallpaper], target: Target = .allScreens, reason: ApplyReason, generation: Int? = nil,
-        anySize: Bool = false, folderMove: Bool = false, unchanged: (@MainActor () -> Bool)? = nil
+        _ wallpapers: [Wallpaper], target: ApplyArbiter.Target = .allScreens, reason: ApplyArbiter.Reason, generation: Int? = nil,
+        anySize: Bool = false, unchanged: (@MainActor () -> Bool)? = nil
     ) async -> ApplyResult {
         guard !stopped, !Task.isCancelled, let first = wallpapers.first else { return .invalidated }
-        let generation = generation ?? self.generation
-        let rotationRevision = rotationRevision
-        applySequence += 1
-        let sequence = applySequence
-        let manual = reason == .user && !folderMove
-        if manual { lastUserApply = sequence; userChoices += 1 }
-        let single: CGDirectDisplayID?
-        if case .screen(let number) = target, !folderMove {
-            single = number
-            displayPicks[number] = sequence
-        } else {
-            single = nil
-            displayPicks.removeAll()
-        }
+        let request = applyArbiter.begin(target, reason: reason, generation: generation ?? self.generation)
         applying += 1
         defer {
-            if let single, displayPicks[single] == sequence { displayPicks.removeValue(forKey: single) }
-            if manual { userChoices -= 1 }
+            applyArbiter.finish(request)
             applying -= 1
         }
         if dryRun { return .applied }  // no download, no desktop change
-        // Checked after every wait and right before the desktop changes: downloads and dimming take time
-        func stillWanted() -> ApplyResult? {
-            guard !Task.isCancelled, !stopped, !away.contains(.sessionInactive) else { return .invalidated }
-            switch reason {
-            case .user: break
-            case .daily: guard generation == self.generation, autoChange, sessionActive else { return .invalidated }
-            case .rotation:
-                guard rotation > 0, sessionActive, rotationRevision == self.rotationRevision, generation == self.generation else {
-                    return .invalidated
-                }
-            }
-            if let single, displayPicks[single] == sequence { return nil }
-            return sequence == applySequence ? nil : .invalidated
+        // Recheck after each download and after preparing any dimmed images.
+        func stillWanted() -> Bool {
+            guard !Task.isCancelled, !stopped else { return false }
+            return applyArbiter.isCurrent(
+                request, generation: self.generation, session: applySession, autoChange: autoChange, rotationEnabled: rotation > 0)
         }
         // The first image (main display) is required; one for another display that fails to load just
         // leaves that display as it is
         var files: [URL?] = []
         for wallpaper in wallpapers {
-            files.append(await ensureDownloaded(wallpaper, automatic: reason != .user, anySize: anySize))
-            if let outcome = stillWanted() { return outcome }
+            files.append(await ensureDownloaded(wallpaper, automatic: reason.automatic, anySize: anySize))
+            guard stillWanted() else { return .invalidated }
         }
         guard files.first != nil, files[0] != nil else { return .failed }
         settingDesktop += 1
@@ -1320,7 +1281,7 @@ final class WallpaperStore {
         for file in files {
             if let file { shown.append(await desktopFile(for: file)) } else { shown.append(nil) }
         }
-        if let outcome = stillWanted() { return outcome }
+        guard stillWanted() else { return .invalidated }
         // Checked right before the desktop changes (the download and the variants take time)
         if let unchanged, !unchanged() { return .invalidated }
         if !dimInDarkMode { shown = files }  // switched off while the variants were being made
@@ -1337,22 +1298,16 @@ final class WallpaperStore {
         }
         let mainFile = shown[0]!
         let (succeeded, error) = Desktop.applyEach({ assignment[$0.key] }, on: desktop)
+        let mainSucceeded = screens.first.map { succeeded.contains($0.key) } == true
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
+            let manualPick = applyArbiter.recordChange(request, generation: self.generation, mainSucceeded: mainSucceeded)
             record(
                 assignment.filter { succeeded.contains($0.key) }, target: target, main: first, mainFile: mainFile, screens: screens,
-                folderMove: folderMove)
-            if folderMove { folderMoves += 1 }
+                folderMove: reason == .folderMove)
             // A picked image stays for a full rotation interval
-            if reason == .user {
-                prefs.set(Date.now, .lastRotation)
-                if !folderMove, target == .allScreens, generation == self.generation,
-                    let main = screens.first, succeeded.contains(main.key)
-                {
-                    lastSuccessfulPick = sequence
-                    if autoChange, let newest = publishedHistory.first { prefs.set(newest.id, .autoAppliedID) }
-                }
-            }
+            if !reason.automatic { prefs.set(Date.now, .lastRotation) }
+            if manualPick, autoChange, let newest = publishedHistory.first { prefs.set(newest.id, .autoAppliedID) }
             updateShownWallpapers()
             cleanUp()
         }
@@ -1360,14 +1315,13 @@ final class WallpaperStore {
         log.notice("Applied \(wallpapers.count) image(s) for \(String(describing: reason), privacy: .public)")
         // The main display decides: done once it shows the image, even if another display failed (no
         // endless retries of the daily image for one display that keeps failing)
-        return screens.first.map { succeeded.contains($0.key) } == true ? .applied : .failed
+        return mainSucceeded ? .applied : .failed
     }
 
     /// Remembers what is where, for new Spaces and displays and to keep the files from being cleaned up.
     private func record(
-        _ assignment: [String: URL], target: Target, main: Wallpaper, mainFile: URL, screens: [DesktopScreen], folderMove: Bool
+        _ assignment: [String: URL], target: ApplyArbiter.Target, main: Wallpaper, mainFile: URL, screens: [DesktopScreen], folderMove: Bool
     ) {
-        desktopChanges += 1
         let mainKey = screens.first?.key
         let paths = assignment.mapValues(\.path)
         switch target {
@@ -1500,7 +1454,7 @@ final class WallpaperStore {
     private func reapply() async {
         if dryRun { return }
         guard autoChange || rotation > 0, sessionActive else { return }
-        let screenFiles = prefs.screenFiles, fallback = prefs.string(.appliedPath), sequence = applySequence
+        let screenFiles = prefs.screenFiles, fallback = prefs.string(.appliedPath), sequence = applyArbiter.sequence
         let wanted = Dictionary(
             desktop.screens.compactMap { screen in (screenFiles[screen.key] ?? fallback).map { (screen.key, URL(filePath: $0)) } },
             uniquingKeysWith: { first, _ in first })
@@ -1511,7 +1465,7 @@ final class WallpaperStore {
         let (managed, replaceable) = await ImageFileChecks.reapplyChecks(
             wanted: Set(wanted.values), shown: Set(shown.values), folders: [folder, defaultFolder], ownFolders: ownFolders)
         // Meanwhile an image may have been set, or the screens changed: that newer state wins
-        guard !Task.isCancelled, autoChange || rotation > 0, sessionActive, sequence == applySequence,
+        guard !Task.isCancelled, autoChange || rotation > 0, sessionActive, sequence == applyArbiter.sequence,
             prefs.screenFiles == screenFiles, prefs.string(.appliedPath) == fallback
         else { return }
         // Only Wallglobe's own images in its folders – the stored paths could have been edited – and only on
@@ -2001,7 +1955,7 @@ final class WallpaperStore {
         let oldFolder = folder
         let oldScope = resolveFolder(keepingPrevious: true)
         folderRevision += 1
-        let revision = folderRevision, sequence = applySequence, changes = desktopChanges - folderMoves
+        let revision = folderRevision, checkpoint = applyArbiter.folderCheckpoint
         folderWork = Task {
             do {
                 // The access handed over by `resolveFolder` is never the one of the folder in use (chosen
@@ -2014,19 +1968,17 @@ final class WallpaperStore {
             // Another folder or image chosen meanwhile (or set automatically): that choice wins
             // An image being set right now ends first: if it got onto the desktop, it replaced what was shown
             await noApplyRunning()
-            guard revision == folderRevision, sequence == applySequence, changes == desktopChanges - folderMoves else { return }
+            guard revision == folderRevision, checkpoint == applyArbiter.folderCheckpoint else { return }
             // Each screen keeps its image. One move at a time; a choice of the user in between ends it.
-            // The moves' own changes don't count as a newer choice for a folder change that follows
-            // (counted in `apply` itself: a choice recorded while a move waits isn't the move's)
             // A picture set in System Settings meanwhile stays – also one set while a move downloads
             // (and no other folder chosen meanwhile, which moves the images itself)
             @MainActor func stillShown(_ i: Int) -> Bool {
                 revision == folderRevision && desktop.imageURL(for: screens[i])?.standardizedFileURL == files[i]
             }
-            @MainActor func move(_ wallpaper: Wallpaper, _ target: Target, _ unchanged: @escaping @MainActor () -> Bool) async
+            @MainActor func move(_ wallpaper: Wallpaper, _ target: ApplyArbiter.Target, _ unchanged: @escaping @MainActor () -> Bool) async
                 -> ApplyResult
             {
-                await apply([wallpaper], target: target, reason: .user, anySize: true, folderMove: true, unchanged: unchanged)
+                await apply([wallpaper], target: target, reason: .folderMove, anySize: true, unchanged: unchanged)
             }
             // The same image everywhere moves in one step – unless a screen got another picture or a display was
             // connected meanwhile (it would get the image, too): then the screens move one by one
@@ -2034,16 +1986,16 @@ final class WallpaperStore {
                 self.desktop.screens.map(\.key) == screens.map(\.key) && screens.indices.allSatisfy(stillShown)
             }
             if let first = shown.first ?? nil, shown.allSatisfy({ $0?.id == first.id }), all() {
-                let before = applySequence
+                let before = applyArbiter.sequence
                 let result = await move(first, .allScreens, all)
                 // Stopped by a change on the desktop, not by a newer choice: one by one
-                guard result == .invalidated, applySequence == before + 1, revision == folderRevision else { return }
+                guard result == .invalidated, applyArbiter.onlyOneRequest(since: before), revision == folderRevision else { return }
             }
             for (i, (screen, wallpaper)) in zip(screens, shown).enumerated() {
                 guard let wallpaper, stillShown(i) else { continue }
-                let before = applySequence
+                let before = applyArbiter.sequence
                 _ = await move(wallpaper, .screen(screen.number)) { stillShown(i) }
-                guard applySequence == before + 1, revision == folderRevision else { return }
+                guard applyArbiter.onlyOneRequest(since: before), revision == folderRevision else { return }
             }
         }
     }
