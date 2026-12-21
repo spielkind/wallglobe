@@ -630,6 +630,21 @@ nonisolated final class Gate: @unchecked Sendable {
         #expect(FileManager.default.fileExists(atPath: lookalike.path), "not one of our lists")
     }
 
+    @Test func anOversizedSaveLeavesTheLastReadableFavoritesIntact() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let library = sandbox.library
+        let first = sample("first")
+        library.favorites = [first]
+        Library.waitForPendingWrites()
+        let many = (0..<22_000).map { sample("MountainLandscapeAtSunsetNearTheWater\($0)") }
+        var saved: Bool?
+        library.onSave = { _, success in saved = success }
+        #expect(!library.saveFavorites(many))
+        #expect(await eventually { saved == false })
+        #expect(sandbox.library.favorites == [first])
+    }
+
     @Test func aFavoriteThatCantBeSavedIsReportedUntilItIsSaved() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -690,6 +705,23 @@ nonisolated final class Gate: @unchecked Sendable {
         Library.waitForPendingWrites()
         let saved = try JSONDecoder().decode([Wallpaper].self, from: Data(contentsOf: file))
         #expect(saved.map(\.name) == ["a"])
+    }
+
+    @Test func refusedArchiveAdditionsSurviveAnOfflineRetry() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let service = ScriptedService()
+        service.fetchError = URLError(.notConnectedToInternet)
+        let store = sandbox.store(client: service)
+        let file = store.library.directory.appending(path: "archive.json")
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        store.library.addToArchive([sample("fromAnotherFeed")])
+        try #require(await eventually { store.saveWarning != nil })
+        try FileManager.default.removeItem(at: file)
+        try JSONEncoder().encode([sample("stored")]).write(to: file)
+        await store.refreshAndWait(force: true)
+        #expect(await eventually { store.saveWarning == nil })
+        #expect(Set(sandbox.library.archive.map(\.name)) == ["fromAnotherFeed", "stored"])
     }
 
     @Test func aHistoryThatCantBeReadAndSoIsntSavedIsReported() async throws {
@@ -1260,6 +1292,29 @@ extension DownloadTests {
         #expect(FileManager.default.fileExists(atPath: sandbox.folder.path))
         #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.folder.path).isEmpty, "no file, no leftover")
         #expect(store.ownedFiles.files.isEmpty)
+    }
+
+    @Test func aFailedFinalCopyRecordIsRetriedWithoutAnotherChange() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        let file = sandbox.file(sample("copy"))
+        let (temporary, original) = try await Desktop.writePartial(Data("test".utf8), for: file)
+        try await store.ownedFiles.update { $0[key(file)] = original }
+        let published = try await FileTestSeams.$withoutExclusiveRename.withValue(true) {
+            try await Desktop.publish(temporary, to: file)
+        }
+        let actual = try #require(published)
+        let support = store.library.directory
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: support.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: support.path) }
+        await #expect(throws: (any Error).self) { try await store.ownedFiles.update { $0[key(file)] = actual } }
+        try #require(store.saveWarning != nil)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: support.path)
+        store.prefs.set(Date.now, .lastAttempt)
+        store.refresh(automatic: true)
+        #expect(await eventually { store.saveWarning == nil })
+        #expect(OwnedFiles(directory: support, migrating: store.prefs).files[key(file)] == actual)
     }
 
     @Test func entriesOfEarlierVersionsAreTakenOverOnce() throws {
