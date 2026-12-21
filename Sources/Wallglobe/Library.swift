@@ -535,6 +535,44 @@ nonisolated struct Lossy<Value: Decodable>: Decodable {
 
 /// Decisions without side effects – kept apart so they can be tested.
 nonisolated enum Plan {
+    /// Bing serves a complete week plus today. Spotlight history spans multiple batches.
+    static func historyLimit(_ source: Source) -> Int { source == .spotlight ? 12 : 8 }
+
+    static func mergeHistory(_ fetched: [Wallpaper], into old: [Wallpaper], source: Source, archive: [Wallpaper]) -> [Wallpaper] {
+        let limit = historyLimit(source)
+        guard source == .spotlight else { return Array(fetched.sorted { $0.day > $1.day }.prefix(limit)) }
+        // A returning Spotlight image keeps the day used in its downloaded file name.
+        let days = Dictionary(archive.map { ($0.id, $0.day) }, uniquingKeysWith: { first, _ in first })
+        let known = Set(old.map(\.id))
+        let additions = fetched.filter { !known.contains($0.id) }.map { image in
+            days[image.id].map { image.withDay($0) } ?? image
+        }
+        return Array((additions + old).prefix(limit))
+    }
+
+    /// A preview of tomorrow's image must not postpone today's check by another day.
+    static func nextPublication(in history: [Wallpaper], source: Source, now: Date) -> Date? {
+        guard source == .bing else { return nil }
+        let starts = history.compactMap(\.published)
+        let upcoming = starts.filter { $0 > now && $0.timeIntervalSince(now) <= Bing.maxFutureStart }.min()
+        let regular = starts.filter { $0 <= now }.max()?.addingTimeInterval(24 * 60 * 60)
+        return [regular, upcoming].compactMap { $0 }.min()
+    }
+
+    static func isFeedDue(
+        source: Source, lastCheck: Date?, nextPublication: Date?, now: Date, calendar: Calendar = .current
+    ) -> Bool {
+        guard let last = lastCheck, last <= now else { return true }  // never checked, or clock set back
+        switch source {
+        case .spotlight:
+            return !calendar.isDate(last, inSameDayAs: now)
+        case .bing:
+            guard let next = nextPublication else { return now.timeIntervalSince(last) >= 60 * 60 }
+            guard now >= next else { return false }
+            return last < next || now.timeIntervalSince(last) >= 30 * 60
+        }
+    }
+
     /// Keep the JPEG and the light/dark variant of each image, including those on inactive Spaces.
     static func protectedPaths(_ paths: [String]) -> Set<String> {
         var keep = Set<String>()

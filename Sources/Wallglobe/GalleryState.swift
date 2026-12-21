@@ -5,7 +5,7 @@ struct GalleryState {
         var id: String { rawValue }
     }
 
-    var collection: Collection = .recent {
+    private(set) var collection: Collection = .recent {
         didSet {
             if collection != oldValue { index = 0; revision += 1 }
             outside = nil

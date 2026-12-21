@@ -14,7 +14,7 @@ import Testing
     }
 
     func bing(lastCheck: Date?, now: Date) -> Bool {
-        WallpaperStore.isDue(source: .bing, lastCheck: lastCheck, nextPublication: publication, now: now, calendar: utc)
+        Plan.isFeedDue(source: .bing, lastCheck: lastCheck, nextPublication: publication, now: now, calendar: utc)
     }
 
     @Test func neverCheckedIsDue() {
@@ -31,6 +31,15 @@ import Testing
         #expect(bing(lastCheck: last, now: publication.addingTimeInterval(60)))
     }
 
+    @Test func anEarlyPreviewBecomesThePublishedImageAtItsStart() {
+        let history = [
+            bingSample("next", published: publication),
+            bingSample("previous", published: publication.addingTimeInterval(-23 * 3600)),
+        ]
+        #expect(Plan.nextPublication(in: history, source: .bing, now: publication.addingTimeInterval(-1)) == publication)
+        #expect(Plan.nextPublication(in: history, source: .bing, now: publication) == publication.addingTimeInterval(24 * 3600))
+    }
+
     @Test func thenEvery30MinutesUntilTheImageIsThere() {
         let last = publication.addingTimeInterval(5 * 60)
         #expect(!bing(lastCheck: last, now: publication.addingTimeInterval(20 * 60)))
@@ -43,17 +52,17 @@ import Testing
 
     @Test func withoutPublicationTimeHourly() {
         let now = publication
-        #expect(!WallpaperStore.isDue(source: .bing, lastCheck: now.addingTimeInterval(-30 * 60), nextPublication: nil, now: now))
-        #expect(WallpaperStore.isDue(source: .bing, lastCheck: now.addingTimeInterval(-61 * 60), nextPublication: nil, now: now))
+        #expect(!Plan.isFeedDue(source: .bing, lastCheck: now.addingTimeInterval(-30 * 60), nextPublication: nil, now: now))
+        #expect(Plan.isFeedDue(source: .bing, lastCheck: now.addingTimeInterval(-61 * 60), nextPublication: nil, now: now))
     }
 
     @Test func spotlightOncePerDay() {
         let morning = ISO8601DateFormatter().date(from: "2026-12-10T08:00:00Z")!
         #expect(
-            !WallpaperStore.isDue(
+            !Plan.isFeedDue(
                 source: .spotlight, lastCheck: morning, nextPublication: nil, now: morning.addingTimeInterval(10 * 3600), calendar: utc))
         #expect(
-            WallpaperStore.isDue(
+            Plan.isFeedDue(
                 source: .spotlight, lastCheck: morning, nextPublication: nil, now: morning.addingTimeInterval(17 * 3600), calendar: utc))
     }
 }

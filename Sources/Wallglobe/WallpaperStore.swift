@@ -1,8 +1,8 @@
 import AppKit
 import Observation
 
-/// Observable state and coordination of feed checks, downloads, desktop changes and storage.
-/// GalleryState, PreviewCache, RefreshQueue and ApplyArbiter own their respective state transitions.
+/// Observable state for the gallery, settings and Shortcuts. Coordinates the work and rechecks
+/// live preferences, lists and displays before changing the desktop or removing a file.
 @Observable
 final class WallpaperStore {
     typealias Collection = GalleryState.Collection
@@ -105,7 +105,6 @@ final class WallpaperStore {
     private(set) var favorites: [Wallpaper] = [] {
         didSet { storageRevision += 1 }
     }
-    private var galleryState = GalleryState()
     /// The image Wallglobe last put on the main display (it may have been changed in System Settings since).
     private(set) var applied: Wallpaper?
     private(set) var errorMessage: String?
@@ -121,9 +120,6 @@ final class WallpaperStore {
         return unsavedLists.isEmpty
             ? nil : String(localized: "Favorites or history couldn't be saved: changes may be lost when Wallglobe quits.")
     }
-    private let previewCache = PreviewCache()
-    var previews: [String: NSImage] { previewCache.images }
-    var failedPreviews: Set<String> { previewCache.failed }
     /// What the screens show right now (refreshed on events, not on every redraw); `nil`: unreadable.
     private(set) var shownWallpapers: [URL?] = []
     /// While > 0 (an open, save or share panel is up), the gallery panel and the
@@ -155,9 +151,13 @@ final class WallpaperStore {
     var isApplying: Bool { applying > 0 }
     var busy: Bool { refreshing || applying > 0 }
 
+    private var galleryState = GalleryState()
+    private let previewCache = PreviewCache()
+    var previews: [String: NSImage] { previewCache.images }
+    var failedPreviews: Set<String> { previewCache.failed }
     var collection: Collection {
         get { galleryState.collection }
-        set { galleryState.collection = newValue }
+        set { galleryState.show(newValue, hasFavorites: !favorites.isEmpty) }
     }
     var index: Int { galleryState.index }
     var outside: Wallpaper? { galleryState.outside }
@@ -185,11 +185,17 @@ final class WallpaperStore {
     @ObservationIgnored private let system: SystemHooks
     /// `~/Pictures/Wallglobe`, unless the user chose another folder.
     @ObservationIgnored private let defaultFolder: URL
+
     private let events: SystemEvents
     private var sessionActive: Bool { events.session == .active }
+    private let downloadPool = DownloadPool()
+    private let fileActivity = FileActivity()
+    @ObservationIgnored private var applyArbiter = ApplyArbiter()
+    @ObservationIgnored private var refreshQueue = RefreshQueue()
+    @ObservationIgnored private var backoff = FeedBackoff()
+
     /// Bumped when source or region change, so that work for the old feed is dropped.
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var applyArbiter = ApplyArbiter()
     /// The last folder change's moving of the wallpapers (tests wait for it).
     @ObservationIgnored private(set) var folderWork: Task<Void, Never>?
     @ObservationIgnored private var favoriteRecovery: Task<Void, Never>?
@@ -198,13 +204,9 @@ final class WallpaperStore {
     @ObservationIgnored private var dimmingRevision = 0
     /// Tests: runs once a dimming switch has made its variants, before it records them.
     @ObservationIgnored var beforeDimmingBookkeeping: (() async -> Void)?
-    @ObservationIgnored private var refreshQueue = RefreshQueue()
-    @ObservationIgnored private var backoff = FeedBackoff()
-    private let downloadPool = DownloadPool()
     @ObservationIgnored private var scopedFolder: URL?
     /// Bumped when the folder changes, so that moving images to an earlier choice stops.
     @ObservationIgnored private var folderRevision = 0
-    private let fileActivity = FileActivity()
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var confirmedRemovals: [String: String]?
     @ObservationIgnored private var cleanupAgain = false
@@ -488,22 +490,17 @@ final class WallpaperStore {
         do {
             // A daily shortcut can also join an already running manual check. With an offline
             // fallback, no feed request needs to hold that shortcut waiting for connectivity.
-            var fetched = try await client.fetch(source, market: market, automatic: request.automatic || !publishedHistory.isEmpty)
+            let fetched = try await client.fetch(source, market: market, automatic: request.automatic || !publishedHistory.isEmpty)
             guard generation == self.generation, !Task.isCancelled, request.wanted else { return }
             backoff = FeedBackoff()
-            if source == .spotlight {
-                // Spotlight repeats images on later days; an image seen before keeps its first day, so its
-                // downloaded file (named after that day) is found again
-                let archived = Dictionary(library.archive.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                fetched = fetched.map { new in archived[new.id].map { new.withDay($0.day) } ?? new }
-            }
+            let archive = source == .spotlight ? library.archive : []
             let checked = Date.now
             prefs.set(checked, .lastCheck)
             prefs.recordCheck(checked, source: source, market: market)
             lastSuccessfulCheck = checked
             request.result = .success(())
             let selectedID = current?.id
-            let merged = Self.merge(fetched, into: history, source: source)
+            let merged = Plan.mergeHistory(fetched, into: history, source: source, archive: archive)
             if let first = merged.first { prefs.set(first.id, .checkedImageID) }
             let changed = merged != history
             if changed {
@@ -556,9 +553,6 @@ final class WallpaperStore {
         }
     }
 
-    /// Bing publishes once a day (at midnight in the market). After that moment Wallglobe checks once and,
-    /// if the image isn't there yet, every 30 minutes until it is – about one or two requests a day.
-    /// Spotlight has no schedule; it is checked once a day.
     private func isDue(now: Date) -> Bool {
         if let attempt = prefs.date(.lastAttempt), (0..<backoff.delay).contains(now.timeIntervalSince(attempt)) { return false }
         return pendingApply || feedDue(now: now)
@@ -572,7 +566,8 @@ final class WallpaperStore {
             // Older versions didn't record the ID of a successful check. Validate once before retrying.
             return true
         }
-        return Self.isDue(source: source, lastCheck: prefs.date(.lastCheck), nextPublication: nextPublication, now: now)
+        let next = Plan.nextPublication(in: history, source: source, now: now)
+        return Plan.isFeedDue(source: source, lastCheck: prefs.date(.lastCheck), nextPublication: next, now: now)
     }
 
     private var publishedHistory: [Wallpaper] {
@@ -583,30 +578,6 @@ final class WallpaperStore {
     /// A new image that couldn't be applied yet (download failed or was cancelled by sleep): it is retried.
     private var pendingApply: Bool {
         autoChange && publishedHistory.first.map { $0.id != prefs.string(.autoAppliedID) } == true
-    }
-
-    nonisolated static func isDue(
-        source: Source, lastCheck: Date?, nextPublication: Date?, now: Date, calendar: Calendar = .current
-    ) -> Bool {
-        guard let last = lastCheck, last <= now else { return true }  // never checked, or clock set back
-        switch source {
-        case .spotlight:
-            return !calendar.isDate(last, inSameDayAs: now)
-        case .bing:
-            guard let next = nextPublication else { return now.timeIntervalSince(last) >= 60 * 60 }
-            guard now >= next else { return false }
-            return last < next || now.timeIntervalSince(last) >= 30 * 60
-        }
-    }
-
-    /// A preview of tomorrow's image must not postpone today's check by another day.
-    var nextPublication: Date? {
-        guard source == .bing else { return nil }
-        let now = Date.now
-        let starts = history.compactMap(\.published)
-        let upcoming = starts.filter { $0 > now && $0.timeIntervalSince(now) <= Bing.maxFutureStart }.min()
-        let regular = starts.filter { $0 <= now }.max()?.addingTimeInterval(24 * 60 * 60)
-        return [regular, upcoming].compactMap { $0 }.min()
     }
 
     private func feedChanged() {
@@ -647,7 +618,7 @@ final class WallpaperStore {
     }
 
     private func installHistory(_ stored: [Wallpaper], retrying: Bool) {
-        let limit = Self.historyLimit(source)
+        let limit = Plan.historyLimit(source)
         if !retrying || history.isEmpty {
             history = Array(stored.prefix(limit))
         } else if source == .spotlight {
@@ -661,19 +632,6 @@ final class WallpaperStore {
         while let task = historyTask { await task.value }
     }
 
-    /// Spotlight images kept in the history (merged from several fetches).
-    nonisolated static let spotlightHistoryLimit = 12
-    /// Bing images kept: the feed's (it serves 8), an oversized feed doesn't make a huge history file.
-    nonisolated static let bingHistoryLimit = 8
-
-    nonisolated static func historyLimit(_ source: Source) -> Int { source == .spotlight ? spotlightHistoryLimit : bingHistoryLimit }
-
-    nonisolated static func merge(_ fetched: [Wallpaper], into old: [Wallpaper], source: Source) -> [Wallpaper] {
-        guard source == .spotlight else { return Array(fetched.sorted { $0.day > $1.day }.prefix(bingHistoryLimit)) }
-        let known = Set(old.map(\.id))
-        return Array((fetched.filter { !known.contains($0.id) } + old).prefix(spotlightHistoryLimit))
-    }
-
     // MARK: Gallery
 
     func select(offset: Int) {
@@ -683,10 +641,6 @@ final class WallpaperStore {
     /// Shows an image in the gallery: in the list it belongs to, or on its own if it is in none.
     func focus(_ wallpaper: Wallpaper) {
         galleryState.focus(wallpaper, history: history, favorites: favorites)
-    }
-
-    func show(_ collection: Collection) {
-        galleryState.show(collection, hasFavorites: !favorites.isEmpty)
     }
 
     /// Whether the image is on every screen right now (it may have been changed in System Settings).
@@ -737,7 +691,6 @@ final class WallpaperStore {
         checkLoginItem()
         updateDisplays()
         updateShownWallpapers()
-        if collection == .favorites && favorites.isEmpty { collection = .recent }
     }
 
     /// The login item may have been approved or removed in System Settings: read it again.
