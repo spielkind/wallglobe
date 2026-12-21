@@ -48,9 +48,9 @@ final class GalleryUITests: XCTestCase {
         XCTAssertTrue(recent.exists)
 
         app.typeKey("s", modifierFlags: .command)
-        let cancel = app.buttons["Cancel"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        cancel.click()
-        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        let save = app.windows["save-panel"]
+        XCTAssertTrue(save.waitForExistence(timeout: 10))
+        save.buttons["CancelButton"].click()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5))
     }
 }
