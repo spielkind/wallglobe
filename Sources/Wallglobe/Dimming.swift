@@ -8,16 +8,6 @@ import UniformTypeIdentifiers
 nonisolated enum Dimming {
     static let amount: CGFloat = 0.35
 
-    /// Writes the light/dark HEIC next to the JPEG (`…_dim.heic`) unless something is there already.
-    /// Returns whether it created the file (only then is it Wallglobe's).
-    @discardableResult
-    @concurrent
-    static func makeAppearanceImage(from source: URL, to target: URL) async throws -> Bool {
-        guard let (partial, _) = try await makeAppearancePartial(from: source, for: target) else { return false }
-        try await Desktop.publish(partial, to: target)
-        return true
-    }
-
     /// The light/dark HEIC as a temporary file next to `target` and its identity, for `Desktop.publish`
     /// (see `Desktop.writePartial`); `nil` if something is at `target` already.
     @concurrent

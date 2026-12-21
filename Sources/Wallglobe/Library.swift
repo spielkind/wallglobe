@@ -508,6 +508,19 @@ nonisolated struct Lossy<Value: Decodable>: Decodable {
 
 /// Decisions without side effects – kept apart so they can be tested.
 nonisolated enum Plan {
+    /// Keep the JPEG and the light/dark variant of each image, including those on inactive Spaces.
+    static func protectedPaths(_ paths: [String]) -> Set<String> {
+        var keep = Set<String>()
+        for path in paths {
+            let url = URL(filePath: path), folder = url.deletingLastPathComponent()
+            let name = url.lastPathComponent
+            for variant in [name, Desktop.dimmedName(name), Desktop.undimmedName(name)] {
+                keep.insert(Desktop.canonicalPath(folder.appending(path: variant)))
+            }
+        }
+        return keep
+    }
+
     /// Files to delete when the archive is off: recorded downloads (path → identity) that are still the
     /// same file, not in any history or the favorites, and not (possibly) on a desktop.
     static func removableFiles(

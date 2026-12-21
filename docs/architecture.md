@@ -45,6 +45,10 @@ flowchart LR
 | [`FilePanels.swift`](../Sources/Wallglobe/FilePanels.swift) | The save and open panels (one at a time, brought to the front); the store gets them through `SystemHooks`, tests answer them |
 | [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
 | [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: settings, history, favorites, refresh and rotation scheduling, applying (per display, dimmed), downloads, cleanup, folder access |
+| [`ImageFileChecks.swift`](../Sources/Wallglobe/ImageFileChecks.swift) | Off-main probes of the cache, desktop paths and recorded files; the store owns reservations and the final decision |
+| [`SystemHooks.swift`](../Sources/Wallglobe/SystemHooks.swift) | Scheduling, system events, login and Dock integration, file panels, opening URLs and revealing files in Finder |
+| [`MenuBarSymbol.swift`](../Sources/Wallglobe/MenuBarSymbol.swift) | Symbols and localized labels for the menu bar item |
+| [`TemporaryStore.swift`](../Sources/Wallglobe/TemporaryStore.swift) | Temporary stores, run locks and cleanup for snapshots and unbundled launches |
 | [`Library.swift`](../Sources/Wallglobe/Library.swift) | `Library`: histories, favorites and archive as JSON. `Plan`: decisions without side effects (cleanup, random picks, daily images per display, rotation due) |
 | [`Preferences.swift`](../Sources/Wallglobe/Preferences.swift) | Typed access to UserDefaults (injectable for tests) |
 | [`WallpaperClient.swift`](../Sources/Wallglobe/WallpaperClient.swift) | Networking (host allowlist, redirect guard) and the `Bing` and `Spotlight` feed parsers; `WallpaperService` is the protocol the store uses |
@@ -353,7 +357,7 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   downloaded already (`ensureDownloaded`, also for the HD fallback), what is at an image's name before and
   after downloading it (`startDownload`: missing, usable – then it is used without the network, e.g. when
   another request published it meanwhile – or blocking) and the files copied to a new folder. All of them
-  go through `WallpaperStore.fileStates`. Before it runs, `reserve` waits for a deletion that is running
+  use `ImageFileChecks`. For reserved lookups, `reserve` waits for a deletion that is running
   and then reserves the files (`checking`) with no suspension in between, so no deletion runs while they
   are looked at and the cleanup leaves them alone until they are released (for copying to a new folder:
   until the source is read). If the folder changed meanwhile (`folderRevision`, advanced on every

@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #endif
         // A bare executable (`swift run`) has no bundle identifier and isn't the installed app: it runs on
         // temporary settings and folders and never changes the desktop or the login item
-        return Bundle.main.bundleIdentifier == nil ? .temporary(name: "unbundled") : WallpaperStore()
+        return Bundle.main.bundleIdentifier == nil ? .temporary(name: "unbundled") : .live()
     }()
     private var statusItem: StatusItemController?
 
@@ -72,8 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // History, favorites, archive and the record of Wallglobe's files are saved in the background; the
         // last saves must not be lost
-        Library.waitForPendingWrites()
-        OwnedFiles.waitForPendingWrites()
+        store.stop()
         store.removeTemporaryData()
     }
 
