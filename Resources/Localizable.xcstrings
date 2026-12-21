@@ -31,6 +31,16 @@
         }
       }
     },
+    "%lld of %lld": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld von %lld"
+          }
+        }
+      }
+    },
     "%lld older files · %@": {
       "localizations": {
         "de": {
@@ -161,6 +171,16 @@
         }
       }
     },
+    "Always 4K (UHD)": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Immer 4K (UHD)"
+          }
+        }
+      }
+    },
     "Apply rule": {
       "localizations": {
         "de": {
@@ -177,6 +197,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Die Regel löscht passende Dateien jetzt und künftig automatisch. Das lässt sich nicht rückgängig machen."
+          }
+        }
+      }
+    },
+    "Archive": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archiv"
+          }
+        }
+      }
+    },
+    "Available offline": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline verfügbar"
           }
         }
       }
@@ -231,12 +271,32 @@
         }
       }
     },
+    "Checked %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stand %@"
+          }
+        }
+      }
+    },
     "Checking storage…": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
             "value": "Speicher wird geprüft …"
+          }
+        }
+      }
+    },
+    "Checking…": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird geprüft …"
           }
         }
       }
@@ -501,6 +561,16 @@
         }
       }
     },
+    "Last successful update": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zuletzt erfolgreich aktualisiert"
+          }
+        }
+      }
+    },
     "Launch at login": {
       "localizations": {
         "de": {
@@ -547,6 +617,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Menüleistensymbol"
+          }
+        }
+      }
+    },
+    "More actions": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weitere Aktionen"
           }
         }
       }
@@ -607,6 +687,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Noch keine Bilder"
+          }
+        }
+      }
+    },
+    "Not checked yet": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Noch nicht geprüft"
+          }
+        }
+      }
+    },
+    "Not downloaded": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht geladen"
           }
         }
       }
@@ -831,6 +931,16 @@
         }
       }
     },
+    "Resolution": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auflösung"
+          }
+        }
+      }
+    },
     "Retry": {
       "localizations": {
         "de": {
@@ -881,12 +991,12 @@
         }
       }
     },
-    "Save a copy… (⌘S)": {
+    "Save a copy…": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kopie sichern … (⌘S)"
+            "value": "Kopie sichern …"
           }
         }
       }
@@ -1217,6 +1327,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "~/Bilder/Wallglobe verwenden"
+          }
+        }
+      }
+    },
+    "Wallglobe": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wallglobe"
           }
         }
       }

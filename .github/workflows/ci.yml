@@ -107,6 +107,25 @@ jobs:
         run: |
           xcrun swift build
           .build/debug/Wallglobe --ui-check
+      # Use the real gallery panel in an isolated session, without live feeds or the developer's menu bar.
+      - name: Capture gallery and settings
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 3
+        run: |
+          mkdir -p "$RUNNER_TEMP/screenshots"
+          .build/debug/Wallglobe --snapshot "$RUNNER_TEMP/screenshots" --source bing --market en-US \
+            --sample docs/images/eye-of-the-sahara.jpg --title "Eye of the Sahara" \
+            --caption "The Richat Structure in Mauritania, seen from the International Space Station" --credit "NASA / Luke Delaney" \
+            --sample docs/images/iss-night.jpg --title "Southeast Asia at night" \
+            --caption "City lights from the International Space Station" --credit "NASA / Luke Delaney" \
+            -AppleLanguages '(en)' -AppleLocale en_US
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request'
+        with:
+          name: screenshots-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
       # Line coverage of the logic per file and in total, in the job summary (no third-party service). The
       # UI-only files (SwiftUI views, the menu bar item, the app delegate, snapshots, the UI check) are checked with
       # --snapshot and --ui-check, not tests, and left out. The job fails below the minimum (see CONTRIBUTING.md).

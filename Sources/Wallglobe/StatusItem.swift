@@ -51,12 +51,39 @@ final class StatusItemController: NSObject, NSWindowDelegate {
 
     /// A template image with its own description: VoiceOver reads "Wallglobe", not the symbol's name.
     static func image(_ symbol: String) -> NSImage {
+        if symbol == MenuBarSymbol.custom { return mountainMark }
         let image =
             NSImage(systemSymbolName: symbol, accessibilityDescription: "Wallglobe")
             ?? NSImage(systemSymbolName: "photo", accessibilityDescription: "Wallglobe")!
         image.isTemplate = true
         return image
     }
+
+    private static let mountainMark: NSImage = {
+        let image = NSImage(size: NSSize(width: 20, height: 18), flipped: false) { _ in
+            NSColor.black.set()
+            let cards = NSBezierPath(roundedRect: NSRect(x: 4, y: 1.5, width: 15, height: 12), xRadius: 2, yRadius: 2)
+            cards.move(to: NSPoint(x: 2, y: 6))
+            cards.line(to: NSPoint(x: 1, y: 12.7))
+            cards.curve(to: NSPoint(x: 2.5, y: 15), controlPoint1: NSPoint(x: 0.8, y: 14), controlPoint2: NSPoint(x: 1.2, y: 14.8))
+            cards.line(to: NSPoint(x: 13, y: 17))
+            cards.lineWidth = 1.35
+            cards.lineCapStyle = .round
+            cards.stroke()
+            let peaks = NSBezierPath()
+            peaks.move(to: NSPoint(x: 4.5, y: 4.6))
+            for (x, y): (CGFloat, CGFloat) in [(8.6, 8.8), (12, 5.4), (14, 7.4), (18.5, 3.1), (18, 2), (5, 2)] {
+                peaks.line(to: NSPoint(x: x, y: y))
+            }
+            peaks.close()
+            peaks.fill()
+            NSBezierPath(ovalIn: NSRect(x: 13.4, y: 8.9, width: 3, height: 3)).fill()
+            return true
+        }
+        image.accessibilityDescription = "Wallglobe"
+        image.isTemplate = true
+        return image
+    }()
 
     @objc private func clicked() {
         // The click on this button – not an earlier event still current when VoiceOver, Voice Control or a
