@@ -10,6 +10,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     /// The open gallery; created for each opening and released on closing: nothing of the UI stays in memory.
     private var panel: MenuPanel?
+    private var controlClicks: Any?
     private var controlDown = false
     /// Opens the settings window (`AppDelegate.showSettings`).
     private let openSettings: () -> Void
@@ -31,6 +32,12 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             // tracks the press takes the release, and the button then waits for it for good – the app took
             // no more Apple Events (quit, upgrades) until the next click
             button.sendAction(on: [.leftMouseDown, .leftMouseUp, .rightMouseUp])
+            // AppKit can consume a Control-click for a contextual menu before the button gets its
+            // mouse-up action. Handle this one gesture locally, outside the button's tracking loop.
+            controlClicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+                let handled = MainActor.assumeIsolated { self?.controlClick(event) == true }
+                return handled ? nil : event
+            }
         }
         // A save, open or share panel takes the focus; the gallery waits instead of closing,
         // and steps down to the normal window level so that it doesn't cover that panel – and takes the
@@ -41,6 +48,24 @@ final class StatusItemController: NSObject, NSWindowDelegate {
             if !hold, panel.isVisible { panel.makeKey() }
         }
         update()
+    }
+
+    isolated deinit {
+        if let controlClicks { NSEvent.removeMonitor(controlClicks) }
+    }
+
+    private func controlClick(_ event: NSEvent) -> Bool {
+        guard let button = item.button, let window = button.window else { return false }
+        let inside = event.window === window && button.bounds.contains(button.convert(event.locationInWindow, from: nil))
+        if event.type == .leftMouseDown {
+            controlDown = inside && event.modifierFlags.contains(.control)
+            return controlDown
+        }
+        guard controlDown else { return false }
+        controlDown = false
+        guard inside else { return false }
+        showMenuAfterClick()
+        return true
     }
 
     /// Icon and tooltip follow the settings and the image on the desktop.
@@ -95,9 +120,7 @@ final class StatusItemController: NSObject, NSWindowDelegate {
         let event = NSApp.currentEvent.flatMap { event in
             event.window === item.button?.window && ProcessInfo.processInfo.systemUptime - event.timestamp < 1 ? event : nil
         }
-        // Control can be released between the press and the mouse-up that opens the menu.
-        let control = event?.modifierFlags.contains(.control) == true || (event?.type == .leftMouseUp && controlDown)
-        controlDown = event?.type == .leftMouseDown && control
+        let control = event?.modifierFlags.contains(.control) == true
         switch event?.type {
         case .rightMouseUp?:
             showMenuAfterClick()

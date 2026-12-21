@@ -26,18 +26,21 @@ final class GalleryUITests: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
 
-        let settings = icon.menuItems["Settings…"]
-        icon.hover()
-        XCTAssertTrue(icon.isHittable)
-        XCUIElement.perform(withKeyModifiers: .control) {
-            icon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        // Exercise both transitions: back from the nonactivating panel and back from Settings.
+        for _ in 0..<2 {
+            let settings = icon.menuItems["Settings…"]
+            icon.hover()
+            XCTAssertTrue(icon.isHittable)
+            XCUIElement.perform(withKeyModifiers: .control) {
+                icon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+            }
             XCTAssertTrue(settings.waitForExistence(timeout: 5))
+            settings.click()
+            let window = app.windows["Wallglobe Settings"]
+            XCTAssertTrue(window.waitForExistence(timeout: 5))
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         }
-        settings.click()
-        let window = app.windows["Wallglobe Settings"]
-        XCTAssertTrue(window.waitForExistence(timeout: 5))
-        app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(window.waitForNonExistence(timeout: 5))
 
         icon.click()
         XCTAssertTrue(recent.waitForExistence(timeout: 5))
