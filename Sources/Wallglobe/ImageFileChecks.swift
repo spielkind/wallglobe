@@ -39,9 +39,9 @@ nonisolated enum ImageFileChecks {
 
     @concurrent
     static func isSmallerCopy(_ file: URL, identity: String) async -> Bool {
-        guard Desktop.fileIdentity(file) == identity, let size = ImageDimensions(CGImageSourceCreateWithURL(file as CFURL, nil)) else {
-            return false
-        }
+        guard let ids = Desktop.identities(file), identity == ids.current || identity == ids.legacy,
+            let size = ImageDimensions(CGImageSourceCreateWithURL(file as CFURL, nil))
+        else { return false }
         return !size.isUHD
     }
 
