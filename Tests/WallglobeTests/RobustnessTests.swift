@@ -1023,25 +1023,26 @@ private let volumeTests = ProcessInfo.processInfo.environment["WALLGLOBE_VOLUME_
 private final class Volume {
     let image: URL
     let mount: URL
-    private var attached = false
+    private var mountedAt: URL?
 
-    init(_ format: String, name: String = "WGTEST", mount: URL? = nil) throws {
+    init(_ format: String, name: String = "WGTEST") throws {
         let base = try #require(volumeTests)
         image = base.appending(path: "volume-\(UUID().uuidString).dmg")
-        self.mount = mount ?? base.appending(path: "mount-\(UUID().uuidString)", directoryHint: .isDirectory)
+        mount = base.appending(path: "mount-\(UUID().uuidString)", directoryHint: .isDirectory)
         try Self.hdiutil(["create", "-quiet", "-size", "20m", "-fs", format, "-volname", name, image.path])
         try attach()
     }
 
-    func attach() throws {
-        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
-        try Self.hdiutil(["attach", "-quiet", "-nobrowse", "-mountpoint", mount.path, image.path])
-        attached = true
+    func attach(at destination: URL? = nil) throws {
+        let target = destination ?? mount
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        try Self.hdiutil(["attach", "-quiet", "-nobrowse", "-mountpoint", target.path, image.path])
+        mountedAt = target
     }
 
     func detach() {
-        if attached { try? Self.hdiutil(["detach", "-quiet", "-force", mount.path]) }
-        attached = false
+        if let mountedAt { try? Self.hdiutil(["detach", "-quiet", "-force", mountedAt.path]) }
+        mountedAt = nil
     }
 
     func destroy() {
@@ -1138,50 +1139,58 @@ struct VolumeTests {
 
     /// Two drives mounted at the same path, with the same file name and file number but different volume UUIDs.
     @Test func aFileOnAnotherDriveWithTheSameNameIsKept() async throws {
-        let base = try #require(volumeTests)
-        let mount = base.appending(path: "mount-STICK-\(UUID().uuidString)", directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: mount) }
-        let folder = mount.appending(path: "Wallglobe", directoryHint: .isDirectory)
+        func number(_ url: URL) throws -> ino_t {
+            var info = stat()
+            try #require(lstat(url.path, &info) == 0)
+            return info.st_ino
+        }
+        let driveA = try Volume("APFS", name: "STICK")
+        defer { driveA.destroy() }
+        let driveB = try Volume("APFS", name: "STICK")
+        defer { driveB.destroy() }
+        let folder = driveA.mount.appending(path: "Wallglobe", directoryHint: .isDirectory)
         let sandbox = TestSandbox(defaults: ["keepArchive": false, "uhd": false])
         defer { sandbox.remove() }
-        func location(_ image: Wallpaper) -> URL { folder.appending(path: image.fileName(uhd: false)) }
-
-        let driveA = try Volume("APFS", name: "STICK", mount: mount)
-        defer { driveA.destroy() }
+        let old = sample("old", day: "2026-11-01")
+        let file = folder.appending(path: old.fileName(uhd: false))
+        let other = driveB.mount.appending(path: "Wallglobe").appending(path: file.lastPathComponent)
         let store = try store(sandbox, folder: folder, feed: [sample("a")])
+        defer { store.stop() }
         await store.refreshAndWait(force: true)
-        // Mount-time metadata can consume different file numbers on the two volumes. Match a
-        // real pair instead of assuming the first number on B is no higher than the first on A.
-        var originals: [ino_t: Wallpaper] = [:]
-        for index in 0..<16 {
-            let image = sample("old\(index)", day: "2026-11-01")
-            try #require(await store.addFavorite(image))
-            var info = stat()
-            try #require(lstat(location(image).path, &info) == 0)
-            originals[info.st_ino] = image
+        await store.cleanUpAndWait()
+
+        // Mount-time metadata can consume numbers on either volume. Advance the lower one
+        // until a real pair matches, before publishing either file under its final name.
+        let jpeg = try testJPEG(), userData = Data("the user's own file".utf8)
+        var ours = try await Desktop.writePartial(jpeg, for: file)
+        var theirs = try await Desktop.writePartial(userData, for: other)
+        for _ in 0..<10_000 {
+            let a = try number(ours.partial), b = try number(theirs.partial)
+            if a == b { break }
+            if a < b {
+                Desktop.unlinkFile(ours.partial)
+                ours = try await Desktop.writePartial(jpeg, for: file)
+            } else {
+                Desktop.unlinkFile(theirs.partial)
+                theirs = try await Desktop.writePartial(userData, for: other)
+            }
         }
+        let matched = try number(ours.partial)
+        try #require(try number(theirs.partial) == matched)
+        let original = ours
+        try #require(try await store.writeOwned(file) { original })
+        try #require(await store.addFavorite(old))
+        try await Desktop.publish(theirs.partial, to: other)
+        try #require(try number(file) == matched)
+        let recorded = try #require(store.ownedFiles.files[Desktop.canonicalPath(file)])
         let originalVolume = try #require(Desktop.volumeUUID(of: folder))
+        driveB.detach()
         driveA.detach()
 
-        let driveB = try Volume("APFS", name: "STICK", mount: mount)
-        defer { driveB.destroy() }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try driveB.attach(at: driveA.mount)
         let otherVolume = try #require(Desktop.volumeUUID(of: folder))
         try #require(originalVolume != otherVolume)
-        let candidate = folder.appending(path: "candidate")
-        var theirs = stat()
-        let highest = try #require(originals.keys.max())
-        for pad in 0..<128 {
-            try Data("the user's own file".utf8).write(to: candidate)
-            try #require(lstat(candidate.path, &theirs) == 0)
-            if originals[theirs.st_ino] != nil || theirs.st_ino >= highest { break }
-            try FileManager.default.moveItem(at: candidate, to: mount.appending(path: ".pad-\(pad)"))
-        }
-        let old = try #require(originals[theirs.st_ino])
-        let file = location(old)
-        try FileManager.default.moveItem(at: candidate, to: file)
-        try #require(lstat(file.path, &theirs) == 0 && originals[theirs.st_ino] == old)
-        let recorded = try #require(store.ownedFiles.files[Desktop.canonicalPath(file)])
+        try #require(try number(file) == matched)
 
         store.toggleFavorite(old)
         await store.cleanUpAndWait()

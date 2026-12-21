@@ -187,7 +187,7 @@ final class WallpaperStore {
     @ObservationIgnored private let defaultFolder: URL
 
     private let events: SystemEvents
-    private var sessionActive: Bool { events.session == .active }
+    private var sessionActive: Bool { !stopped && events.session == .active }
     private let downloadPool = DownloadPool()
     private let fileActivity = FileActivity()
     @ObservationIgnored private var applyArbiter = ApplyArbiter()
@@ -355,7 +355,7 @@ final class WallpaperStore {
         favoriteDownloads?.cancel()
         folderWork?.cancel()
         cleanupTask?.cancel()
-        fileActivity.cancelDeletion()
+        fileActivity.close()
         downloadPool.cancel()
         Library.waitForPendingWrites()
         OwnedFiles.waitForPendingWrites()
@@ -1493,7 +1493,7 @@ final class WallpaperStore {
     /// is at `file` already). Returns whether the file at `file` is Wallglobe's now: written here, or by
     /// another of its writers that finished first. Writes of the same file at once share the first one.
     func writeOwned(_ file: URL, _ make: @escaping () async throws -> (partial: URL, identity: String)?) async throws -> Bool {
-        try await fileActivity.write(file, allowNew: !stopped) { path in
+        try await fileActivity.write(file) { path in
             try await self.publishOwned(file, path: path, make)
         }
     }
