@@ -1,8 +1,9 @@
 import CoreGraphics
+import Foundation
 
 /// Orders wallpaper requests. The store still owns the actual downloads and desktop changes.
 struct ApplyArbiter {
-    enum Target: Equatable {
+    enum Target: Hashable {
         case allScreens
         case screen(CGDirectDisplayID)
     }
@@ -12,17 +13,33 @@ struct ApplyArbiter {
         var automatic: Bool { self == .daily || self == .rotation }
     }
 
-    struct Request {
+    final class Request {
         let target: Target
         let reason: Reason
         fileprivate let sequence: Int
         fileprivate let generation: Int
-        fileprivate let rotationRevision: Int
+        fileprivate var waiting: Task<URL?, Never>?
+
+        fileprivate init(target: Target, reason: Reason, sequence: Int, generation: Int) {
+            self.target = target
+            self.reason = reason
+            self.sequence = sequence
+            self.generation = generation
+        }
 
         /// Folder moves are serialized, even when they have to move screens individually.
-        fileprivate var single: CGDirectDisplayID? {
-            if case .screen(let number) = target, reason != .folderMove { return number }
-            return nil
+        fileprivate var scope: Target { reason == .folderMove ? .allScreens : target }
+
+        /// Cancel this request's wait, not the underlying transfer shared with other callers.
+        func waitForFile(_ load: @escaping @MainActor () async -> URL?) async -> URL? {
+            let task = Task { await load() }
+            waiting = task
+            defer { waiting = nil }
+            return await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                task.cancel()
+            }
         }
     }
 
@@ -34,12 +51,22 @@ struct ApplyArbiter {
 
     private(set) var checkpoint = Checkpoint()
     private(set) var lastSuccessfulPick = 0
-    private var displayPicks: [CGDirectDisplayID: Int] = [:]
-    private var userChoices = 0
+    private var active: [Target: Request] = [:]
 
-    var userIsChoosing: Bool { userChoices > 0 }
+    var userIsChoosing: Bool { active.values.contains { $0.reason == .user } }
 
-    mutating func rotationSettingsChanged() { checkpoint.rotationRevision += 1 }
+    mutating func rotationSettingsChanged() {
+        checkpoint.rotationRevision += 1
+        if active[.allScreens]?.reason == .rotation { discard(.allScreens) }
+    }
+
+    mutating func cancelAutomatic() {
+        if active[.allScreens]?.reason.automatic == true { discard(.allScreens) }
+    }
+
+    mutating func cancelDaily() {
+        if active[.allScreens]?.reason == .daily { discard(.allScreens) }
+    }
 
     func canReapply(since start: Checkpoint) -> Bool { checkpoint.sequence == start.sequence }
 
@@ -47,9 +74,9 @@ struct ApplyArbiter {
         !userIsChoosing && checkpoint.sequence == start.sequence && checkpoint.rotationRevision == start.rotationRevision
     }
 
-    /// An apply already underway when the folder changed can still win by changing the desktop.
+    /// An unsuccessful choice leaves the old image to move; only a real desktop change supersedes it.
     func canMoveWallpapers(since start: Checkpoint) -> Bool {
-        !userIsChoosing && checkpoint.sequence == start.sequence && checkpoint.changesExcludingMoves == start.changesExcludingMoves
+        !userIsChoosing && checkpoint.changesExcludingMoves == start.changesExcludingMoves
     }
 
     func allowsDaily(applyNewestAfter: Int?, pending: Bool) -> Bool {
@@ -59,31 +86,24 @@ struct ApplyArbiter {
     /// Claim the target before waiting for the feed, a folder listing or a download.
     mutating func begin(_ target: Target, reason: Reason, generation: Int) -> Request {
         checkpoint.sequence += 1
-        let request = Request(
-            target: target, reason: reason, sequence: checkpoint.sequence, generation: generation,
-            rotationRevision: checkpoint.rotationRevision)
-        if reason == .user { userChoices += 1 }
-        if let single = request.single {
-            displayPicks[single] = request.sequence
+        let request = Request(target: target, reason: reason, sequence: checkpoint.sequence, generation: generation)
+        if request.scope == .allScreens {
+            discardAll()
         } else {
-            displayPicks.removeAll()
+            discard(.allScreens)
+            discard(request.scope)
         }
+        active[request.scope] = request
         return request
     }
 
     func isCurrent(_ request: Request, generation: Int, session: DesktopSession, autoChange: Bool, rotationEnabled: Bool) -> Bool {
-        guard session != .inactive else { return false }
+        guard session != .inactive, active[request.scope] === request else { return false }
         switch request.reason {
-        case .user, .folderMove: break
-        case .daily:
-            guard session == .active, autoChange, request.generation == generation else { return false }
-        case .rotation:
-            guard session == .active, rotationEnabled, request.generation == generation,
-                request.rotationRevision == checkpoint.rotationRevision
-            else { return false }
+        case .user, .folderMove: return true
+        case .daily: return session == .active && autoChange && request.generation == generation
+        case .rotation: return session == .active && rotationEnabled && request.generation == generation
         }
-        if let single = request.single { return displayPicks[single] == request.sequence }
-        return checkpoint.sequence == request.sequence
     }
 
     /// Called only when at least one display changed. Only a successful manual pick for all displays
@@ -96,12 +116,20 @@ struct ApplyArbiter {
     }
 
     mutating func finish(_ request: Request) {
-        if let single = request.single, displayPicks[single] == request.sequence { displayPicks[single] = nil }
-        if request.reason == .user { userChoices -= 1 }
+        if active[request.scope] === request { active[request.scope] = nil }
     }
 
     mutating func invalidateAll() {
         checkpoint.sequence += 1
-        displayPicks.removeAll()
+        discardAll()
+    }
+
+    private mutating func discard(_ scope: Target) {
+        active.removeValue(forKey: scope)?.waiting?.cancel()
+    }
+
+    private mutating func discardAll() {
+        for request in active.values { request.waiting?.cancel() }
+        active.removeAll()
     }
 }

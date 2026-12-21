@@ -8,7 +8,7 @@ struct RefreshQueue {
         private(set) var applyNewestAfter: Int?
         private(set) var automatic: Bool
         var result: Result<Void, WallglobeError> = .failure(.failed)
-        nonisolated private let callers = Mutex(1)
+        nonisolated private let work = Mutex((callers: 1, task: Task<Void, Never>?.none))
 
         init(force: Bool, applyNewestAfter: Int? = nil, automatic: Bool) {
             self.force = force
@@ -16,13 +16,30 @@ struct RefreshQueue {
             self.automatic = automatic
         }
 
-        var wanted: Bool { callers.withLock { $0 > 0 } }
-        nonisolated func withdraw() { callers.withLock { $0 -= 1 } }
+        var wanted: Bool { work.withLock { $0.callers > 0 } }
+        fileprivate var task: Task<Void, Never>? { work.withLock { $0.task } }
+
+        /// Keep cancellation connected through a post-refresh rotation, even after the queue advances.
+        fileprivate func attach(_ task: Task<Void, Never>) {
+            let abandoned = work.withLock {
+                $0.task = task
+                return $0.callers == 0
+            }
+            if abandoned { task.cancel() }
+        }
+
+        nonisolated func withdraw() {
+            let task = work.withLock { state -> Task<Void, Never>? in
+                state.callers -= 1
+                return state.callers == 0 ? state.task : nil
+            }
+            task?.cancel()
+        }
 
         fileprivate func join(_ other: Request) -> Bool {
-            let joined = callers.withLock { count in
-                guard count > 0 else { return false }
-                count += 1
+            let joined = work.withLock { state in
+                guard state.callers > 0 else { return false }
+                state.callers += 1
                 return true
             }
             guard joined else { return false }
@@ -45,18 +62,19 @@ struct RefreshQueue {
         case cancelled(resume: Request?)
     }
 
-    private var active: (request: Request, task: Task<Void, Never>)?
+    private var active: Request?
     private var pending: Request?
     private var networkReturned: Bool?
     var currentTask: Task<Void, Never>? { active?.task }
     var isRunning: Bool { active != nil }
-    func isCurrent(_ request: Request) -> Bool { active?.request === request }
+    func isCurrent(_ request: Request) -> Bool { active === request }
 
     /// Only the first request starts work. Subsequent requests get the handle they actually joined.
     @discardableResult
     mutating func enqueue(_ request: Request, start: () -> Task<Void, Never>) -> Request {
         if active == nil {
-            active = (request, start())
+            active = request
+            request.attach(start())
             return request
         }
         if let pending, pending.join(request) { return pending }
@@ -87,14 +105,14 @@ struct RefreshQueue {
     /// Sleep must not discard a queued user action. A user switch must not run it in another session.
     mutating func pause(sessionInactive: Bool) -> Pause {
         networkReturned = nil
-        guard active?.request.automatic == true else { return .unchanged }
+        guard active?.automatic == true else { return .unchanged }
         let resume = pending.flatMap { !sessionInactive && !$0.automatic && $0.wanted ? $0 : nil }
         cancel()
         return .cancelled(resume: resume)
     }
 
     mutating func cancel() {
-        active?.task.cancel()
+        active?.task?.cancel()
         active = nil
         pending = nil
         networkReturned = nil

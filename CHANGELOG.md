@@ -6,7 +6,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-## [0.7.1] - 2026-12-21
+## [0.7.1] - 2026-12-22
 
 ### Changed
 - Internal: gallery navigation, preview caching, feed checks and competing wallpaper requests now
@@ -22,6 +22,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   takes the remaining screens into account.
 - Cancelling a wallpaper shortcut releases the menu without waiting for the network. A shared
   download continues for anyone still waiting for it.
+- Reopening the gallery shows the progress of a shared Spotlight download. A folder change
+  still moves the current wallpaper if a new choice fails while loading.
 
 ## [0.7.0] - 2026-12-21
 

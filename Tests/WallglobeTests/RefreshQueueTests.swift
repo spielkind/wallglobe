@@ -3,6 +3,21 @@ import Testing
 @testable import Wallglobe
 
 @Suite @MainActor struct RefreshQueueTests {
+    @Test func cancellationAfterDrainingOnlyStopsWorkWhenTheLastCallerLeaves() throws {
+        var queue = RefreshQueue()
+        let first = queue.enqueue(.init(force: true, automatic: false)) { Task {} }
+        let a = queue.enqueue(.init(force: true, automatic: false)) { Task {} }
+        let b = queue.enqueue(.init(force: true, automatic: false)) { Task {} }
+        guard case .refresh(let next) = queue.finish(first) else { Issue.record("missing successor"); return }
+        queue.enqueue(next) { Task {} }
+        let task = try #require(queue.currentTask)
+        guard case .idle = queue.finish(next) else { Issue.record("queue did not drain"); return }
+        a.withdraw()
+        #expect(!task.isCancelled)
+        b.withdraw()
+        #expect(task.isCancelled)
+    }
+
     @Test func aJoinedRequestKeepsItsCallersAndTheMostRecentExplicitChoice() {
         var queue = RefreshQueue()
         var starts = 0

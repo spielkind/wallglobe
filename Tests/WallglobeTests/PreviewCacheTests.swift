@@ -16,15 +16,33 @@ import Testing
     }
 
     @Test func revisitingAnInFlightDownloadDoesNotOfferAnotherOne() async {
-        let cache = PreviewCache()
-        cache.waitForConsent("a")
-        #expect(cache.needsDownload("a"))
-        _ = await cache.download("a") {
-            cache.waitForConsent("a")
-            #expect(cache.isLoading("a") && !cache.needsDownload("a"))
+        let cache = PreviewCache(), image = sample("a")
+        cache.waitForConsent(image.id)
+        #expect(cache.needsDownload(image.id))
+        _ = await cache.trackDownload(of: image) {
+            cache.waitForConsent(image.id)
+            #expect(cache.isLoading(image.id) && !cache.needsDownload(image.id))
             return nil
         }
-        #expect(!cache.isLoading("a"))
+        #expect(!cache.isLoading(image.id))
+    }
+
+    @Test func aLateWorkerCannotClearItsReplacementsSpinner() async throws {
+        let cache = PreviewCache(), image = sample("replaced"), gate = Gate()
+        defer { gate.open() }
+        let first = Task {
+            await cache.trackDownload(of: image) {
+                await gate.wait(); return nil
+            }
+        }
+        try #require(await eventually { gate.isWaiting })
+        _ = await cache.trackDownload(of: image) {
+            gate.open()
+            _ = await first.value
+            #expect(cache.isLoading(image.id))
+            return nil
+        }
+        #expect(!cache.isLoading(image.id))
     }
 
     @Test func pruningAndClosingDoNotLoseAVisibleFavorite() async throws {

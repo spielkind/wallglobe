@@ -30,7 +30,7 @@ final class WallpaperStore {
     var autoChange: Bool {
         didSet {
             prefs.set(autoChange, .autoChange)
-            if autoChange { refresh(force: true, applyNewest: true) }
+            if autoChange { refresh(force: true, applyNewest: true) } else { applyArbiter.cancelDaily() }
         }
     }
     var retention: Retention {
@@ -342,6 +342,7 @@ final class WallpaperStore {
         stopped = true
         generation += 1
         applyArbiter.invalidateAll()
+        resumeApplyWaiters()
         folderRevision += 1
         dimmingRevision += 1
         events.stop()
@@ -403,6 +404,7 @@ final class WallpaperStore {
     }
 
     private func pauseAutomaticWork() {
+        applyArbiter.cancelAutomatic()
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
         downloadPool.cancel(automaticOnly: true)
@@ -595,6 +597,7 @@ final class WallpaperStore {
 
     private func feedChanged() {
         generation += 1
+        applyArbiter.cancelAutomatic()
         refreshQueue.cancel()
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
@@ -731,7 +734,7 @@ final class WallpaperStore {
             if let thumbnail = wallpaper.thumbnailURL {
                 data = try? await client.getImage(thumbnail, automatic: false)
             } else if download {
-                file = await previewCache.download(wallpaper.id) { await ensureDownloaded(wallpaper, for: .preview) }
+                file = await ensureDownloaded(wallpaper, for: .preview)
             } else {
                 previewCache.waitForConsent(wallpaper.id)
                 return
@@ -830,9 +833,14 @@ final class WallpaperStore {
         guard !stopped, let current else { return }
         let request = applyArbiter.begin(target, reason: .user, generation: generation)
         Task {
-            defer { applyArbiter.finish(request) }
+            defer { finishUserChoice(request) }
             await apply([current], for: request)
         }
+    }
+
+    private func finishUserChoice(_ request: ApplyArbiter.Request) {
+        applyArbiter.finish(request)
+        if !applyArbiter.userIsChoosing { resumeApplyWaiters() }
     }
 
     /// A connected display: its stable key (see `Desktop.key`), its current number and a name for the menu.
@@ -866,7 +874,7 @@ final class WallpaperStore {
         guard !stopped, !Task.isCancelled else { return false }
         let generation = generation
         let request = applyArbiter.begin(.allScreens, reason: .user, generation: generation)
-        defer { applyArbiter.finish(request) }
+        defer { finishUserChoice(request) }
         await waitForLibrary()
         guard generation == self.generation, stillWanted(request) else { return false }
         if refreshQueue.isRunning {
@@ -888,7 +896,7 @@ final class WallpaperStore {
     func applyRandom() async -> Bool {
         guard !stopped, !Task.isCancelled else { return false }
         let request = applyArbiter.begin(.allScreens, reason: .user, generation: generation)
-        defer { applyArbiter.finish(request) }
+        defer { finishUserChoice(request) }
         await waitForLibrary()
         guard stillWanted(request) else { return false }
         let downloaded = await pool(.downloaded)
@@ -1111,7 +1119,10 @@ final class WallpaperStore {
         // leaves that display as it is
         var files: [URL?] = []
         for wallpaper in wallpapers {
-            files.append(await ensureDownloaded(wallpaper, for: reason.automatic ? .automatic : .user, anySize: anySize))
+            let file = await request.waitForFile {
+                await self.ensureDownloaded(wallpaper, for: reason.automatic ? .automatic : .user, anySize: anySize)
+            }
+            files.append(file)
             guard stillWanted(request) else { return .invalidated }
         }
         guard files.first != nil, files[0] != nil else { return .failed }
@@ -1210,10 +1221,11 @@ final class WallpaperStore {
         waiters.forEach { $0.resume() }
     }
 
-    /// Returns once no image is being set – `pastDownload`: once none is past its download (one still
-    /// downloading may take minutes without a network, and makes its variant only later).
+    /// A folder move waits for a choice still being prepared; dimming only needs completed downloads.
     private func noApplyRunning(pastDownload: Bool = false) async {
-        while (pastDownload ? settingDesktop : applying) > 0 { await withCheckedContinuation { applyWaiters.append($0) } }
+        while !stopped && (pastDownload ? settingDesktop > 0 : isApplying || applyArbiter.userIsChoosing) {
+            await withCheckedContinuation { applyWaiters.append($0) }
+        }
     }
 
     /// Lists that couldn't be saved are written again with each check (due or not, online or not) – the cause
@@ -1408,7 +1420,10 @@ final class WallpaperStore {
         // A cache lookup may have outlived the active session, before a download existed to cancel.
         guard !stopped, !Task.isCancelled, use != .automatic || sessionActive else { return nil }
         let file = await downloadPool.file(for: wallpaper.id, uhd: uhd, use: use) { [generation] in
-            await self.download(wallpaper, uhd: uhd, upgrade: upgrade, automatic: use == .automatic, quiet: quiet, generation: generation)
+            await self.previewCache.trackDownload(of: wallpaper) {
+                await self.download(
+                    wallpaper, uhd: uhd, upgrade: upgrade, automatic: use == .automatic, quiet: quiet, generation: generation)
+            }
         }
         if let file { return file }
         // 4K wanted but not available (offline): an HD copy on disk is better than nothing
@@ -1708,8 +1723,7 @@ final class WallpaperStore {
                 // favorites are copied while the old folder is still accessible
                 await copyImages(of: shown.compactMap { $0 } + favorites, from: oldFolder)
             }
-            // Another folder or image chosen meanwhile (or set automatically): that choice wins
-            // An image being set right now ends first: if it got onto the desktop, it replaced what was shown
+            // A choice still being prepared may fail, leaving the current wallpaper to move.
             await noApplyRunning()
             guard revision == folderRevision, applyArbiter.canMoveWallpapers(since: checkpoint) else { return }
             // Each screen keeps its image. One move at a time; a choice of the user in between ends it.

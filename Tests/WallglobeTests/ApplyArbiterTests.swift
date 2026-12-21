@@ -39,11 +39,10 @@ import Testing
     @Test func aFailedOrPartialChoiceDoesNotConsumeTheDailyImage() {
         var arbiter = ApplyArbiter()
         let forced = arbiter.lastSuccessfulPick
-        let preparing = arbiter.begin(.allScreens, reason: .user, generation: 1)
         let failed = arbiter.begin(.allScreens, reason: .user, generation: 1)
-        arbiter.finish(failed)
         #expect(!arbiter.allowsDaily(applyNewestAfter: forced, pending: true))
-        arbiter.finish(preparing)
+        arbiter.finish(failed)
+        #expect(arbiter.allowsDaily(applyNewestAfter: forced, pending: true))
         let partial = arbiter.begin(.allScreens, reason: .user, generation: 1)
         let accepted = arbiter.recordChange(partial, generation: 1, mainSucceeded: false)
         arbiter.finish(partial)
