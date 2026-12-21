@@ -1241,6 +1241,16 @@
         }
       }
     },
+    "The files have changed. Review the updated estimate before applying.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Dateien haben sich geändert. Prüfe vor dem Anwenden die aktualisierte Vorschau."
+          }
+        }
+      }
+    },
     "That didn't work. Check the network and try again.": {
       "localizations": {
         "de": {

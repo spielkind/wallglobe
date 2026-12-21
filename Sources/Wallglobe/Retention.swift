@@ -43,10 +43,12 @@ nonisolated enum Retention: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct StoragePreview: Sendable {
+struct StoragePreview: Equatable, Sendable {
+    let policy: Retention
     let count: Int
     let bytes: Int64
-    let removableCount: Int
+    let candidates: [String: String]
+    var removableCount: Int { candidates.count }
     let removableBytes: Int64
     let canEvaluate: Bool
 }

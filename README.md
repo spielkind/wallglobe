@@ -142,8 +142,9 @@ the day, a random wallpaper, refresh, settings and quit.
 **Storage:** the previous *Keep downloaded images* switch becomes *Always* (on, also the default)
 or *Only current images* (off). Age is measured from the image date, not the last time you viewed
 the file. Settings estimates the file count and size across accessible download locations, including
-dark variants. Previewing does not delete anything. Applying a cleanup rule starts a fresh check
-and runs it again automatically; removed files do not go to the system Trash.
+dark variants. Previewing does not delete anything. Applying a cleanup rule starts a fresh check.
+If the candidates changed, review the new estimate before confirming. The rule runs automatically
+from then on; removed files do not go to the system Trash.
 
 Don't see the icon? On Macs with a notch, icons that don't fit are hidden behind it, and macOS 26
 can hide apps under *System Settings → Menu Bar*. Open Wallglobe again (Spotlight, Launchpad or

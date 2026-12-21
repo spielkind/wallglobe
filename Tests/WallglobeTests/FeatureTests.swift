@@ -1447,4 +1447,42 @@ extension DownloadTests {
         await store.cleanUpAndWait()
         #expect(store.ownedFiles.files.keys.sorted() == [unmounted], "only an entry whose folder says it is gone is dropped")
     }
+
+    @Test func anotherVolumeAtTheSamePathCannotEraseTheRecord() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        let image = sample("other")
+        try sandbox.download(image)
+        let other = "\(UUID().uuidString)/1/0.0"
+        let recorded = [key(sandbox.file(image)): other, key(sandbox.file(sample("missing"))): other]
+        try await store.ownedFiles.update { $0 = recorded }
+        await store.cleanUpAndWait()
+        #expect(store.ownedFiles.files == recorded)
+    }
+
+    @Test func quitDrainsTheFinalRecordOfACopy() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        let file = sandbox.file(sample("quitting"))
+        let gate = Gate()
+        defer { gate.open() }
+        let write = Task {
+            try await FileTestSeams.$withoutExclusiveRename.withValue(true) {
+                try await store.writeOwned(file) {
+                    await gate.wait()
+                    return try await Desktop.writePartial(Data("copy".utf8), for: file)
+                }
+            }
+        }
+        try #require(await eventually { gate.isWaiting && store.hasPendingWrites })
+        let quit = Task { await store.finishPendingWrites() }
+        await Task.yield()
+        gate.open()
+        await quit.value
+        let actual = try #require(Desktop.fileIdentity(file))
+        #expect(OwnedFiles(directory: store.library.directory, migrating: store.prefs).files[key(file)] == actual)
+        #expect(try await write.value)
+    }
 }

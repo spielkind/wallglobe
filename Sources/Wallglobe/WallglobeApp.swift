@@ -61,12 +61,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.start()
     }
 
-    /// A favorites change waiting for the favorites file to be read again is made first (for up to 5 s).
+    /// Let pending saves finish before AppKit terminates the process.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard store.waitingFavoriteChanges > 0 else { return .terminateNow }
+        guard store.hasPendingWrites else { return .terminateNow }
         Task {
-            let deadline = ContinuousClock.now + .seconds(5)
-            while store.waitingFavoriteChanges > 0, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+            await store.finishPendingWrites()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

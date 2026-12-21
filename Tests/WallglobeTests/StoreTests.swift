@@ -897,6 +897,12 @@ extension TestSandbox {
         store.resetFolder()
         #expect(await eventually { sandbox.desktop.images.values.allSatisfy { $0.path.hasPrefix(sandbox.folder.path) } })
         #expect(sandbox.desktop.shown == [a.fileName(uhd: true), b.fileName(uhd: true)])
+        #expect(store.prefs.string(.appliedPath) == sandbox.file(a).path)
+        store.rotation = 60
+        sandbox.desktop.setScreens(["Main", "Side", "New"])
+        sandbox.desktop.images["display-2"] = URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic")
+        sandbox.system.app.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        #expect(await eventually { sandbox.desktop.shown[2] == a.fileName(uhd: true) })
     }
 
     /// An image being set while the folder changes ends first: if it fails, the wallpaper still moves along.
@@ -1044,7 +1050,8 @@ extension TestSandbox {
         }
     }
 
-    @Test func anUnavailableFolderFallsBackAndIsTriedAgainOnMount() async throws {
+    @Test(arguments: [true, false])
+    func anUnavailableFolderFallsBackAndIsTriedAgainOnMount(restart: Bool) async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let custom = sandbox.directory.appending(path: "Volume", directoryHint: .isDirectory)
@@ -1061,10 +1068,18 @@ extension TestSandbox {
 
         // The volume is mounted (here: the bookmark works again)
         store.prefs.set(data, .folderBookmark)
-        sandbox.system.post(NSWorkspace.didMountNotification)
-        #expect(await eventually { store.folderWarning == nil })
-        #expect(WallpaperStore.isSameFolder(store.folder, custom))
-        let copy = try #require(await store.ensureDownloaded(favorite, anySize: true))
+        let active: WallpaperStore
+        if restart {
+            store.stop()
+            active = sandbox.store(client: service)
+            active.startWork()
+        } else {
+            active = store
+            sandbox.system.post(NSWorkspace.didMountNotification)
+        }
+        #expect(await eventually { active.folderWarning == nil })
+        #expect(WallpaperStore.isSameFolder(active.folder, custom))
+        let copy = try #require(await active.ensureDownloaded(favorite, anySize: true))
         #expect(WallpaperStore.isSameFolder(copy.deletingLastPathComponent(), custom))
         #expect(service.downloads.count == count && sandbox.desktop.changes == 0)
         #expect(WallpaperStore.isSameFolder(URL(filePath: "/a/b/"), URL(filePath: "/a/b")) && !WallpaperStore.isSameFolder(nil, custom))
@@ -1314,6 +1329,21 @@ extension TestSandbox {
 }
 
 @Suite @MainActor struct ShortcutTests {
+    @Test func addingAnExistingDownloadReportsADiskWriteFailure() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let image = sample("local")
+        let store = sandbox.store(feed: [image])
+        try #require(await store.applyNewest())
+        let file = store.library.directory.appending(path: Library.favoritesName)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        await #expect(throws: WallglobeError.self) { try await FavoriteCurrentWallpaperIntent.run(store) }
+        #expect(store.isFavorite(image) && store.saveWarning != nil)
+        try FileManager.default.removeItem(at: file)
+        try await FavoriteCurrentWallpaperIntent.run(store)
+        #expect(sandbox.library.favorites == [image])
+    }
+
     func error(_ run: () async throws -> Void) async -> WallglobeError? {
         do {
             try await run()

@@ -428,11 +428,15 @@ flowchart TB
 
 **Storage preview** counts matching, accessible recorded files (including variants) and their logical byte
 sizes across download locations. It does not create backups, move unreadable lists, or remove files.
-Changing the rule starts an independent cleanup, never a deletion based on a stale preview.
+Changing the rule checks the set of paths and identities again. A different set needs confirmation
+even if the count is unchanged. The first cleanup scans independently and cannot expand that set.
+During removal each file gets another check of the current desktop and the protection revision.
+If a history, favorite, drive or Space changes, the old batch stops.
 For a duration, only images with a valid date in the file name strictly before the local calendar
 cutoff qualify. The current day minus 1, 3 or 12 months defines that cutoff. *Only current images*
 has no minimum age. Encoded JSON must fit the same 8 MB limit used on read. A failed final record
-of a published copy stays in memory for the next check.
+of a published copy stays in memory for the next check. Quitting gives active file publications and
+pending favorites changes up to five seconds to finish before flushing the write queues.
 
 **Cleanup** (only when retention isn't *Always*; after applying or a history or policy change)
 deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at

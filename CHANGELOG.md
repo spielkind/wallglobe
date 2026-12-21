@@ -20,7 +20,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 - A save cannot replace the last readable favorites list with one too large to open. Missing archive
   additions and failed file records (including copies on exFAT/FAT) are retried on the next check.
-- Favorites downloaded while a custom drive was unavailable follow it when it reconnects, even offline.
+- Favorites downloaded while a custom drive was unavailable follow it when it reconnects, even
+  after a restart. The Favorites shortcut reports a failed save.
+- A changed storage estimate needs confirmation again. Cleanup rechecks protection while removing
+  images, and a drive temporarily mounted in another's place no longer erases its file records.
 - A manual wallpaper now wins over a pending automatic download. Separate displays can finish their
   own choices independently, and a rotation doesn't start a new download after display sleep.
 - The image of the day checks for an overdue update before using the cache. A successful rotation

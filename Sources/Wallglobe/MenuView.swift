@@ -644,6 +644,8 @@ private struct CleanupPreview: View {
     @Environment(\.dismiss) private var dismiss
     @State private var estimate: StoragePreview?
     @State private var retry = 0
+    @State private var confirmation: Task<Void, Never>?
+    @State private var changed = false
     let policy: Retention
 
     var body: some View {
@@ -680,23 +682,47 @@ private struct CleanupPreview: View {
                 Text("Applying this rule removes eligible files now and automatically in future. This cannot be undone.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
+            if changed {
+                Text("The files have changed. Review the updated estimate before applying.")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
+                if confirmation != nil { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", role: .cancel) {
+                    confirmation?.cancel()
+                    dismiss()
+                }.keyboardShortcut(.cancelAction)
                 if estimate?.canEvaluate == false {
                     Button("Retry") { retry += 1 }
                 } else if policy != .always {
                     Button("Apply rule", role: .destructive) {
-                        if policy == store.retention { store.cleanUp() } else { store.retention = policy }
-                        dismiss()
+                        guard let estimate, confirmation == nil else { return }
+                        confirmation = Task {
+                            let updated = await store.confirmRetention(estimate)
+                            guard !Task.isCancelled else { return }
+                            confirmation = nil
+                            if let updated {
+                                self.estimate = updated
+                                changed = true
+                            } else {
+                                dismiss()
+                            }
+                        }
                     }
-                    .disabled(estimate == nil || store.isApplying)
+                    .disabled(estimate == nil || store.isApplying || confirmation != nil)
                 }
             }
         }
         .padding(22).frame(width: 394)
-        .task(id: retry) {
+        .onDisappear { confirmation?.cancel() }
+        .task(id: [String(retry), store.folder.path, String(store.storageRevision), String(store.isApplying)]) {
+            confirmation?.cancel()
+            confirmation = nil
+            if estimate != nil { changed = true }
             estimate = nil
+            guard !store.isApplying else { return }
+            if retry > 0 { await store.retryStorageReads() }
             let result = await store.storagePreview(for: policy)
             if !Task.isCancelled { estimate = result }
         }

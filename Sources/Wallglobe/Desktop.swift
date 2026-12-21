@@ -424,9 +424,16 @@ enum Desktop {
 
     /// Deletes files Wallglobe wrote (path → identity) off the main thread; returns the paths removed.
     @concurrent
-    nonisolated static func removeOwnFiles(_ files: [String: String]) async -> Set<String> {
+    nonisolated static func removeOwnFiles(
+        _ files: [String: String], stillRemovable: @MainActor @Sendable (String) -> Bool
+    ) async -> Set<String> {
         await FileTestSeams.beforeDeleting?()
-        return Set(files.filter { removeOwnFile(URL(filePath: $0.key), identity: $0.value) }.keys)
+        var removed: Set<String> = []
+        for (path, identity) in files {
+            guard !Task.isCancelled, await stillRemovable(path) else { break }
+            if removeOwnFile(URL(filePath: path), identity: identity) { removed.insert(path) }
+        }
+        return removed
     }
 
     /// A private folder (0700) next to the files, where a file is moved before it is checked and deleted.

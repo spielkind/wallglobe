@@ -42,6 +42,7 @@ final class WallpaperStore {
             prefs.set(retention.rawValue, .retention)
             // Older versions must not interpret a limited duration as "delete everything unprotected".
             prefs.set(retention != .current, .keepArchive)
+            storageRevision += 1
             cleanUp()
         }
     }
@@ -101,8 +102,12 @@ final class WallpaperStore {
 
     // MARK: State
 
-    private(set) var history: [Wallpaper] = []
-    private(set) var favorites: [Wallpaper] = []
+    private(set) var history: [Wallpaper] = [] {
+        didSet { storageRevision += 1 }
+    }
+    private(set) var favorites: [Wallpaper] = [] {
+        didSet { storageRevision += 1 }
+    }
     /// What the gallery shows.
     var collection: Collection = .recent {
         didSet {
@@ -263,6 +268,7 @@ final class WallpaperStore {
     /// have their name.
     @ObservationIgnored private var writers: [String: Task<Bool, Error>] = [:]
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
+    @ObservationIgnored private var confirmedRemovals: [String: String]?
     /// Files being deleted by the cleanup (off the main actor); downloads and writes wait for it.
     @ObservationIgnored private var deletion: Task<Set<String>, Never>?
     /// Files being checked off the main actor (`reservedCachedFile`), with how many checks: never deleted meanwhile.
@@ -343,6 +349,7 @@ final class WallpaperStore {
     /// Everything `start` does but the Dock icon (tests run without an app).
     func startWork() {
         resolveFolder()
+        recoverFavorites(from: defaultFolder)
         let folder = folder
         Task {
             await Desktop.recoverTrash(in: folder)
@@ -370,8 +377,19 @@ final class WallpaperStore {
         }
     }
 
-    /// Stop producers before draining the two persistence queues. A file publication already in progress
-    /// must finish its bookkeeping rather than be interrupted halfway through.
+    var hasPendingWrites: Bool { waitingFavoriteChanges > 0 || !writers.isEmpty }
+
+    /// Allow a pending favorites change and the final record of an exFAT copy to finish before quitting.
+    func finishPendingWrites() async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while waitingFavoriteChanges > 0, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        stop()
+        while !writers.isEmpty, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        Library.waitForPendingWrites()
+        OwnedFiles.waitForPendingWrites()
+    }
+
+    /// Stop producers before draining the two persistence queues.
     func stop() {
         guard !stopped else { return }
         stopped = true
@@ -396,6 +414,7 @@ final class WallpaperStore {
         favoriteRecovery?.cancel()
         folderWork?.cancel()
         cleanupTask?.cancel()
+        deletion?.cancel()
         for download in downloads.values { download.task.cancel() }
         Library.waitForPendingWrites()
         OwnedFiles.waitForPendingWrites()
@@ -467,11 +486,17 @@ final class WallpaperStore {
             }
         }
         // A custom folder on a volume that wasn't mounted at launch
-        on(ws, NSWorkspace.didMountNotification) { $0.retryFolder() }
-        on(ws, NSWorkspace.activeSpaceDidChangeNotification) { $0.scheduleReapply() }
+        on(ws, NSWorkspace.didMountNotification) {
+            $0.storageRevision += 1; $0.retryFolder()
+        }
+        on(ws, NSWorkspace.didUnmountNotification) { $0.storageRevision += 1 }
+        on(ws, NSWorkspace.activeSpaceDidChangeNotification) {
+            $0.storageRevision += 1; $0.scheduleReapply()
+        }
         // Back from System Settings, where the login item may have been approved
         on(system.appNotifications, NSApplication.didBecomeActiveNotification) { $0.checkLoginItem() }
         on(system.appNotifications, NSApplication.didChangeScreenParametersNotification) { store in
+            store.storageRevision += 1
             store.updateDisplays()
             store.scheduleReapply()
         }
@@ -751,16 +776,20 @@ final class WallpaperStore {
             let stored = await library.history(source: source, market: market)
             guard !Task.isCancelled else { return }
             historyTask = nil
-            let limit = Self.historyLimit(source)
-            if !retrying || history.isEmpty {
-                history = Array(stored.prefix(limit))
-            } else if source == .spotlight {
-                let known = Set(history.map(\.id))
-                history = Array((history + stored.filter { !known.contains($0.id) }).prefix(limit))
-            }
+            installHistory(stored, retrying: retrying)
             if retrying, !library.isUnreadable(Library.historyName(source, market)) {
                 library.saveHistory(history, source: source, market: market)
             }
+        }
+    }
+
+    private func installHistory(_ stored: [Wallpaper], retrying: Bool) {
+        let limit = Self.historyLimit(source)
+        if !retrying || history.isEmpty {
+            history = Array(stored.prefix(limit))
+        } else if source == .spotlight {
+            let known = Set(history.map(\.id))
+            history = Array((history + stored.filter { !known.contains($0.id) }).prefix(limit))
         }
     }
 
@@ -1223,10 +1252,13 @@ final class WallpaperStore {
         return await ensureDownloaded(applied, anySize: true)
     }
 
-    /// Adds a favorite and waits until it is downloaded (for Shortcuts).
+    /// Shortcuts must not report success for a favorite saved only in memory.
     func addFavorite(_ wallpaper: Wallpaper) async -> Bool {
+        if isFavorite(wallpaper), unsavedLists.contains(Library.favoritesName) { library.saveFavorites(favorites) }
         guard await setFavorite(wallpaper, true) else { return false }
-        return await ensureDownloaded(wallpaper, anySize: true) != nil
+        let file = await ensureDownloaded(wallpaper, anySize: true)
+        await Library.waitForSaveReports()
+        return file != nil && isFavorite(wallpaper) && !unsavedLists.contains(Library.favoritesName)
     }
 
     func chooseFolder() async {
@@ -1343,7 +1375,9 @@ final class WallpaperStore {
         let (succeeded, error) = Desktop.applyEach({ assignment[$0.key] }, on: desktop)
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
-            record(assignment.filter { succeeded.contains($0.key) }, target: target, main: first, mainFile: mainFile, screens: screens)
+            record(
+                assignment.filter { succeeded.contains($0.key) }, target: target, main: first, mainFile: mainFile, screens: screens,
+                folderMove: folderMove)
             if folderMove { folderMoves += 1 }
             // A picked image stays for a full rotation interval
             if reason == .user {
@@ -1365,7 +1399,9 @@ final class WallpaperStore {
     }
 
     /// Remembers what is where, for new Spaces and displays and to keep the files from being cleaned up.
-    private func record(_ assignment: [String: URL], target: Target, main: Wallpaper, mainFile: URL, screens: [DesktopScreen]) {
+    private func record(
+        _ assignment: [String: URL], target: Target, main: Wallpaper, mainFile: URL, screens: [DesktopScreen], folderMove: Bool
+    ) {
         desktopChanges += 1
         let mainKey = screens.first?.key
         let paths = assignment.mapValues(\.path)
@@ -1379,7 +1415,10 @@ final class WallpaperStore {
             let uniform = kept.isEmpty && paths.count == screens.count && Set(paths.values).count <= 1
             prefs.screenFiles = uniform ? [:] : all
         case .screen:
-            if prefs.string(.appliedPath) == nil, let path = paths.values.first { prefs.set(path, .appliedPath) }
+            let fallback = prefs.string(.appliedPath).map { URL(filePath: $0).lastPathComponent }
+            if fallback == nil || (folderMove && fallback.map(main.allFileNames.contains) == true) {
+                prefs.set(mainFile.path, .appliedPath)
+            }
             prefs.screenFiles = prefs.screenFiles.merging(paths) { $1 }
         }
         // Only when the main display really shows it
@@ -1546,8 +1585,10 @@ final class WallpaperStore {
 
     /// `fileStates` with the files reserved meanwhile (see `reserve`). A folder changed meanwhile: `stale`.
     private func reservedFileStates(_ urls: [URL], beforeCheck: (@Sendable () async -> Void)? = nil) async -> [ImageFileChecks.FileState] {
-        let keys = await reserve(urls), revision = folderRevision
+        let revision = folderRevision
+        let keys = await reserve(urls)
         defer { release(keys) }
+        guard revision == folderRevision else { return urls.map { _ in .stale } }
         if let beforeCheck { await beforeCheck() }
         let states = await ImageFileChecks.fileStates(urls, owned: ownedFiles.files)
         return revision == folderRevision ? states : urls.map { _ in .stale }
@@ -1739,6 +1780,7 @@ final class WallpaperStore {
     func writeOwned(_ file: URL, _ make: @escaping () async throws -> (partial: URL, identity: String)?) async throws -> Bool {
         let path = Self.ownedKey(file)
         if let writer = writers[path] { return try await writer.value }
+        guard !stopped else { throw CancellationError() }
         let writer = Task { try await publishOwned(file, path: path, make) }
         writers[path] = writer
         defer { if writers[path] == writer { writers[path] = nil } }
@@ -1815,32 +1857,68 @@ final class WallpaperStore {
         while let task = cleanupTask { await task.value }
     }
 
-    /// A read-only estimate. Applying a setting never reuses these candidates: cleanup scans again.
+    func retryStorageReads() async {
+        await waitForLibrary()
+        await favoritesReload?.value
+        await library.retryUnreadableLists { name, items in
+            if name == Library.favoritesName {
+                installFavorites(items)
+            } else if name == Library.historyName(source, market) {
+                installHistory(items, retrying: true)
+            }
+        }
+        await ownedFiles.retryReading(preview: true)
+    }
+
+    /// A read-only estimate. Applying a setting requires a second, matching scan.
     func storagePreview(for policy: Retention) async -> StoragePreview {
+        await waitForLibrary()
+        let revision = storageRevision
         let owned = ownedFiles.files
         let scan = await ImageFileChecks.scan(owned: owned, historiesIn: library.directory, dataIn: library.directory, preview: true)
         let sizes = scan.sizes.filter { ownedFiles.files[$0.key] == owned[$0.key] }
-        let eligible = removableFiles(after: scan, policy: policy, preview: true)
+        let eligible = removableFiles(after: scan, policy: policy, preview: true).filter { sizes[$0.key] != nil }
         return StoragePreview(
-            count: sizes.count, bytes: sizes.values.reduce(0, +),
-            removableCount: eligible.count, removableBytes: eligible.keys.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) },
-            canEvaluate: scan.protection != nil && !library.hasUnreadableLists && !ownedFiles.isUnreadable && !isApplying && deletion == nil
+            policy: policy, count: sizes.count, bytes: sizes.values.reduce(0, +), candidates: eligible,
+            removableBytes: eligible.keys.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) },
+            canEvaluate: revision == storageRevision && scan.protection != nil && !library.hasUnreadableLists && !ownedFiles.isUnreadable
+                && !isApplying && deletion == nil
         )
     }
 
+    /// A non-nil result needs another confirmation, even when only the identities changed.
+    func confirmRetention(_ preview: StoragePreview) async -> StoragePreview? {
+        let current = await storagePreview(for: preview.policy)
+        guard !Task.isCancelled, !stopped, current.canEvaluate, current == preview else { return current }
+        confirmedRemovals = current.candidates
+        if retention == current.policy { cleanUp() } else { retention = current.policy }
+        return nil
+    }
+
     private func runCleanUp() async {
+        let policy = retention, approved = confirmedRemovals
+        confirmedRemovals = nil
         publishedSinceScan.removeAll()
         // Off the main thread: a file check per recorded file and the stored histories (the folder may
         // be on a network drive)
         let scan = await ImageFileChecks.scan(
-            owned: ownedFiles.files, historiesIn: retention == .always ? nil : library.directory, dataIn: library.directory)
-        guard !Task.isCancelled else { return }
-        let removable = removableFiles(after: scan, policy: retention)
+            owned: ownedFiles.files, historiesIn: policy == .always ? nil : library.directory, dataIn: library.directory)
+        guard !Task.isCancelled, policy == retention else { return }
+        let removable = removableFiles(after: scan, policy: policy).filter { approved == nil || approved?[$0.key] == $0.value }
         // Off the main actor; the identity is checked once more while deleting, and never recursively.
         // Downloads and writes wait until it is done.
         var removed: Set<String> = []
         if !removable.isEmpty {
-            let task = Task { await Desktop.removeOwnFiles(removable) }
+            let revision = storageRevision
+            let task = Task {
+                await Desktop.removeOwnFiles(removable) { [self] path in
+                    guard !stopped, !isApplying, storageRevision == revision, !library.hasUnreadableLists,
+                        writers[path] == nil, checking[path] == nil, ownedFiles.files[path] == removable[path]
+                    else { return false }
+                    let shown = Desktop.shownWallpapers(on: desktop).compactMap { $0?.path(percentEncoded: false) }
+                    return !Plan.protectedPaths(shown).contains(Desktop.canonicalPath(URL(filePath: path)))
+                }
+            }
             deletion = task
             removed = await task.value
             if deletion == task { deletion = nil }
@@ -2000,6 +2078,10 @@ final class WallpaperStore {
         guard folderWarning != nil, hasCustomFolder else { return }
         let previous = folder
         resolveFolder()
+        recoverFavorites(from: previous)
+    }
+
+    private func recoverFavorites(from previous: URL) {
         guard folderWarning == nil, !Self.isSameFolder(previous, folder), !favorites.isEmpty else { return }
         let revision = folderRevision
         favoriteRecovery = Task {
@@ -2017,7 +2099,7 @@ final class WallpaperStore {
         let previous = scopedFolder, before = folder
         // Every effective change counts (a chosen folder, reset, recovered or lost again): work that looked
         // at the old folder meanwhile knows (see `reservedFileStates`)
-        defer { if !Self.isSameFolder(before, folder) { folderRevision += 1 } }
+        defer { if !Self.isSameFolder(before, folder) { folderRevision += 1; storageRevision += 1 } }
         scopedFolder = nil
         folder = defaultFolder
         folderWarning = nil
