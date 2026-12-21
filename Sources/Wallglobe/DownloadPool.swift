@@ -4,9 +4,8 @@ import Foundation
 final class DownloadPool {
     enum Use { case user, preview, automatic }
 
-    private struct Key: Hashable {
-        let id: String
-        let uhd: Bool
+    private enum Key: Hashable {
+        case hd(String), uhd(String)
     }
 
     private struct Transfer {
@@ -25,7 +24,7 @@ final class DownloadPool {
     private var running: [Key: Transfer] = [:]
 
     func file(for id: String, uhd: Bool, use: Use, fetch: @escaping @MainActor () async -> URL?) async -> URL? {
-        let key = Key(id: id, uhd: uhd)
+        let key: Key = uhd ? .uhd(id) : .hd(id)
         var transfer = join(key, use: use, fetch: fetch)
         while true {
             let task = transfer.task, handoff = transfer.handoff
