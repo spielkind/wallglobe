@@ -3,6 +3,17 @@ import Testing
 @testable import Wallglobe
 
 @Suite @MainActor struct ApplyArbiterTests {
+    @Test func preparingANewChoiceAlreadySupersedesAnOlderDownload() {
+        var arbiter = ApplyArbiter()
+        let old = arbiter.begin(.allScreens, reason: .user, generation: 1)
+        let preparing = arbiter.begin(.allScreens, reason: .user, generation: 1)
+        #expect(!arbiter.isCurrent(old, generation: 1, session: .active, autoChange: true, rotationEnabled: true))
+        arbiter.finish(old)
+        #expect(arbiter.userIsChoosing)
+        arbiter.finish(preparing)
+        #expect(!arbiter.userIsChoosing)
+    }
+
     @Test func completingAnOlderPickCannotClearItsReplacementOrAnotherDisplay() {
         var arbiter = ApplyArbiter()
         func current(_ request: ApplyArbiter.Request) -> Bool {
@@ -28,11 +39,11 @@ import Testing
     @Test func aFailedOrPartialChoiceDoesNotConsumeTheDailyImage() {
         var arbiter = ApplyArbiter()
         let forced = arbiter.lastSuccessfulPick
-        arbiter.beginUserChoice()
+        let preparing = arbiter.begin(.allScreens, reason: .user, generation: 1)
         let failed = arbiter.begin(.allScreens, reason: .user, generation: 1)
         arbiter.finish(failed)
         #expect(!arbiter.allowsDaily(applyNewestAfter: forced, pending: true))
-        arbiter.endUserChoice()
+        arbiter.finish(preparing)
         let partial = arbiter.begin(.allScreens, reason: .user, generation: 1)
         let accepted = arbiter.recordChange(partial, generation: 1, mainSucceeded: false)
         arbiter.finish(partial)
@@ -71,17 +82,29 @@ import Testing
         }
     }
 
+    @Test func onlyRotationDependsOnTheRotationSettingsButBothYieldToANewChoice() {
+        var arbiter = ApplyArbiter()
+        let initial = arbiter.checkpoint
+        arbiter.rotationSettingsChanged()
+        #expect(!arbiter.canRotate(since: initial) && arbiter.canReapply(since: initial))
+        let current = arbiter.checkpoint
+        let choice = arbiter.begin(.screen(1), reason: .user, generation: 1)
+        arbiter.finish(choice)
+        #expect(!arbiter.canRotate(since: current) && !arbiter.canReapply(since: current))
+    }
+
     @Test func aFolderMoveIgnoresAnotherMovesCompletionButNotAUsersChange() {
         var arbiter = ApplyArbiter()
         let first = arbiter.begin(.screen(1), reason: .folderMove, generation: 1)
-        let duringMove = arbiter.folderCheckpoint
+        let duringMove = arbiter.checkpoint
         let selected = arbiter.recordChange(first, generation: 1, mainSucceeded: true)
         arbiter.finish(first)
-        #expect(!selected && duringMove == arbiter.folderCheckpoint)
+        #expect(!selected && arbiter.canMoveWallpapers(since: duringMove))
         let pick = arbiter.begin(.screen(2), reason: .user, generation: 1)
-        let duringPick = arbiter.folderCheckpoint
+        let duringPick = arbiter.checkpoint
+        #expect(!arbiter.canMoveWallpapers(since: duringPick))
         let allScreens = arbiter.recordChange(pick, generation: 1, mainSucceeded: true)
         arbiter.finish(pick)
-        #expect(!allScreens && duringPick != arbiter.folderCheckpoint)
+        #expect(!allScreens && !arbiter.canMoveWallpapers(since: duringPick))
     }
 }

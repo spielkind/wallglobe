@@ -13,9 +13,9 @@ struct ApplyArbiter {
     }
 
     struct Request {
+        let target: Target
+        let reason: Reason
         fileprivate let sequence: Int
-        fileprivate let target: Target
-        fileprivate let reason: Reason
         fileprivate let generation: Int
         fileprivate let rotationRevision: Int
 
@@ -26,40 +26,45 @@ struct ApplyArbiter {
         }
     }
 
-    private(set) var sequence = 0
-    private(set) var lastUserApply = 0
+    struct Checkpoint {
+        fileprivate var sequence = 0
+        fileprivate var changesExcludingMoves = 0
+        fileprivate var rotationRevision = 0
+    }
+
+    private(set) var checkpoint = Checkpoint()
     private(set) var lastSuccessfulPick = 0
-    private(set) var desktopChanges = 0
     private var displayPicks: [CGDirectDisplayID: Int] = [:]
-    private var changesExcludingMoves = 0
-    private var rotationRevision = 0
     private var userChoices = 0
 
     var userIsChoosing: Bool { userChoices > 0 }
-    var rotationCheckpoint: (sequence: Int, settings: Int) { (sequence, rotationRevision) }
-    /// A request already underway when the folder changed can still win by changing the desktop.
-    var folderCheckpoint: (sequence: Int, changes: Int) { (sequence, changesExcludingMoves) }
 
-    mutating func rotationSettingsChanged() { rotationRevision += 1 }
+    mutating func rotationSettingsChanged() { checkpoint.rotationRevision += 1 }
 
-    /// Random and daily shortcuts also have a preparation phase before their first apply.
-    mutating func beginUserChoice() { userChoices += 1 }
-    mutating func endUserChoice() { userChoices -= 1 }
+    func canReapply(since start: Checkpoint) -> Bool { checkpoint.sequence == start.sequence }
+
+    func canRotate(since start: Checkpoint) -> Bool {
+        !userIsChoosing && checkpoint.sequence == start.sequence && checkpoint.rotationRevision == start.rotationRevision
+    }
+
+    /// An apply already underway when the folder changed can still win by changing the desktop.
+    func canMoveWallpapers(since start: Checkpoint) -> Bool {
+        !userIsChoosing && checkpoint.sequence == start.sequence && checkpoint.changesExcludingMoves == start.changesExcludingMoves
+    }
 
     func allowsDaily(applyNewestAfter: Int?, pending: Bool) -> Bool {
         !userIsChoosing && (applyNewestAfter == lastSuccessfulPick || pending)
     }
 
+    /// Claim the target before waiting for the feed, a folder listing or a download.
     mutating func begin(_ target: Target, reason: Reason, generation: Int) -> Request {
-        sequence += 1
+        checkpoint.sequence += 1
         let request = Request(
-            sequence: sequence, target: target, reason: reason, generation: generation, rotationRevision: rotationRevision)
-        if reason == .user {
-            lastUserApply = sequence
-            beginUserChoice()
-        }
+            target: target, reason: reason, sequence: checkpoint.sequence, generation: generation,
+            rotationRevision: checkpoint.rotationRevision)
+        if reason == .user { userChoices += 1 }
         if let single = request.single {
-            displayPicks[single] = sequence
+            displayPicks[single] = request.sequence
         } else {
             displayPicks.removeAll()
         }
@@ -73,18 +78,18 @@ struct ApplyArbiter {
         case .daily:
             guard session == .active, autoChange, request.generation == generation else { return false }
         case .rotation:
-            guard session == .active, rotationEnabled, request.generation == generation, request.rotationRevision == rotationRevision
+            guard session == .active, rotationEnabled, request.generation == generation,
+                request.rotationRevision == checkpoint.rotationRevision
             else { return false }
         }
         if let single = request.single { return displayPicks[single] == request.sequence }
-        return sequence == request.sequence
+        return checkpoint.sequence == request.sequence
     }
 
     /// Called only when at least one display changed. Only a successful manual pick for all displays
     /// in the current feed can stand in for the daily image.
     mutating func recordChange(_ request: Request, generation: Int, mainSucceeded: Bool) -> Bool {
-        desktopChanges += 1
-        if request.reason != .folderMove { changesExcludingMoves += 1 }
+        if request.reason != .folderMove { checkpoint.changesExcludingMoves += 1 }
         guard request.reason == .user, request.target == .allScreens, request.generation == generation, mainSucceeded else { return false }
         lastSuccessfulPick = request.sequence
         return true
@@ -92,13 +97,11 @@ struct ApplyArbiter {
 
     mutating func finish(_ request: Request) {
         if let single = request.single, displayPicks[single] == request.sequence { displayPicks[single] = nil }
-        if request.reason == .user { endUserChoice() }
+        if request.reason == .user { userChoices -= 1 }
     }
 
-    func onlyOneRequest(since start: Int) -> Bool { sequence == start + 1 }
-
     mutating func invalidateAll() {
-        sequence += 1
+        checkpoint.sequence += 1
         displayPicks.removeAll()
     }
 }

@@ -50,6 +50,7 @@ struct RefreshQueue {
     private var networkReturned: Bool?
     var currentTask: Task<Void, Never>? { active?.task }
     var isRunning: Bool { active != nil }
+    func isCurrent(_ request: Request) -> Bool { active?.request === request }
 
     /// Only the first request starts work. Subsequent requests get the handle they actually joined.
     @discardableResult
@@ -71,7 +72,7 @@ struct RefreshQueue {
     }
 
     mutating func finish(_ request: Request) -> FollowUp {
-        guard active?.request === request else { return .superseded }
+        guard isCurrent(request) else { return .superseded }
         active = nil
         let next = pending
         pending = nil
@@ -96,5 +97,6 @@ struct RefreshQueue {
         active?.task.cancel()
         active = nil
         pending = nil
+        networkReturned = nil
     }
 }

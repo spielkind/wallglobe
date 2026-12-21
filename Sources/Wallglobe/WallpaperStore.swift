@@ -350,6 +350,7 @@ final class WallpaperStore {
         startupTask?.cancel()
         preparingSave?.cancel()
         refreshQueue.cancel()
+        fetching = false
         favoriteRecovery?.cancel()
         favoriteDownloads?.cancel()
         folderWork?.cancel()
@@ -394,6 +395,9 @@ final class WallpaperStore {
     private func resumeAutomaticWork() {
         retryFolder()
         guard sessionActive else { return }
+        // Sleep may have cancelled a pending Space or display update.
+        updateDisplays()
+        updateShownWallpapers()
         refresh(automatic: true)
         Task { await rotateIfDue() }
     }
@@ -403,7 +407,6 @@ final class WallpaperStore {
         favoriteDownloads = nil
         downloadPool.cancel(automaticOnly: true)
         if case .cancelled(let userRequest) = refreshQueue.pause(sessionInactive: events.session == .inactive) {
-            generation += 1  // drops the cancelled work's results
             fetching = false
             if let userRequest { enqueue(userRequest) }
         }
@@ -423,15 +426,23 @@ final class WallpaperStore {
         saveUnsavedLists()  // also when not due (no network needed)
         // Until the history is loaded, only runRefresh can decide whether an image needs a retry.
         if request.automatic && (!sessionActive || (!request.force && historyTask == nil && !isDue(now: .now))) { return request }
+        return submit(request)
+    }
+
+    @discardableResult
+    private func submit(_ request: RefreshQueue.Request) -> RefreshQueue.Request {
         let generation = generation
         return refreshQueue.enqueue(request) {
             Task {
                 await runRefresh(request, generation: generation)
+                let followUp = refreshQueue.finish(request)
                 guard generation == self.generation else { return }
-                switch refreshQueue.finish(request) {
+                switch followUp {
                 case .superseded: return
                 case .refresh(let next):
-                    enqueue(next)
+                    // Even when the first check made the second redundant, it must drain the queue.
+                    saveUnsavedLists()
+                    submit(next)
                     return
                 case .network(let usable):
                     networkCameBack(usable: usable)
@@ -440,8 +451,8 @@ final class WallpaperStore {
                 }
                 // Work that waited for the refresh: a due rotation and missing favorites.
                 guard request.wanted else { return }
-                await rotateIfDue()
-                scheduleMissingFavorites()
+                await rotateIfDue { request.wanted }
+                if request.wanted { scheduleMissingFavorites() }
             }
         }
     }
@@ -474,13 +485,13 @@ final class WallpaperStore {
 
     private func runRefresh(_ request: RefreshQueue.Request, generation: Int) async {
         await waitForLibrary()
-        guard generation == self.generation, !Task.isCancelled, request.wanted else { return }
+        guard generation == self.generation, !Task.isCancelled, request.wanted, !request.automatic || sessionActive else { return }
         let now = Date.now
         if !request.force, !isDue(now: now) { return }
         let previousAttempt = prefs.date(.lastAttempt)
         prefs.set(now, .lastAttempt)
         fetching = true
-        defer { if generation == self.generation { fetching = false } }
+        defer { if refreshQueue.isCurrent(request) { fetching = false } }
         // A second Spotlight fetch would pick different images instead of retrying the outstanding one.
         if request.automatic, pendingApply, !feedDue(now: now) {
             await applyDailyIfNeeded(request, generation: generation)
@@ -513,10 +524,10 @@ final class WallpaperStore {
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
             galleryState.selectRecent(selectedID, in: history)
             await applyDailyIfNeeded(request, generation: generation)
-            if generation == self.generation, changed || retention != .always { cleanUp() }
+            if !Task.isCancelled, generation == self.generation, changed || retention != .always { cleanUp() }
         } catch {
             // Without a network nothing was asked of the server: no 10-minute pause, the next event may retry
-            if WallpaperClient.isOffline(error), generation == self.generation,
+            if WallpaperClient.isOffline(error), refreshQueue.isCurrent(request),
                 prefs.date(.lastAttempt).map({ abs($0.timeIntervalSince(now)) < 1 }) == true
             {
                 if let previousAttempt { prefs.set(previousAttempt, .lastAttempt) } else { prefs.remove(.lastAttempt) }
@@ -535,7 +546,9 @@ final class WallpaperStore {
             applyArbiter.allowsDaily(applyNewestAfter: request.applyNewestAfter, pending: pendingApply)
         else { return }
         let images = perDisplay ? Plan.daily(available, count: desktop.screens.count) : [newest]
-        let outcome = await apply(images, reason: .daily, generation: generation, unchanged: { request.wanted })
+        let change = applyArbiter.begin(.allScreens, reason: .daily, generation: generation)
+        defer { applyArbiter.finish(change) }
+        let outcome = await apply(images, for: change, unchanged: { request.wanted })
         guard generation == self.generation, !Task.isCancelled, outcome == .applied else { return }
         prefs.set(newest.id, .autoAppliedID)
         prefs.set(Date.now, .lastRotation)
@@ -803,17 +816,23 @@ final class WallpaperStore {
 
     // MARK: Actions
 
-    func applyCurrent() {
-        guard let current else { return }
-        Task { await apply([current], reason: .user) }
-    }
+    func applyCurrent() { pickCurrent(for: .allScreens) }
 
     /// Sets the current image on one display – if it is still connected (the menu may have been open
     /// while displays changed).
     func applyCurrent(onDisplay display: Display) {
         updateDisplays()
-        guard let current, displays.contains(display) else { return }
-        Task { await apply([current], target: .screen(display.number), reason: .user) }
+        guard displays.contains(display) else { return }
+        pickCurrent(for: .screen(display.number))
+    }
+
+    private func pickCurrent(for target: ApplyArbiter.Target) {
+        guard !stopped, let current else { return }
+        let request = applyArbiter.begin(target, reason: .user, generation: generation)
+        Task {
+            defer { applyArbiter.finish(request) }
+            await apply([current], for: request)
+        }
     }
 
     /// A connected display: its stable key (see `Desktop.key`), its current number and a name for the menu.
@@ -844,15 +863,12 @@ final class WallpaperStore {
     /// The newest image of the day, on every display (or the days before on the others, see `perDisplay`).
     @discardableResult
     func applyNewest() async -> Bool {
-        guard !Task.isCancelled else { return false }
-        applyArbiter.beginUserChoice()
-        defer { applyArbiter.endUserChoice() }
-        let generation = generation, choice = applyArbiter.lastUserApply, changes = applyArbiter.desktopChanges
-        func stillWanted() -> Bool {
-            !Task.isCancelled && generation == self.generation && choice == applyArbiter.lastUserApply
-        }
+        guard !stopped, !Task.isCancelled else { return false }
+        let generation = generation
+        let request = applyArbiter.begin(.allScreens, reason: .user, generation: generation)
+        defer { applyArbiter.finish(request) }
         await waitForLibrary()
-        guard stillWanted() else { return false }
+        guard generation == self.generation, stillWanted(request) else { return false }
         if refreshQueue.isRunning {
             await waitForRefresh()
         } else if publishedHistory.isEmpty || feedDue(now: .now) {
@@ -860,19 +876,9 @@ final class WallpaperStore {
             await refreshAndWait(force: true, automatic: !publishedHistory.isEmpty)
         }
         let available = publishedHistory
-        guard stillWanted(), let newest = available.first else { return false }
-        let screens = desktop.screens
-        let images = perDisplay ? Plan.daily(available, count: screens.count) : [newest]
-        if changes != applyArbiter.desktopChanges, !screens.isEmpty,
-            screens.enumerated().allSatisfy({ i, screen in
-                guard let url = desktop.imageURL(for: screen) else { return false }
-                return ownFiles(of: images[i % images.count]).contains(url.standardizedFileURL)
-            })
-        {
-            focus(newest)
-            return true
-        }
-        guard await apply(images, reason: .user, anySize: feedDue(now: .now)) == .applied else { return false }
+        guard generation == self.generation, stillWanted(request), let newest = available.first else { return false }
+        let images = perDisplay ? Plan.daily(available, count: desktop.screens.count) : [newest]
+        guard await apply(images, for: request, anySize: feedDue(now: .now)) == .applied else { return false }
         focus(newest)
         return true
     }
@@ -880,26 +886,26 @@ final class WallpaperStore {
     /// A random image that is already downloaded – works offline. Falls back to the recent images.
     @discardableResult
     func applyRandom() async -> Bool {
-        applyArbiter.beginUserChoice()
-        defer { applyArbiter.endUserChoice() }
-        let started = applyArbiter.sequence
+        guard !stopped, !Task.isCancelled else { return false }
+        let request = applyArbiter.begin(.allScreens, reason: .user, generation: generation)
+        defer { applyArbiter.finish(request) }
         await waitForLibrary()
+        guard stillWanted(request) else { return false }
         let downloaded = await pool(.downloaded)
-        // Another image was set while the folder was being listed: that choice wins
-        guard applyArbiter.sequence == started else { return false }
+        guard stillWanted(request) else { return false }
         let picks = randomPicks(from: randomPool(downloaded: downloaded))
         guard !picks.isEmpty else { return false }
-        let result = await apply(picks, reason: .user, anySize: true)
+        let result = await apply(picks, for: request, anySize: true)
         if result == .applied {
             focus(picks[0])  // the preview follows
             return true
         }
         // Not downloaded and the network is away: a downloaded one instead – unless another image was
         // chosen meanwhile, which wins
-        guard result == .failed, applyArbiter.onlyOneRequest(since: started) else { return false }
+        guard result == .failed, stillWanted(request) else { return false }
         let offline = randomPicks(from: downloaded, preferring: [])
         guard !offline.isEmpty, offline.map(\.id) != picks.map(\.id),
-            await apply(offline, reason: .user, anySize: true) == .applied
+            await apply(offline, for: request, anySize: true) == .applied
         else { return false }
         focus(offline[0])
         return true
@@ -913,18 +919,17 @@ final class WallpaperStore {
             .filter { $0.isPublished(at: now) }
     }
 
-    private func rotateIfDue() async {
-        guard rotation > 0, sessionActive,
+    private func rotateIfDue(while wanted: @escaping @MainActor () -> Bool = { true }) async {
+        guard wanted(), rotation > 0, sessionActive,
             Plan.isRotationDue(last: prefs.date(.lastRotation), interval: TimeInterval(rotation * 60), now: .now)
         else { return }
         // Not while the new image of the day is being fetched or set – it has priority
         guard !refreshing, !isApplying, !applyArbiter.userIsChoosing else { return }
-        let checkpoint = applyArbiter.rotationCheckpoint, last = prefs.date(.lastRotation), generation = generation
+        let checkpoint = applyArbiter.checkpoint, last = prefs.date(.lastRotation), generation = generation
         // Downloaded images first: rotation then works offline and right after wake, before the network is back
         let (pool, downloadedIDs) = await listedPool(rotationPool)
         // Settings changed, an image was set or rotation ran while the folder was being listed: that wins
-        guard rotation > 0, sessionActive, !refreshing, !isApplying, !applyArbiter.userIsChoosing,
-            checkpoint == applyArbiter.rotationCheckpoint,
+        guard wanted(), rotation > 0, sessionActive, !refreshing, !isApplying, applyArbiter.canRotate(since: checkpoint),
             generation == self.generation, prefs.date(.lastRotation) == last,
             Plan.isRotationDue(last: last, interval: TimeInterval(rotation * 60), now: .now)
         else { return }
@@ -937,7 +942,9 @@ final class WallpaperStore {
         let picks = randomPicks(from: unseenDownloaded.count >= count ? downloaded : pool, preferring: Set(downloaded.map(\.id)))
         // Nothing new to show (e.g. a pool of one): leave the wallpaper and the clock alone
         guard !picks.isEmpty, !picks.allSatisfy({ onScreen.contains($0.id) }) else { return }
-        if await apply(picks, reason: .rotation, generation: generation, anySize: true) == .applied {
+        let request = applyArbiter.begin(.allScreens, reason: .rotation, generation: generation)
+        defer { applyArbiter.finish(request) }
+        if await apply(picks, for: request, anySize: true, unchanged: wanted) == .applied {
             prefs.set(Date.now, .lastRotation)
             focus(picks[0])
         }
@@ -1082,33 +1089,30 @@ final class WallpaperStore {
         case failed
     }
 
+    private func stillWanted(_ request: ApplyArbiter.Request) -> Bool {
+        guard !Task.isCancelled, !stopped else { return false }
+        return applyArbiter.isCurrent(
+            request, generation: generation, session: events.session, autoChange: autoChange, rotationEnabled: rotation > 0)
+    }
+
     /// Downloads (if needed) and sets the images: one on every screen, or one per screen in screen order
     /// (repeating if there are fewer images). A feed change invalidates only automatic requests.
     @discardableResult
     private func apply(
-        _ wallpapers: [Wallpaper], target: ApplyArbiter.Target = .allScreens, reason: ApplyArbiter.Reason, generation: Int? = nil,
+        _ wallpapers: [Wallpaper], for request: ApplyArbiter.Request,
         anySize: Bool = false, unchanged: (@MainActor () -> Bool)? = nil
     ) async -> ApplyResult {
-        guard !stopped, !Task.isCancelled, let first = wallpapers.first else { return .invalidated }
-        let request = applyArbiter.begin(target, reason: reason, generation: generation ?? self.generation)
+        guard stillWanted(request), let first = wallpapers.first else { return .invalidated }
+        let target = request.target, reason = request.reason
         applying += 1
-        defer {
-            applyArbiter.finish(request)
-            applying -= 1
-        }
+        defer { applying -= 1 }
         if dryRun { return .applied }  // no download, no desktop change
-        // Recheck after each download and after preparing any dimmed images.
-        func stillWanted() -> Bool {
-            guard !Task.isCancelled, !stopped else { return false }
-            return applyArbiter.isCurrent(
-                request, generation: self.generation, session: events.session, autoChange: autoChange, rotationEnabled: rotation > 0)
-        }
         // The first image (main display) is required; one for another display that fails to load just
         // leaves that display as it is
         var files: [URL?] = []
         for wallpaper in wallpapers {
             files.append(await ensureDownloaded(wallpaper, for: reason.automatic ? .automatic : .user, anySize: anySize))
-            guard stillWanted() else { return .invalidated }
+            guard stillWanted(request) else { return .invalidated }
         }
         guard files.first != nil, files[0] != nil else { return .failed }
         settingDesktop += 1
@@ -1117,7 +1121,7 @@ final class WallpaperStore {
         for file in files {
             if let file { shown.append(await desktopFile(for: file)) } else { shown.append(nil) }
         }
-        guard stillWanted() else { return .invalidated }
+        guard stillWanted(request) else { return .invalidated }
         // Checked right before the desktop changes (the download and the variants take time)
         if let unchanged, !unchanged() { return .invalidated }
         if !dimInDarkMode { shown = files }  // switched off while the variants were being made
@@ -1279,7 +1283,7 @@ final class WallpaperStore {
     private func reapply() async {
         if dryRun { return }
         guard autoChange || rotation > 0, sessionActive else { return }
-        let screenFiles = prefs.screenFiles, fallback = prefs.string(.appliedPath), sequence = applyArbiter.sequence
+        let screenFiles = prefs.screenFiles, fallback = prefs.string(.appliedPath), checkpoint = applyArbiter.checkpoint
         let wanted = Dictionary(
             desktop.screens.compactMap { screen in (screenFiles[screen.key] ?? fallback).map { (screen.key, URL(filePath: $0)) } },
             uniquingKeysWith: { first, _ in first })
@@ -1290,7 +1294,7 @@ final class WallpaperStore {
         let (managed, replaceable) = await ImageFileChecks.reapplyChecks(
             wanted: Set(wanted.values), shown: Set(shown.values), folders: [folder, defaultFolder], ownFolders: ownFolders)
         // Meanwhile an image may have been set, or the screens changed: that newer state wins
-        guard !Task.isCancelled, autoChange || rotation > 0, sessionActive, sequence == applyArbiter.sequence,
+        guard !Task.isCancelled, autoChange || rotation > 0, sessionActive, applyArbiter.canReapply(since: checkpoint),
             prefs.screenFiles == screenFiles, prefs.string(.appliedPath) == fallback
         else { return }
         // Only Wallglobe's own images in its folders – the stored paths could have been edited – and only on
@@ -1694,7 +1698,7 @@ final class WallpaperStore {
         let oldFolder = folder
         let oldScope = resolveFolder(keepingPrevious: true)
         folderRevision += 1
-        let revision = folderRevision, checkpoint = applyArbiter.folderCheckpoint
+        let revision = folderRevision, checkpoint = applyArbiter.checkpoint
         folderWork = Task {
             do {
                 // The access handed over by `resolveFolder` is never the one of the folder in use (chosen
@@ -1707,7 +1711,7 @@ final class WallpaperStore {
             // Another folder or image chosen meanwhile (or set automatically): that choice wins
             // An image being set right now ends first: if it got onto the desktop, it replaced what was shown
             await noApplyRunning()
-            guard revision == folderRevision, checkpoint == applyArbiter.folderCheckpoint else { return }
+            guard revision == folderRevision, applyArbiter.canMoveWallpapers(since: checkpoint) else { return }
             // Each screen keeps its image. One move at a time; a choice of the user in between ends it.
             // A picture set in System Settings meanwhile stays – also one set while a move downloads
             // (and no other folder chosen meanwhile, which moves the images itself)
@@ -1715,9 +1719,12 @@ final class WallpaperStore {
                 revision == folderRevision && desktop.imageURL(for: screens[i])?.standardizedFileURL == files[i]
             }
             @MainActor func move(_ wallpaper: Wallpaper, _ target: ApplyArbiter.Target, _ unchanged: @escaping @MainActor () -> Bool) async
-                -> ApplyResult
+                -> (result: ApplyResult, current: Bool)
             {
-                await apply([wallpaper], target: target, reason: .folderMove, anySize: true, unchanged: unchanged)
+                let request = applyArbiter.begin(target, reason: .folderMove, generation: generation)
+                defer { applyArbiter.finish(request) }
+                let result = await apply([wallpaper], for: request, anySize: true, unchanged: unchanged)
+                return (result, revision == folderRevision && stillWanted(request))
             }
             // The same image everywhere moves in one step – unless a screen got another picture or a display was
             // connected meanwhile (it would get the image, too): then the screens move one by one
@@ -1725,16 +1732,14 @@ final class WallpaperStore {
                 self.desktop.screens.map(\.key) == screens.map(\.key) && screens.indices.allSatisfy(stillShown)
             }
             if let first = shown.first ?? nil, shown.allSatisfy({ $0?.id == first.id }), all() {
-                let before = applyArbiter.sequence
-                let result = await move(first, .allScreens, all)
+                let attempt = await move(first, .allScreens, all)
                 // Stopped by a change on the desktop, not by a newer choice: one by one
-                guard result == .invalidated, applyArbiter.onlyOneRequest(since: before), revision == folderRevision else { return }
+                guard attempt.result == .invalidated, attempt.current else { return }
             }
             for (i, (screen, wallpaper)) in zip(screens, shown).enumerated() {
                 guard let wallpaper, stillShown(i) else { continue }
-                let before = applyArbiter.sequence
-                _ = await move(wallpaper, .screen(screen.number)) { stillShown(i) }
-                guard applyArbiter.onlyOneRequest(since: before), revision == folderRevision else { return }
+                let attempt = await move(wallpaper, .screen(screen.number)) { stillShown(i) }
+                guard attempt.current else { return }
             }
         }
     }
