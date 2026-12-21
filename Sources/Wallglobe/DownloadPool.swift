@@ -9,78 +9,60 @@ final class DownloadPool {
     }
 
     private struct Transfer {
-        let task: Task<URL?, Never>
+        let id: UUID
+        let task: Task<Void, Never>
         let automatic: Bool
-        let handoff: Handoff
-        var pinned: Bool
-        var previews = 0
-    }
+        var waiters: [UUID: CheckedContinuation<URL?, Never>]
 
-    /// Waiters keep this link even if the replacement finishes and leaves the pool first.
-    private final class Handoff {
-        var successor: Transfer?
+        func finish(with file: URL?) {
+            for waiter in waiters.values { waiter.resume(returning: file) }
+        }
     }
 
     private var running: [Key: Transfer] = [:]
 
     func file(for id: String, uhd: Bool, use: Use, fetch: @escaping @MainActor () async -> URL?) async -> URL? {
         let key: Key = uhd ? .uhd(id) : .hd(id)
-        var transfer = join(key, use: use, fetch: fetch)
-        while true {
-            let task = transfer.task, handoff = transfer.handoff
-            let file: URL?
-            if use == .preview {
-                file = await withTaskCancellationHandler {
-                    await task.value
-                } onCancel: {
-                    Task { @MainActor in self.previewLeft(key, handoff) }
+        let ticket = UUID()
+        let file: URL? = await withTaskCancellationHandler {
+            await withCheckedContinuation { waiter in
+                guard !Task.isCancelled else { return waiter.resume(returning: nil) }
+                if let current = running[key], use == .automatic || !current.automatic {
+                    running[key]?.waiters[ticket] = waiter
+                    return
                 }
-            } else {
-                file = await task.value
+                // A foreground transfer may use networks the background one cannot. Move the
+                // waiters now: the cancelled worker may finish much later than its replacement.
+                let replaced = running.removeValue(forKey: key)
+                replaced?.task.cancel()
+                let task = Task {
+                    let result = await fetch()
+                    guard running[key]?.id == ticket else { return }
+                    running.removeValue(forKey: key)?.finish(with: result)
+                }
+                var waiters = replaced?.waiters ?? [:]
+                waiters[ticket] = waiter
+                running[key] = Transfer(id: ticket, task: task, automatic: use == .automatic, waiters: waiters)
             }
-            if let file { return file }
-            guard !Task.isCancelled, let successor = handoff.successor else { return nil }
-            FileTestSeams.followingReplacement?()
-            transfer = successor
+        } onCancel: {
+            Task { @MainActor in self.withdraw(ticket, from: key) }
         }
+        return Task.isCancelled ? nil : file
     }
 
-    private func join(_ key: Key, use: Use, fetch: @escaping @MainActor () async -> URL?) -> Transfer {
-        var transfer: Transfer
-        if let current = running[key], !current.task.isCancelled, use == .automatic || !current.automatic {
-            transfer = current
-        } else {
-            // A foreground request may use networks that a background transfer cannot.
-            let replaced = running.removeValue(forKey: key)
-            replaced?.task.cancel()
-            let handoff = Handoff()
-            let task = Task {
-                defer { if running[key]?.handoff === handoff { running[key] = nil } }
-                return await fetch()
-            }
-            transfer = Transfer(task: task, automatic: use == .automatic, handoff: handoff, pinned: replaced?.pinned == true)
-            replaced?.handoff.successor = transfer
+    private func withdraw(_ ticket: UUID, from key: Key) {
+        guard let waiter = running[key]?.waiters.removeValue(forKey: ticket) else { return }
+        if running[key]?.waiters.isEmpty == true {
+            running.removeValue(forKey: key)?.task.cancel()
         }
-        if use == .preview { transfer.previews += 1 } else { transfer.pinned = true }
-        running[key] = transfer
-        return transfer
-    }
-
-    private func previewLeft(_ key: Key, _ handoff: Handoff) {
-        guard var transfer = running[key], transfer.handoff === handoff else { return }
-        transfer.previews -= 1
-        if transfer.previews == 0, !transfer.pinned {
-            running[key] = nil
-            transfer.task.cancel()
-        } else {
-            running[key] = transfer
-        }
+        waiter.resume(returning: nil)
     }
 
     func cancel(automaticOnly: Bool = false) {
         for (key, transfer) in running where !automaticOnly || transfer.automatic {
             running[key] = nil
             transfer.task.cancel()
+            transfer.finish(with: nil)
         }
     }
 }

@@ -1667,6 +1667,20 @@ extension TestSandbox {
         #expect(sandbox.desktop.changes == 0 && store.prefs.date(.lastRotation) == nil)
     }
 
+    @Test func cancellingTheLastShortcutReleasesTheMenuBeforeTheTransferReturns() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let service = ControlledService(feed: [sample("slow")])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        let daily = Task { await store.applyNewest() }
+        try #require(await eventually { service.started == 1 && store.isApplying })
+        daily.cancel()
+        try #require(await eventually { !store.isApplying && service.cancelled == 1 })
+        #expect(await !daily.value)
+        #expect(sandbox.desktop.changes == 0)
+    }
+
     @Test(arguments: [true, false])
     func interruptionWhileDownloadingLeavesTheDesktopUntouched(cancel: Bool) async throws {
         let sandbox = TestSandbox()

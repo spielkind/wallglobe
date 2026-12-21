@@ -20,6 +20,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Cancelling a refresh shortcut also stops its pending rotation from changing the desktop.
   Overlapping checks no longer skip a due rotation, and waking after unplugging a display
   takes the remaining screens into account.
+- Cancelling a wallpaper shortcut releases the menu without waiting for the network. A shared
+  download continues for anyone still waiting for it.
 
 ## [0.7.0] - 2026-12-21
 
