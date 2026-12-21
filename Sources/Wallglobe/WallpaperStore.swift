@@ -208,23 +208,7 @@ final class WallpaperStore {
     @ObservationIgnored var beforeDimmingBookkeeping: (() async -> Void)?
     @ObservationIgnored private var refreshQueue = RefreshQueue()
     @ObservationIgnored private var backoff = FeedBackoff()
-    /// A running download, shared by everyone who asks for the same image and size.
-    private struct Download {
-        let token: UUID
-        let task: Task<URL?, Never>
-        /// Started by background work: cancelled when the Mac goes to sleep, replaced when the user asks for it.
-        let automatic: Bool
-        /// Also wanted for something other than a preview (applying, a favorite, …).
-        var pinned: Bool
-        /// Previews waiting for it; when the last one is cancelled (the menu closed) and it isn't pinned, it stops.
-        var previewWaiters = 0
-        /// Set when the user's request replaced it: whoever waited for this one gets that one's result.
-        let handoff = Handoff()
-    }
-    private final class Handoff {
-        var successor: Download?
-    }
-    @ObservationIgnored private var downloads: [String: Download] = [:]
+    private let downloadPool = DownloadPool()
     @ObservationIgnored private var scopedFolder: URL?
     @ObservationIgnored private var scheduler: NSBackgroundActivityScheduler?
     @ObservationIgnored private var rotationScheduler: NSBackgroundActivityScheduler?
@@ -391,7 +375,7 @@ final class WallpaperStore {
         folderWork?.cancel()
         cleanupTask?.cancel()
         deletion?.cancel()
-        for download in downloads.values { download.task.cancel() }
+        downloadPool.cancel()
         Library.waitForPendingWrites()
         OwnedFiles.waitForPendingWrites()
     }
@@ -513,10 +497,7 @@ final class WallpaperStore {
         reapplyTask?.cancel()
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
-        for (key, download) in downloads where download.automatic {
-            downloads[key] = nil  // first, so nobody joins a download that is being cancelled
-            download.task.cancel()
-        }
+        downloadPool.cancel(automaticOnly: true)
         if case .cancelled(let userRequest) = refreshQueue.pause(sessionInactive: away.contains(.sessionInactive)) {
             generation += 1  // drops the cancelled work's results
             fetching = false
@@ -882,7 +863,7 @@ final class WallpaperStore {
             if let thumbnail = wallpaper.thumbnailURL {
                 data = try? await client.getImage(thumbnail, automatic: false)
             } else if download {
-                file = await previewCache.download(wallpaper.id) { await ensureDownloaded(wallpaper, forPreview: true) }
+                file = await previewCache.download(wallpaper.id) { await ensureDownloaded(wallpaper, for: .preview) }
             } else {
                 previewCache.waitForConsent(wallpaper.id)
                 return
@@ -1271,7 +1252,7 @@ final class WallpaperStore {
         // leaves that display as it is
         var files: [URL?] = []
         for wallpaper in wallpapers {
-            files.append(await ensureDownloaded(wallpaper, automatic: reason.automatic, anySize: anySize))
+            files.append(await ensureDownloaded(wallpaper, for: reason.automatic ? .automatic : .user, anySize: anySize))
             guard stillWanted() else { return .invalidated }
         }
         guard files.first != nil, files[0] != nil else { return .failed }
@@ -1575,13 +1556,12 @@ final class WallpaperStore {
             owned: ownedFiles.files)
         for favorite in favorites where missing.contains(favorite.id) {
             guard generation == self.generation, sessionActive, !Task.isCancelled else { return }
-            _ = await ensureDownloaded(favorite, automatic: true, quiet: true)
+            _ = await ensureDownloaded(favorite, for: .automatic, quiet: true)
         }
     }
 
-    /// `forPreview`: stops when the waiting preview is cancelled (the menu closed) and nothing else needs it.
     func ensureDownloaded(
-        _ wallpaper: Wallpaper, automatic: Bool = false, anySize: Bool = false, quiet: Bool = false, forPreview: Bool = false
+        _ wallpaper: Wallpaper, for use: DownloadPool.Use = .user, anySize: Bool = false, quiet: Bool = false
     ) async -> URL? {
         // Checked off the main actor, reserved meanwhile (see `reservedFileStates`)
         let uhd = uhd
@@ -1594,57 +1574,14 @@ final class WallpaperStore {
         if let cached, !cached.upgrade { return cached.url }
         let upgrade = cached?.upgrade == true
         // A cache lookup may have outlived the active session, before a download existed to cancel.
-        guard !stopped, !Task.isCancelled, !automatic || sessionActive else { return nil }
-        let key = "\(wallpaper.id)-\(uhd)"
-        var download: Download
-        // A cancelled download that hasn't ended yet is not joined
-        if let running = downloads[key], !running.task.isCancelled, automatic || !running.automatic {
-            download = running
-        } else {
-            // A background download may not use Low Data Mode or an expensive network and doesn't wait for
-            // one: the user's request replaces it – and takes over whatever else was waiting for it
-            let replaced = downloads.removeValue(forKey: key)
-            replaced?.task.cancel()
-            download = startDownload(wallpaper, key: key, uhd: uhd, upgrade: upgrade, automatic: automatic, quiet: quiet)
-            download.pinned = replaced?.pinned == true
-            replaced?.handoff.successor = download
+        guard !stopped, !Task.isCancelled, use != .automatic || sessionActive else { return nil }
+        let file = await downloadPool.file(for: wallpaper.id, uhd: uhd, use: use) { [generation] in
+            await self.download(wallpaper, uhd: uhd, upgrade: upgrade, automatic: use == .automatic, quiet: quiet, generation: generation)
         }
-        if forPreview { download.previewWaiters += 1 } else { download.pinned = true }
-        downloads[key] = download
-        while true {
-            let token = download.token, task = download.task
-            let file: URL?
-            if forPreview {
-                file = await withTaskCancellationHandler {
-                    await task.value
-                } onCancel: {
-                    Task { @MainActor in self.previewLeft(key, token) }
-                }
-            } else {
-                file = await task.value
-            }
-            if let file { return file }
-            // Replaced by the user's request meanwhile: that one brings the image
-            guard !Task.isCancelled, let successor = download.handoff.successor else { break }
-            FileTestSeams.followingReplacement?()
-            download = successor
-        }
+        if let file { return file }
         // 4K wanted but not available (offline): an HD copy on disk is better than nothing
         guard !Task.isCancelled else { return nil }
         return await reservedCachedFile(for: wallpaper, uhd: false)?.url
-    }
-
-    /// A preview stopped waiting for a download: the last one cancels it, unless something else needs it.
-    /// The entry goes first, so nobody joins a download that is being cancelled.
-    private func previewLeft(_ key: String, _ token: UUID) {
-        guard var download = downloads[key], download.token == token else { return }
-        download.previewWaiters -= 1
-        if download.previewWaiters <= 0, !download.pinned {
-            downloads[key] = nil
-            download.task.cancel()
-        } else {
-            downloads[key] = download
-        }
     }
 
     /// Something at an image's name that isn't a usable image – a file left half-written (e.g. by a drive
@@ -1661,65 +1598,61 @@ final class WallpaperStore {
         }
     }
 
-    private func startDownload(_ wallpaper: Wallpaper, key: String, uhd: Bool, upgrade: Bool, automatic: Bool, quiet: Bool) -> Download {
-        let generation = generation
-        let token = UUID()
-        let task = Task<URL?, Never> {
-            defer { if downloads[key]?.token == token { downloads[key] = nil } }
-            do {
-                // Already there (another request published it meanwhile): no network. Not downloaded again
-                // and again only to find the name taken.
-                let planned = folder.appending(path: wallpaper.fileName(uhd: uhd, upgrade: upgrade))
-                // An upgrade has its fallback in the original UHD slot, otherwise in the HD slot.
-                let fallback = folder.appending(path: wallpaper.fileName(uhd: upgrade))
-                let candidates = uhd && wallpaper.hasSizes ? [planned, fallback] : [planned]
-                let before = await reservedFileStates(candidates)
-                // Given up meanwhile (sleep, a preview whose menu closed): nothing is reported or written
-                guard !Task.isCancelled, !automatic || sessionActive else { return nil }
-                switch before[0] {
-                case .usable: return planned
-                case .blocked:
-                    reportBlocked(planned, user: !automatic)
-                    return nil
-                case .missing, .stale: break  // stale: looked at again once downloaded
-                }
-                let data: Data, gotUHD: Bool
-                let hasHD = before.dropFirst().first == .usable
-                do {
-                    (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic, allowHDFallback: !hasHD)
-                } catch {
-                    if hasHD, !Task.isCancelled, let hd = await reservedCachedFile(for: wallpaper, uhd: false) { return hd.url }
-                    throw error
-                }
-                if upgrade, !gotUHD, let copy = await reservedCachedFile(for: wallpaper, uhd: false) { return copy.url }
-                // Written to the current folder – it may change while downloading, or while it is looked at.
-                // Someone else's file, folder or link under that name is neither used nor overwritten.
-                var file: URL
-                var state: ImageFileChecks.FileState
-                repeat {
-                    file = folder.appending(path: wallpaper.fileName(uhd: gotUHD, upgrade: upgrade))
-                    state = await reservedFileStates([file], beforeCheck: FileTestSeams.beforePublicationCheck)[0]
-                    if Task.isCancelled { return nil }
-                } while state == .stale
-                switch state {
-                case .usable: return file
-                case .blocked:
-                    reportBlocked(file, user: !automatic)
-                    return nil
-                case .missing, .stale: break
-                }
-                guard try await writeOwned(file, { try await Desktop.writePartial(data, for: file) }) else { return nil }
-                log.notice("Downloaded \(wallpaper.source.rawValue, privacy: .public) image (\(data.count) bytes)")
-                return file
-            } catch {
-                // Background work stays quiet when the network is away (wake, Low Data Mode); it tries again later
-                if !quiet, !Task.isCancelled, generation == self.generation, !(automatic && WallpaperClient.isTransient(error)) {
-                    report(error, String(localized: "Download"))
-                }
+    private func download(
+        _ wallpaper: Wallpaper, uhd: Bool, upgrade: Bool, automatic: Bool, quiet: Bool, generation: Int
+    ) async -> URL? {
+        do {
+            // Already there (another request published it meanwhile): no network. Not downloaded again
+            // and again only to find the name taken.
+            let planned = folder.appending(path: wallpaper.fileName(uhd: uhd, upgrade: upgrade))
+            // An upgrade has its fallback in the original UHD slot, otherwise in the HD slot.
+            let fallback = folder.appending(path: wallpaper.fileName(uhd: upgrade))
+            let candidates = uhd && wallpaper.hasSizes ? [planned, fallback] : [planned]
+            let before = await reservedFileStates(candidates)
+            // Given up meanwhile (sleep, a preview whose menu closed): nothing is reported or written
+            guard !Task.isCancelled, !automatic || sessionActive else { return nil }
+            switch before[0] {
+            case .usable: return planned
+            case .blocked:
+                reportBlocked(planned, user: !automatic)
                 return nil
+            case .missing, .stale: break  // stale: looked at again once downloaded
             }
+            let data: Data, gotUHD: Bool
+            let hasHD = before.dropFirst().first == .usable
+            do {
+                (data, gotUHD) = try await client.download(wallpaper, uhd: uhd, automatic: automatic, allowHDFallback: !hasHD)
+            } catch {
+                if hasHD, !Task.isCancelled, let hd = await reservedCachedFile(for: wallpaper, uhd: false) { return hd.url }
+                throw error
+            }
+            if upgrade, !gotUHD, let copy = await reservedCachedFile(for: wallpaper, uhd: false) { return copy.url }
+            // Written to the current folder – it may change while downloading, or while it is looked at.
+            // Someone else's file, folder or link under that name is neither used nor overwritten.
+            var file: URL
+            var state: ImageFileChecks.FileState
+            repeat {
+                file = folder.appending(path: wallpaper.fileName(uhd: gotUHD, upgrade: upgrade))
+                state = await reservedFileStates([file], beforeCheck: FileTestSeams.beforePublicationCheck)[0]
+                if Task.isCancelled { return nil }
+            } while state == .stale
+            switch state {
+            case .usable: return file
+            case .blocked:
+                reportBlocked(file, user: !automatic)
+                return nil
+            case .missing, .stale: break
+            }
+            guard try await writeOwned(file, { try await Desktop.writePartial(data, for: file) }) else { return nil }
+            log.notice("Downloaded \(wallpaper.source.rawValue, privacy: .public) image (\(data.count) bytes)")
+            return file
+        } catch {
+            // Background work stays quiet when the network is away (wake, Low Data Mode); it tries again later
+            if !quiet, !Task.isCancelled, generation == self.generation, !(automatic && WallpaperClient.isTransient(error)) {
+                report(error, String(localized: "Download"))
+            }
+            return nil
         }
-        return Download(token: token, task: task, automatic: automatic, pinned: false)
     }
 
     /// The key of a file in `ownedFiles` (see `Desktop.canonicalPath`).

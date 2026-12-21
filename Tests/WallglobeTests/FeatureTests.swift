@@ -923,7 +923,7 @@ extension DownloadTests {
         let followed = Flag()
         let background = Task {
             await FileTestSeams.$followingReplacement.withValue({ followed.set() }) {
-                await store.ensureDownloaded(favorite, automatic: true)
+                await store.ensureDownloaded(favorite, for: .automatic)
             }
         }
         try #require(await eventually { service.started == 1 })

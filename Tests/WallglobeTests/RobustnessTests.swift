@@ -633,7 +633,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         defer { gate.open() }
         let download = Task {
             await FileTestSeams.$beforePublicationCheck.withValue({ await gate.wait() }) {
-                await store.ensureDownloaded(a, automatic: true)
+                await store.ensureDownloaded(a, for: .automatic)
             }
         }
         try #require(await eventually { gate.isWaiting })
