@@ -99,6 +99,20 @@ extension TestSandbox {
 }
 
 @Suite @MainActor struct ApplyTests {
+    @Test func aQueuedMenuPickCannotOvertakeANewerDailyShortcut() async throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        let old = sample("old"), today = sample("today", day: "2026-12-10")
+        sandbox.library.saveHistory([old], source: .bing, market: "de-DE")
+        let store = sandbox.store(feed: [today])
+        await store.waitForLibrary()
+        try #require(store.current?.id == old.id)
+        store.applyCurrent()
+        #expect(await store.applyNewest())
+        #expect(await eventually { !store.isApplying })
+        #expect(store.applied?.id == today.id && sandbox.desktop.changes == 1)
+    }
+
     @Test func aLateShareCannotReplaceTheNewerSelection() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -327,6 +341,20 @@ extension TestSandbox {
 }
 
 @Suite @MainActor struct RefreshTests {
+    @Test func aQueuedAutomaticCheckThatIsNoLongerDueStillFinishesTheRotation() async throws {
+        let sandbox = TestSandbox(defaults: ["rotation": 60])
+        defer { sandbox.remove() }
+        let image = sample("rotate")
+        try sandbox.download(image)
+        let service = ScriptedService(feed: [image])
+        let store = sandbox.store(client: service)
+        await store.waitForLibrary()
+        store.refresh(automatic: true)
+        await store.refreshAndWait(automatic: true)
+        #expect(await eventually { store.applied?.id == image.id })
+        #expect(service.fetches == 1)
+    }
+
     @Test func requestsDuringARefreshAreMergedIntoOneMore() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -637,6 +665,48 @@ extension TestSandbox {
 }
 
 @Suite @MainActor struct SystemEventTests {
+    @Test func sleepingDuringAnAutomaticCheckDoesNotUndoAManualPick() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let today = sample("today"), mine = sample("mine", day: "2026-12-08")
+        let service = ControlledService(feed: [today, mine])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        try #require(await eventually { service.started == 1 })
+        store.select(offset: 1)
+        store.applyCurrent()
+        try #require(await eventually { service.started == 2 })
+        sandbox.system.post(NSWorkspace.screensDidSleepNotification)
+        service.release(1)
+        service.release(2)
+        try #require(await eventually { !store.isApplying })
+        #expect(store.applied?.id == mine.id)
+        #expect(store.prefs.string(.autoAppliedID) == today.id)
+    }
+
+    @Test func wakingAfterDisconnectingADisplayRotatesOnlyPastImagesStillShown() async throws {
+        let sandbox = TestSandbox(defaults: ["perDisplay": true])
+        defer { sandbox.remove() }
+        let a = sample("main"), b = sample("side", day: "2026-12-08")
+        try sandbox.download(a)
+        try sandbox.download(b)
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let store = sandbox.store(feed: [a, b])
+        store.startWork()
+        await store.refreshAndWait()
+        try #require(await store.applyNewest())
+        try #require(store.isShown(a) && store.isShown(b))
+        store.rotation = 60
+        store.prefs.remove(.lastRotation)
+        sandbox.desktop.setScreens(["Main"])
+        sandbox.system.app.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        sandbox.system.post(NSWorkspace.screensDidSleepNotification)
+        sandbox.system.post(NSWorkspace.screensDidWakeNotification)
+        try #require(store.shownWallpapers.count == 1)
+        #expect(await eventually { store.applied?.id == b.id })
+    }
+
     @Test(arguments: [true, false])
     func startingPicksUpWhereTheLastRunEnded(openEarly: Bool) async throws {
         let sandbox = TestSandbox()
@@ -1580,6 +1650,21 @@ extension TestSandbox {
         gate.open()
         await #expect(throws: CancellationError.self) { try await check.value }
         #expect(sandbox.desktop.changes == 0 && service.downloads.isEmpty)
+    }
+
+    @Test func aRefreshCancelledDuringItsRotationCannotChangeTheDesktop() async throws {
+        let sandbox = TestSandbox(defaults: ["rotation": 60])
+        defer { sandbox.remove() }
+        let service = ControlledService(feed: [sample("rotate")])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        await store.waitForLibrary()
+        let check = Task { try await RefreshIntent.run(store) }
+        try #require(await eventually { service.started == 1 })
+        check.cancel()
+        service.release(1)
+        await #expect(throws: CancellationError.self) { try await check.value }
+        #expect(sandbox.desktop.changes == 0 && store.prefs.date(.lastRotation) == nil)
     }
 
     @Test(arguments: [true, false])

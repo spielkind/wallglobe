@@ -15,6 +15,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 - A late callback from a previous rotation schedule is ignored after the interval changes.
+- A later wallpaper choice wins even while a shortcut is still loading a feed or listing files.
+  Display sleep no longer causes a successful manual choice to be forgotten.
+- Cancelling a refresh shortcut also stops its pending rotation from changing the desktop.
+  Overlapping checks no longer skip a due rotation, and waking after unplugging a display
+  takes the remaining screens into account.
 
 ## [0.7.0] - 2026-12-21
 

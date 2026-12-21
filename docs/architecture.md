@@ -210,6 +210,9 @@ latest explicit `applyNewest` request supplies the marker for the last successfu
 Callers share the result. A shortcut can withdraw from a cancellation handler off the main actor,
 so joining and leaving update the caller count under the same lock. A new caller never revives
 an abandoned request. The store runs the fetch and acts on the queue's next step.
+An accepted successor still drains the queue if the first check made another fetch unnecessary.
+This preserves deferred network events, due rotation and favorite downloads. The active request's
+identity, not the feed generation, determines who may clear the loading indicator after cancellation.
 
 **The daily image and a user's choice.** `autoAppliedID` remembers a daily image already handled,
 including a pending one superseded by a successful manual choice for all displays. A failed choice
@@ -257,7 +260,9 @@ screens sleep or the session becomes inactive (fast user switching), `pauseAutom
 running automatic refresh and the downloads it started; a refresh the user asked for that waited behind
 it runs right away, except while another user is active. The three conditions are tracked separately;
 automatic checks and re-applying resume only once none of them holds any more (screens waking up while
-another user is active resume nothing). User-initiated downloads continue. A new image
+another user is active resume nothing). On return the store reads the displays and their current
+images before rotating: sleep can interrupt a pending display update. User-initiated downloads
+continue, and pausing a check does not make a manual choice belong to a different feed. A new image
 whose automatic download failed or was cancelled counts as due, so it is retried at the next
 opportunity (at most every 10 minutes) instead of the next day.
 
@@ -314,6 +319,10 @@ sequenceDiagram
     S->>S: appliedID (main screen), appliedPath, screenFiles, appliedFiles (last 16) · shownWallpapers · cleanUp()
     S->>A: finish(request) even on early exit
 ```
+
+Each manual action claims its target before queueing work or waiting for a feed or folder listing.
+The same request covers an offline fallback, so it cannot overtake a newer choice. A rotation
+triggered by a refresh checks that the refresh is still wanted before changing the desktop.
 
 `apply` takes a list of images: one for every screen, or one per screen in screen order (main screen
 first) for *Different image on each display* – the image of the day on the main screen and the days
@@ -445,10 +454,10 @@ against stale results after an `await`:
 |---|---|---|---|
 | `GalleryState.revision` | browsing, focusing a picture or switching collections | startup and saving a copy | restoring an old cursor or opening a save panel for an earlier choice |
 | `generation` | source or region changes | `runRefresh`, automatic `apply` | results of the old feed overwriting the new one |
-| `ApplyArbiter.sequence` and per-display picks | an `apply` starts | `apply`, *Random wallpaper* and reapplying | a slow request replacing a newer choice; manual picks on different displays are independent until a request for all displays supersedes them |
-| `ApplyArbiter.rotationCheckpoint`, `lastRotation` | rotation settings change or an image is requested or applied | rotation, after the folder listing | a rotation for old settings, or twice in one interval |
+| `ApplyArbiter.isCurrent` and `canReapply` | a request claims a target | preparing the choice, applying and reapplying | a slow request replacing a newer choice; picks on different displays are independent until a request for all displays supersedes them |
+| `ApplyArbiter.canRotate`, `lastRotation` | rotation settings change or an image is requested or applied | rotation, after the folder listing | a rotation for old settings, or twice in one interval |
 | `folderRevision` | the folder changes | moving images to a new folder | an earlier folder change re-applying its images |
-| `ApplyArbiter.folderCheckpoint` | a request starts or a request other than a folder move changes the desktop | moving images to a new folder | a folder move undoing a choice, even one already underway when the folder changed |
+| `ApplyArbiter.canMoveWallpapers` | a request starts or a request other than a folder move changes the desktop | moving images to a new folder | a folder move undoing a choice, even one already underway when the folder changed |
 | `dimmingRevision` | *Dim in Dark Mode* switched | after making the variants | an earlier switch's bookkeeping |
 | `RefreshQueue` request identity | a check starts, finishes or is cancelled | `RefreshQueue.finish` | a late completion clearing the next check |
 
