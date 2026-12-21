@@ -21,13 +21,16 @@ struct WallglobeApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let store: WallpaperStore = {
-        #if DEBUG
-            if let request = Snapshot.request { return Snapshot.makeStore(request) }
-            if UICheck.isRequested { return .temporary(name: "ui-check") }
+        #if WALLGLOBE_UI_TEST
+            return UITestHost.makeStore()
+        #else
+            #if DEBUG
+                if let request = Snapshot.request { return Snapshot.makeStore(request) }
+                if UICheck.isRequested { return .temporary(name: "ui-check") }
+            #endif
+            // A bare executable has no bundle identifier. Never use real settings or change the desktop there.
+            return Bundle.main.bundleIdentifier == nil ? .temporary(name: "unbundled") : .live()
         #endif
-        // A bare executable (`swift run`) has no bundle identifier and isn't the installed app: it runs on
-        // temporary settings and folders and never changes the desktop or the login item
-        return Bundle.main.bundleIdentifier == nil ? .temporary(name: "unbundled") : .live()
     }()
     private var statusItem: StatusItemController?
 
@@ -116,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if window == nil {
             let content = NSHostingController(rootView: MenuView { [weak self] in self?.showSettings() }.environment(store))
             let window = MenuWindow(contentViewController: content)
+            window.galleryStore = store
             window.title = "Wallglobe"
             // Shown on the current Space, also next to a full-screen app, instead of switching Spaces
             window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
@@ -144,6 +148,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 /// The reopen window closes with Esc, like the gallery panel.
 private final class MenuWindow: NSWindow {
+    weak var galleryStore: WallpaperStore?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isKeyWindow, galleryStore?.handleSaveShortcut(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func cancelOperation(_ sender: Any?) { close() }
 }
 

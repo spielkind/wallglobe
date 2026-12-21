@@ -3,5 +3,7 @@
 /build/
 /.swiftpm/
 *.xcodeproj/
+!Tests/UI/WallglobeUI.xcodeproj/
+Tests/UI/WallglobeUI.xcodeproj/project.xcworkspace/
 xcuserdata/
 DerivedData/

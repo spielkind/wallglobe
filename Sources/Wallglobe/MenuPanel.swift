@@ -14,6 +14,7 @@ final class MenuPanel: NSPanel {
     static let cornerRadius: CGFloat = 16
 
     private let controller: NSHostingController<AnyView>
+    weak var galleryStore: WallpaperStore?
     private var sizeObservation: NSKeyValueObservation?
     /// The menu bar icon's frame on screen the panel hangs from.
     private var anchor: NSRect = .zero
@@ -60,6 +61,11 @@ final class MenuPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isKeyWindow, galleryStore?.handleSaveShortcut(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
     /// Esc closes it, as it did the popover.
     override func cancelOperation(_ sender: Any?) {
         close()
@@ -87,5 +93,17 @@ final class MenuPanel: NSPanel {
         let x = min(max(anchor.midX - size.width / 2, screen.frame.minX + margin), screen.frame.maxX - margin - size.width)
         let frame = NSRect(x: x.rounded(), y: (top - size.height).rounded(), width: size.width, height: size.height)
         if frame != self.frame { setFrame(frame, display: isVisible) }
+    }
+}
+
+extension WallpaperStore {
+    /// A SwiftUI Menu only registers its items' key equivalents while it is open.
+    func handleSaveShortcut(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard flags == .command, event.charactersIgnoringModifiers?.lowercased() == "s", current != nil, holdingUI == 0 else {
+            return false
+        }
+        if !event.isARepeat { Task { await saveCopy() } }
+        return true
     }
 }
