@@ -9,7 +9,7 @@ final class GalleryUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
 
-        let icon = app.descendants(matching: .any)["gallery.status"]
+        let icon = app.statusItems["gallery.status"]
         XCTAssertTrue(icon.waitForExistence(timeout: 10))
         icon.click()
         let recent = app.staticTexts["Eye of the Sahara"]
@@ -27,7 +27,7 @@ final class GalleryUITests: XCTestCase {
         XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
 
         XCUIElement.perform(withKeyModifiers: .control) { icon.click() }
-        let settings = app.menuItems["Settings…"]
+        let settings = icon.menuItems["Settings…"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.click()
         let window = app.windows["Wallglobe Settings"]
@@ -44,5 +44,11 @@ final class GalleryUITests: XCTestCase {
         recent.click()
         XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
         XCTAssertTrue(recent.exists)
+
+        app.typeKey("s", modifierFlags: .command)
+        let cancel = app.buttons["Cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.click()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
     }
 }
