@@ -333,10 +333,10 @@ again by its display number right before applying (identical monitors may swap k
 its key is only used to remember the choice.
 
 `DownloadPool` shares a transfer by image ID and requested size. A foreground request replaces a
-background transfer, which cannot use Low Data Mode and does not wait for connectivity. A waiter
-keeps a link to the replacement even if that transfer finishes first. The old transfer cannot clear
-the replacement's entry. A preview-only download stops when its last preview leaves, unless applying
-the image or saving a favorite also needs it. Cancellation removes the entry before stopping the task.
+background transfer, which cannot use Low Data Mode and does not wait for connectivity. All waiting
+callers move to the replacement immediately; the old transfer cannot clear its entry. Each caller
+can stop waiting without blocking on the network or cancelling a transfer still needed by another
+caller. When the last one leaves, the pool removes the entry before stopping the task.
 
 File writes and
 reads of whole images run off the main actor (`Desktop.writePartial`, `Desktop.publish`, `Desktop.read`,

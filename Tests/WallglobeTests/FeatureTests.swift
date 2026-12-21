@@ -71,7 +71,7 @@ nonisolated final class GatedService: WallpaperService, @unchecked Sendable {
 /// transfer that takes a moment to end; a cancelled one then fails.
 nonisolated final class ControlledService: WallpaperService, @unchecked Sendable {
     private let lock = NSLock()
-    private var counts = (started: 0, cancelled: 0)
+    private var counts = (started: 0, cancelled: 0, finished: 0)
     private var released: Set<Int> = [], failed: Set<Int> = [], releasedAll = false
     private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
 
@@ -84,6 +84,7 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
 
     var started: Int { lock.withLock { counts.started } }
     var cancelled: Int { lock.withLock { counts.cancelled } }
+    var finished: Int { lock.withLock { counts.finished } }
 
     func release(_ number: Int) {
         lock.withLock {
@@ -116,6 +117,7 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
             counts.started += 1
             return counts.started
         }
+        defer { lock.withLock { counts.finished += 1 } }
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let go = lock.withLock {
@@ -920,22 +922,22 @@ extension DownloadTests {
         let service = ControlledService()
         defer { service.releaseAll() }
         let store = sandbox.store(client: service)
-        let followed = Flag()
+        let returned = Flag()
         let background = Task {
-            await FileTestSeams.$followingReplacement.withValue({ followed.set() }) {
-                await store.ensureDownloaded(favorite, for: .automatic)
-            }
+            defer { returned.set() }
+            return await store.ensureDownloaded(favorite, for: .automatic)
         }
         try #require(await eventually { service.started == 1 })
         let user = Task { await store.ensureDownloaded(favorite) }
         try #require(await eventually { service.started == 2 && service.cancelled == 1 }, "#2 replaces #1")
         if successorFirst {
             service.release(2)
-            try #require(await user.value != nil)
+            try #require(await eventually { returned.isSet }, "the waiter is independent of the cancelled worker")
             service.release(1)
         } else {
             service.release(1)
-            try #require(await eventually { followed.isSet })
+            try #require(await eventually { service.finished == 1 })
+            #expect(!returned.isSet)
             service.release(2)
         }
         let file = try #require(await user.value)

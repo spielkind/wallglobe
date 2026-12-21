@@ -4,6 +4,31 @@ import Testing
 @testable import Wallglobe
 
 @Suite @MainActor struct DownloadPoolTests {
+    @Test func aCancelledCallerLeavesImmediatelyWithoutStoppingTheOtherWaiter() async throws {
+        let pool = DownloadPool(), gate = Gate()
+        defer { gate.open() }
+        let file = URL(filePath: "/shared")
+        var left = false, joined = false
+        let first = Task {
+            defer { left = true }
+            return await pool.file(for: "image", uhd: true, use: .user) {
+                await gate.wait()
+                return Task.isCancelled ? nil : file
+            }
+        }
+        try #require(await eventually { gate.isWaiting })
+        let second = Task {
+            joined = true
+            return await pool.file(for: "image", uhd: true, use: .preview) { nil }
+        }
+        try #require(await eventually { joined })
+        first.cancel()
+        try #require(await eventually { left })
+        #expect(await first.value == nil)
+        gate.open()
+        #expect(await second.value == file)
+    }
+
     @Test func onlyMatchingImagesAndSizesJoinAnActiveTransfer() async throws {
         let pool = DownloadPool(), gate = Gate()
         defer { gate.open() }
@@ -31,24 +56,28 @@ import Testing
         #expect(await pool.file(for: "a", uhd: true, use: .user) { nil } == nil, "completed transfers are not cached")
     }
 
-    @Test func aSlowWaiterCanFollowAnAlreadyFinishedReplacement() async throws {
+    @Test func theReplacementDoesNotWaitForTheCancelledWorker() async throws {
         let pool = DownloadPool(), gate = Gate()
         defer { gate.open() }
         let expected = URL(filePath: "/user")
+        var oldFinished = false, returned = false
         let background = Task {
-            await pool.file(for: "a", uhd: true, use: .automatic) {
+            defer { returned = true }
+            return await pool.file(for: "a", uhd: true, use: .automatic) {
                 await gate.wait()
                 #expect(Task.isCancelled)
+                oldFinished = true
                 return nil
             }
         }
         try #require(await eventually { gate.isWaiting })
         var replacement: URL?
         let user = Task { replacement = await pool.file(for: "a", uhd: true, use: .user) { expected } }
-        try #require(await eventually { replacement == expected })
+        try #require(await eventually { replacement == expected && returned })
         await user.value
         gate.open()
         #expect(await background.value == expected)
+        #expect(await eventually { oldFinished })
     }
 
     @Test func sleepDropsBackgroundWorkWithoutCancellingTheForeground() async throws {
