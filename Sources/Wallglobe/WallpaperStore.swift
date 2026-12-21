@@ -118,7 +118,10 @@ final class WallpaperStore {
     private(set) var unsavedLists: Set<String> = []
     /// Kept until the lists are saved again – a successful refresh or apply doesn't clear it.
     var saveWarning: String? {
-        unsavedLists.isEmpty
+        if unsavedLists.contains(OwnedFiles.fileName) {
+            return String(localized: "The list of downloaded files couldn't be saved. Wallglobe will try again.")
+        }
+        return unsavedLists.isEmpty
             ? nil : String(localized: "Favorites or history couldn't be saved: changes may be lost when Wallglobe quits.")
     }
     private(set) var previews: [String: NSImage] = [:]
@@ -190,6 +193,7 @@ final class WallpaperStore {
     @ObservationIgnored private var desktopChanges = 0
     /// The last folder change's moving of the wallpapers (tests wait for it).
     @ObservationIgnored private(set) var folderWork: Task<Void, Never>?
+    @ObservationIgnored private var favoriteRecovery: Task<Void, Never>?
     /// The part of `desktopChanges` that moving the wallpapers to a new folder made (see `folderChanged`).
     @ObservationIgnored private var folderMoves = 0
     /// The sequence number of the last apply the user asked for.
@@ -286,6 +290,10 @@ final class WallpaperStore {
                 // (a late report of the previous feed's history, no longer in memory, is left out)
                 unsavedLists.insert(name)
             }
+        }
+        ownedFiles.onSave = { [weak self] saved in
+            guard let self else { return }
+            if saved { unsavedLists.remove(OwnedFiles.fileName) } else { unsavedLists.insert(OwnedFiles.fileName) }
         }
     }
 
@@ -600,7 +608,7 @@ final class WallpaperStore {
         history = Array(library.history(source: source, market: market).prefix(Self.historyLimit(source)))
         // The previous feed's history is no longer in memory to be saved again (it is fetched again when chosen)
         unsavedLists = unsavedLists.filter {
-            [Library.favoritesName, Library.archiveName, Library.historyName(source, market)].contains($0)
+            [Library.favoritesName, Library.archiveName, OwnedFiles.fileName, Library.historyName(source, market)].contains($0)
         }
         if collection == .recent { index = 0 }
         prunePreviews()
@@ -807,7 +815,7 @@ final class WallpaperStore {
                 return false
             }
         }
-        if isFavorite(wallpaper) != add { changeFavorite(wallpaper, add: add) }
+        if isFavorite(wallpaper) != add { return changeFavorite(wallpaper, add: add) }
         return true
     }
 
@@ -819,11 +827,16 @@ final class WallpaperStore {
         prunePreviews()
     }
 
-    private func changeFavorite(_ wallpaper: Wallpaper, add: Bool) {
+    @discardableResult
+    private func changeFavorite(_ wallpaper: Wallpaper, add: Bool) -> Bool {
+        let updated = add ? [wallpaper] + favorites : favorites.filter { $0.id != wallpaper.id }
+        guard library.saveFavorites(updated) else {
+            errorMessage = String(localized: "Favorites couldn't be changed. The list may be too large.")
+            return false
+        }
         if !add {
             let selected = current?.id
-            favorites.removeAll { $0.id == wallpaper.id }
-            library.favorites = favorites
+            favorites = updated
             if collection == .favorites {
                 if favorites.isEmpty {
                     collection = .recent
@@ -834,12 +847,12 @@ final class WallpaperStore {
             prunePreviews()
             cleanUp()
         } else {
-            favorites.insert(wallpaper, at: 0)
-            library.favorites = favorites
+            favorites = updated
             library.addToArchive([wallpaper])
             if collection == .favorites { index += 1 }  // stay on the image shown
             Task { _ = await ensureDownloaded(wallpaper) }
         }
+        return true
     }
 
     // MARK: Actions
@@ -1225,11 +1238,10 @@ final class WallpaperStore {
             library.saveHistory(history, source: source, market: market)
         }
         if unsavedLists.contains(Library.favoritesName), !library.favoritesUnreadable { library.favorites = favorites }
-        // With the current images, which a refused write may not have kept in memory either
         if unsavedLists.contains(Library.archiveName) {
-            library.readArchiveAgainIfUnreadable()
             library.archive = Library.merged(history, into: library.archive)
         }
+        if ownedFiles.needsRetry { Task { try? await ownedFiles.update { _ in } } }
     }
 
     /// After switching dimming: swaps Wallglobe's images on the desktop for their (un)dimmed variant.
@@ -1348,7 +1360,8 @@ final class WallpaperStore {
     /// The downloaded image – only a complete regular file, never a link or folder someone put there under
     /// that name – checked off the main thread (the folder may be on a network drive).
     private func cachedFileInBackground(for wallpaper: Wallpaper, uhd: Bool) async -> URL? {
-        await Self.firstCachedImage(cachedFileCandidates(for: wallpaper, uhd: uhd), owned: ownedFiles.files)
+        if isFavorite(wallpaper) { await favoriteRecovery?.value }
+        return await Self.firstCachedImage(cachedFileCandidates(for: wallpaper, uhd: uhd), owned: ownedFiles.files)
     }
 
     @concurrent
@@ -1428,6 +1441,7 @@ final class WallpaperStore {
         _ wallpaper: Wallpaper, automatic: Bool = false, anySize: Bool = false, quiet: Bool = false, forPreview: Bool = false
     ) async -> URL? {
         // Checked off the main actor, reserved meanwhile (see `reservedFileStates`)
+        if isFavorite(wallpaper) { await favoriteRecovery?.value }
         let uhd = uhd
         if anySize, let file = await reservedCachedFile(for: wallpaper, uhd: false) { return file }
         if let file = await reservedCachedFile(for: wallpaper, uhd: uhd) { return file }
@@ -1574,7 +1588,12 @@ final class WallpaperStore {
         do {
             try await ownedFiles.update { $0[path] = identity }
             // A copy instead of the temporary file itself (exFAT, FAT): recorded once it is complete on disk
-            if let copied = try await Desktop.publish(partial, to: file) { try? await ownedFiles.update { $0[path] = copied } }
+            if let copied = try await Desktop.publish(partial, to: file) {
+                // The file is already complete. Keep its new identity in memory and retry a failed flush.
+                do { try await ownedFiles.update { $0[path] = copied } } catch {
+                    log.error("Recording the published copy failed: \((error as NSError).code, privacy: .public)")
+                }
+            }
             publishedSinceScan.insert(path)
             return true
         } catch {
@@ -1826,6 +1845,7 @@ final class WallpaperStore {
         let folder = folder
         guard oldFolder.standardizedFileURL != folder.standardizedFileURL else { return }
         for name in Set(wallpapers.flatMap(\.fileNames)) {
+            guard Self.isSameFolder(folder, self.folder) else { return }
             let source = oldFolder.appending(path: name), target = folder.appending(path: name)
             // Checked and read off the main actor (either folder may be on a network drive), reserved meanwhile
             let keys = await reserve([source, target])
@@ -1833,7 +1853,7 @@ final class WallpaperStore {
                 await Self.fileStates([source, target], owned: ownedFiles.files) == [.usable, .missing]
                 ? try? await Desktop.read(source) : nil
             release(keys)
-            guard let data else { continue }
+            guard let data, Self.isSameFolder(folder, self.folder) else { continue }
             do {
                 _ = try await writeOwned(target) { try await Desktop.writePartial(data, for: target) }
             } catch { log.error("Copying to the new folder failed: \((error as NSError).code, privacy: .public)") }
@@ -1862,7 +1882,14 @@ final class WallpaperStore {
     /// The custom folder couldn't be opened earlier: tries again (a volume was mounted, the Mac woke up).
     private func retryFolder() {
         guard folderWarning != nil, hasCustomFolder else { return }
+        let previous = folder
         resolveFolder()
+        guard folderWarning == nil, !Self.isSameFolder(previous, folder), !favorites.isEmpty else { return }
+        let revision = folderRevision
+        favoriteRecovery = Task {
+            guard revision == folderRevision else { return }
+            await copyImages(of: favorites, from: previous)
+        }
     }
 
     /// `keepingPrevious`: the previous folder stays accessible; the caller stops the returned scope, which is

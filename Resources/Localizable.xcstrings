@@ -291,6 +291,16 @@
         }
       }
     },
+    "Favorites couldn't be changed. The list may be too large.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Favoriten konnten nicht geändert werden. Die Liste ist möglicherweise zu groß."
+          }
+        }
+      }
+    },
     "Favorites or history couldn't be saved: changes may be lost when Wallglobe quits.": {
       "localizations": {
         "de": {
@@ -967,6 +977,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Auf den gewählten Ordner kann nicht zugegriffen werden – ~/Bilder/Wallglobe wird verwendet. Wähle ihn erneut aus oder setze ihn zurück."
+          }
+        }
+      }
+    },
+    "The list of downloaded files couldn't be saved. Wallglobe will try again.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Liste geladener Dateien konnte nicht gesichert werden. Wallglobe versucht es erneut."
           }
         }
       }

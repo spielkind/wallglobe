@@ -27,6 +27,8 @@ final class Library {
 
     /// The archive is read once and then kept in memory (it is consulted on every random pick and lookup).
     private var archiveCache: [Wallpaper]?
+    /// Additions refused before a write could even be queued, including images of a previous feed.
+    private var pendingArchive: [Wallpaper] = []
     /// Names of the files whose last read failed although they exist.
     private var unreadable: Set<String> = []
     /// Favorites this version doesn't accept: kept in the file, never shown (see `StoredList.retained`).
@@ -151,7 +153,12 @@ final class Library {
 
     var favorites: [Wallpaper] {
         get { read(directory.appending(path: Self.favoritesName)) ?? [] }
-        set { write(newValue, to: directory.appending(path: Self.favoritesName)) }
+        set { saveFavorites(newValue) }
+    }
+
+    @discardableResult
+    func saveFavorites(_ items: [Wallpaper]) -> Bool {
+        write(items, to: directory.appending(path: Self.favoritesName))
     }
 
     /// The favorites file exists but its last read failed: changes can't be saved until it is read again.
@@ -173,25 +180,25 @@ final class Library {
     var archive: [Wallpaper] {
         get {
             if let archiveCache { return archiveCache }
-            guard let archive = read(directory.appending(path: Self.archiveName)) else { return [] }  // try again later
-            let limited = Array(archive.prefix(Self.archiveLimit))
-            archiveCache = limited
+            guard let archive = read(directory.appending(path: Self.archiveName)) else { return pendingArchive }
+            let limited = pendingArchive.isEmpty ? Array(archive.prefix(Self.archiveLimit)) : Self.merged(pendingArchive, into: archive)
+            if !unreadable.contains(Self.archiveName) { archiveCache = limited }
             return limited
         }
         set {
-            if write(newValue, to: directory.appending(path: Self.archiveName)) { archiveCache = newValue }
+            if write(newValue, to: directory.appending(path: Self.archiveName)) {
+                archiveCache = newValue
+                pendingArchive = []
+            } else {
+                pendingArchive = Self.merged(newValue, into: pendingArchive)
+                archiveCache = nil
+            }
         }
     }
 
     /// The file's last read failed (or couldn't keep its copy of entries this version doesn't accept): it
     /// isn't written until it is read again.
     func isUnreadable(_ name: String) -> Bool { unreadable.contains(name) }
-
-    /// After a read that couldn't keep its copy of entries this version doesn't accept (`unreadable`): read
-    /// again on the next access, which may succeed now – the cache would otherwise keep it refused.
-    func readArchiveAgainIfUnreadable() {
-        if unreadable.contains(Self.archiveName) { archiveCache = nil }
-    }
 
     /// Adds images to the archive (newest day first, one entry per image, limited in size). An image
     /// already archived keeps its entry – Spotlight repeats images on later days, but the downloaded
@@ -374,6 +381,11 @@ final class Library {
             log.error("Encoding \(name, privacy: .public) failed")
             return refused()
         }
+        // Include retained entries and JSON escaping: never publish a list our own reader would set aside.
+        guard data.count <= Self.maxFileBytes else {
+            log.error("Not saving \(name, privacy: .public): list exceeds the read limit")
+            return refused()
+        }
         Self.io.async {
             do {
                 try DurableFile.write(data, to: url)
@@ -403,6 +415,9 @@ final class OwnedFiles {
     private(set) var files: [String: String] = [:]
     /// The file exists but couldn't be read: what is in memory may be incomplete.
     private(set) var isUnreadable = false
+    private(set) var needsRetry = false
+    private var revision = 0
+    var onSave: (@MainActor (Bool) -> Void)?
 
     /// Reads the file. Entries earlier versions kept in UserDefaults are taken over once, then removed there.
     init(directory: URL, migrating prefs: Preferences) {
@@ -415,7 +430,7 @@ final class OwnedFiles {
         guard prefs.has(.ownedFiles) else { return }
         files = prefs.dictionary(.ownedFiles).merging(stored) { $1 }
         do {
-            if files != stored { try Self.queue.sync { [url, files] in try DurableFile.write(JSONEncoder().encode(files), to: url) } }
+            if files != stored { try Self.queue.sync { [url, files] in try DurableFile.write(Self.encoded(files), to: url) } }
             prefs.remove(.ownedFiles)
         } catch {
             log.error("Saving \(Self.fileName, privacy: .public) failed: \((error as NSError).code, privacy: .public)")
@@ -439,9 +454,18 @@ final class OwnedFiles {
         }
         var changed = files
         change(&changed)
-        guard changed != files else { return }
+        guard changed != files || needsRetry else { return }
+        let data = try Self.encoded(changed)
         files = changed
-        let data = try JSONEncoder().encode(changed)
+        revision += 1
+        let attempt = revision
+        var saved = false
+        defer {
+            if attempt == revision {
+                needsRetry = !saved
+                onSave?(saved)
+            }
+        }
         // Queued right here, on the main actor: the files are written in the order of the changes
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             Self.queue.async { [url] in
@@ -454,6 +478,13 @@ final class OwnedFiles {
                 }
             }
         }
+        saved = true
+    }
+
+    nonisolated private static func encoded(_ files: [String: String]) throws -> Data {
+        let data = try JSONEncoder().encode(files)
+        guard data.count <= Library.maxFileBytes else { throw CocoaError(.fileWriteOutOfSpace) }
+        return data
     }
 
     /// No file: empty. `nil`: the file exists but couldn't be read.

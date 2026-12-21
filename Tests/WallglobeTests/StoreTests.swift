@@ -896,15 +896,23 @@ extension TestSandbox {
         let custom = sandbox.directory.appending(path: "Volume", directoryHint: .isDirectory)
         let data = try bookmark(custom)
         sandbox.defaults.set(Data("not a bookmark".utf8), forKey: "folderBookmark")
-        let store = sandbox.store()
+        let service = ScriptedService(image: try testJPEG())
+        let store = sandbox.store(client: service)
         store.startWork()
         #expect(store.folderWarning != nil && WallpaperStore.isSameFolder(store.folder, sandbox.folder))
+        let favorite = sample("offline")
+        try #require(await store.addFavorite(favorite))
+        let count = service.downloads.count
+        service.failDownload(of: favorite, with: URLError(.notConnectedToInternet))
 
         // The volume is mounted (here: the bookmark works again)
         store.prefs.set(data, .folderBookmark)
         sandbox.system.post(NSWorkspace.didMountNotification)
         #expect(await eventually { store.folderWarning == nil })
         #expect(WallpaperStore.isSameFolder(store.folder, custom))
+        let copy = try #require(await store.ensureDownloaded(favorite, anySize: true))
+        #expect(WallpaperStore.isSameFolder(copy.deletingLastPathComponent(), custom))
+        #expect(service.downloads.count == count && sandbox.desktop.changes == 0)
         #expect(WallpaperStore.isSameFolder(URL(filePath: "/a/b/"), URL(filePath: "/a/b")) && !WallpaperStore.isSameFolder(nil, custom))
     }
 }
