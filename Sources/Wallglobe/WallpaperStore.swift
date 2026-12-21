@@ -6,10 +6,7 @@ import Synchronization
 /// Persistence lives in `Preferences` and `Library`, decisions without side effects in `Plan`.
 @Observable
 final class WallpaperStore {
-    enum Collection: String, CaseIterable, Identifiable {
-        case recent, favorites
-        var id: String { rawValue }
-    }
+    typealias Collection = GalleryState.Collection
 
     /// What rotation picks from.
     enum RotationPool: String, CaseIterable, Identifiable {
@@ -109,17 +106,7 @@ final class WallpaperStore {
     private(set) var favorites: [Wallpaper] = [] {
         didSet { storageRevision += 1 }
     }
-    /// What the gallery shows.
-    var collection: Collection = .recent {
-        didSet {
-            if collection != oldValue { index = 0; navigationRevision += 1 }
-            outside = nil
-        }
-    }
-    private(set) var index = 0
-    /// An image shown in the gallery that is in neither list (a random pick from the archive); browsing
-    /// goes back into the list.
-    private(set) var outside: Wallpaper?
+    private var galleryState = GalleryState()
     /// The image Wallglobe last put on the main display (it may have been changed in System Settings since).
     private(set) var applied: Wallpaper?
     private(set) var errorMessage: String?
@@ -173,10 +160,16 @@ final class WallpaperStore {
     var isApplying: Bool { applying > 0 }
     var busy: Bool { refreshing || applying > 0 }
 
-    var gallery: [Wallpaper] { collection == .favorites ? favorites : history }
-    var current: Wallpaper? { outside ?? (gallery.indices.contains(index) ? gallery[index] : nil) }
-    var canShowOlder: Bool { outside != nil ? !gallery.isEmpty : index < gallery.count - 1 }
-    var canShowNewer: Bool { outside == nil && index > 0 }
+    var collection: Collection {
+        get { galleryState.collection }
+        set { galleryState.collection = newValue }
+    }
+    var index: Int { galleryState.index }
+    var outside: Wallpaper? { galleryState.outside }
+    var gallery: [Wallpaper] { galleryState.items(history: history, favorites: favorites) }
+    var current: Wallpaper? { galleryState.current(in: gallery) }
+    var canShowOlder: Bool { galleryState.canShowOlder(in: gallery) }
+    var canShowNewer: Bool { galleryState.canShowNewer }
     /// The connected displays, main display first – updated when displays come and go.
     private(set) var displays: [Display] = []
     var hasMultipleDisplays: Bool { displays.count > 1 }
@@ -222,7 +215,6 @@ final class WallpaperStore {
     @ObservationIgnored private var lastUserApply = 0
     @ObservationIgnored private var lastSuccessfulPick = 0
     @ObservationIgnored private var userChoices = 0
-    @ObservationIgnored private var navigationRevision = 0
     /// Bumped when the rotation settings change, so that a slow rotation for the old settings is dropped.
     @ObservationIgnored private var rotationRevision = 0
     /// Bumped when dimming is switched, so that a slow switch can't undo a later one.
@@ -381,7 +373,7 @@ final class WallpaperStore {
         observeSystem()
         scheduleChecks()
         scheduleRotation()
-        startupTask = Task { [generation, historyTask, navigationRevision] in
+        startupTask = Task { [generation, historyTask, navigation = galleryState.revision] in
             await historyTask?.value
             let stored = await library.allHistories()
             guard !stopped else { return }
@@ -389,11 +381,7 @@ final class WallpaperStore {
             library.addToArchive((stored ?? []) + favorites)
             if generation == self.generation {
                 applied = prefs.string(.appliedID).flatMap(wallpaper(withID:))
-                if collection == .recent, navigationRevision == self.navigationRevision,
-                    let id = applied?.id, let i = history.firstIndex(where: { $0.id == id })
-                {
-                    index = i
-                }
+                galleryState.restore(applied?.id, in: history, ifUnchangedSince: navigation)
                 updateShownWallpapers()
             }
             startupTask = nil
@@ -709,7 +697,7 @@ final class WallpaperStore {
             prunePreviews()
             errorMessage = nil
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
-            if collection == .recent { index = selectedID.flatMap { id in history.firstIndex { $0.id == id } } ?? 0 }
+            galleryState.selectRecent(selectedID, in: history)
             await applyDailyIfNeeded(request, generation: generation)
             if generation == self.generation, changed || retention != .always { cleanUp() }
         } catch {
@@ -737,7 +725,7 @@ final class WallpaperStore {
         guard generation == self.generation, !Task.isCancelled, outcome == .applied else { return }
         prefs.set(newest.id, .autoAppliedID)
         prefs.set(Date.now, .lastRotation)
-        if collection == .recent { index = history.firstIndex { $0.id == newest.id } ?? 0 }
+        galleryState.selectRecent(newest.id, in: history)
     }
 
     /// A minimum interval for the existing scheduler and wake events, not an extra timer.
@@ -823,7 +811,7 @@ final class WallpaperStore {
         unsavedLists = unsavedLists.filter {
             [Library.favoritesName, Library.archiveName, OwnedFiles.fileName, Library.historyName(source, market)].contains($0)
         }
-        if collection == .recent { index = 0 }
+        galleryState.selectRecent(nil, in: history)
         prunePreviews()
         refresh(force: true, applyNewest: true)
     }
@@ -874,33 +862,16 @@ final class WallpaperStore {
     // MARK: Gallery
 
     func select(offset: Int) {
-        navigationRevision += 1
-        if outside != nil {
-            outside = nil  // back into the list, at the image shown before
-            return
-        }
-        index = min(max(index + offset, 0), max(gallery.count - 1, 0))
+        galleryState.select(offset: offset, in: gallery)
     }
 
     /// Shows an image in the gallery: in the list it belongs to, or on its own if it is in none.
     func focus(_ wallpaper: Wallpaper) {
-        navigationRevision += 1
-        if let i = gallery.firstIndex(where: { $0.id == wallpaper.id }) {
-            outside = nil
-            index = i
-        } else if let i = history.firstIndex(where: { $0.id == wallpaper.id }) {
-            collection = .recent
-            index = i
-        } else if let i = favorites.firstIndex(where: { $0.id == wallpaper.id }) {
-            collection = .favorites
-            index = i
-        } else {
-            outside = wallpaper
-        }
+        galleryState.focus(wallpaper, history: history, favorites: favorites)
     }
 
     func show(_ collection: Collection) {
-        self.collection = collection == .favorites && favorites.isEmpty ? .recent : collection
+        galleryState.show(collection, hasFavorites: !favorites.isEmpty)
     }
 
     /// Whether the image is on every screen right now (it may have been changed in System Settings).
@@ -1072,9 +1043,7 @@ final class WallpaperStore {
 
     private func installFavorites(_ stored: [Wallpaper]) {
         favorites = stored
-        if collection == .favorites {
-            if favorites.isEmpty { collection = .recent } else { index = min(index, favorites.count - 1) }
-        }
+        galleryState.updateFavorites(favorites)
         prunePreviews()
     }
 
@@ -1088,19 +1057,13 @@ final class WallpaperStore {
         if !add {
             let selected = current?.id
             favorites = updated
-            if collection == .favorites {
-                if favorites.isEmpty {
-                    collection = .recent
-                } else {
-                    index = min(selected.flatMap { id in favorites.firstIndex { $0.id == id } } ?? index, favorites.count - 1)
-                }
-            }
+            galleryState.updateFavorites(favorites, keeping: selected)
             prunePreviews()
             cleanUp()
         } else {
             favorites = updated
             library.addToArchive([wallpaper])
-            if collection == .favorites { index += 1 }  // stay on the image shown
+            galleryState.favoriteAdded()
             Task { _ = await ensureDownloaded(wallpaper) }
         }
         return true
@@ -1302,9 +1265,9 @@ final class WallpaperStore {
     }
 
     func saveCopy() async {
-        let revision = navigationRevision
+        let revision = galleryState.revision
         guard !Task.isCancelled, let current, let file = await ensureDownloaded(current),
-            !Task.isCancelled, revision == navigationRevision, current.id == self.current?.id
+            !Task.isCancelled, revision == galleryState.revision, current.id == self.current?.id
         else { return }
         guard let target = await system.saveLocation("\(current.day) \(current.title).jpg", hold) else { return }
         guard target.resolvingSymlinksInPath().standardizedFileURL != file.resolvingSymlinksInPath().standardizedFileURL else {

@@ -1,0 +1,81 @@
+/// A cursor over the store's lists. Only explicit navigation invalidates a pending restore or save.
+struct GalleryState {
+    enum Collection: String, CaseIterable, Identifiable {
+        case recent, favorites
+        var id: String { rawValue }
+    }
+
+    var collection: Collection = .recent {
+        didSet {
+            if collection != oldValue { index = 0; revision += 1 }
+            outside = nil
+        }
+    }
+    private(set) var index = 0
+    /// An archive pick leaves the cursor at the image to return to.
+    private(set) var outside: Wallpaper?
+    private(set) var revision = 0
+
+    func items(history: [Wallpaper], favorites: [Wallpaper]) -> [Wallpaper] {
+        collection == .favorites ? favorites : history
+    }
+
+    func current(in items: [Wallpaper]) -> Wallpaper? {
+        outside ?? (items.indices.contains(index) ? items[index] : nil)
+    }
+
+    func canShowOlder(in items: [Wallpaper]) -> Bool { outside != nil ? !items.isEmpty : index < items.count - 1 }
+    var canShowNewer: Bool { outside == nil && index > 0 }
+
+    mutating func select(offset: Int, in items: [Wallpaper]) {
+        revision += 1
+        if outside != nil {
+            outside = nil
+            return
+        }
+        index = min(max(index + offset, 0), max(items.count - 1, 0))
+    }
+
+    mutating func focus(_ wallpaper: Wallpaper, history: [Wallpaper], favorites: [Wallpaper]) {
+        revision += 1
+        if let i = items(history: history, favorites: favorites).firstIndex(where: { $0.id == wallpaper.id }) {
+            outside = nil
+            index = i
+        } else if let i = history.firstIndex(where: { $0.id == wallpaper.id }) {
+            collection = .recent
+            index = i
+        } else if let i = favorites.firstIndex(where: { $0.id == wallpaper.id }) {
+            collection = .favorites
+            index = i
+        } else {
+            outside = wallpaper
+        }
+    }
+
+    mutating func show(_ requested: Collection, hasFavorites: Bool) {
+        collection = requested == .favorites && !hasFavorites ? .recent : requested
+    }
+
+    mutating func restore(_ id: String?, in history: [Wallpaper], ifUnchangedSince start: Int) {
+        guard revision == start, collection == .recent, let id, let i = history.firstIndex(where: { $0.id == id }) else { return }
+        index = i
+    }
+
+    mutating func selectRecent(_ id: String?, in history: [Wallpaper]) {
+        guard collection == .recent else { return }
+        index = id.flatMap { id in history.firstIndex { $0.id == id } } ?? 0
+    }
+
+    mutating func favoriteAdded() {
+        if collection == .favorites { index += 1 }
+    }
+
+    mutating func updateFavorites(_ favorites: [Wallpaper], keeping id: String? = nil) {
+        guard collection == .favorites else { return }
+        if favorites.isEmpty {
+            collection = .recent
+        } else {
+            index = min(id.flatMap { id in favorites.firstIndex { $0.id == id } } ?? index, favorites.count - 1)
+        }
+    }
+}
