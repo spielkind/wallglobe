@@ -41,11 +41,12 @@ swift run Wallglobe --ui-check           # debug builds: open the settings windo
 swift scripts/make-banner.swift <jpeg>   # README banner from a photo and the app icon
 scripts/strings.sh                       # add new UI texts to Resources/Localizable.xcstrings
 scripts/build.sh install                 # build the .app, sign ad hoc, install and start it
-scripts/verify-app.sh <app or zip>       # check a built app or release zip (build.sh runs it too)
+ARCHS="$(uname -m)" scripts/verify-app.sh build/app.noindex/Wallglobe.app  # local native build
+scripts/verify-app.sh <release.zip>      # release zips must contain both architectures
 uvx pre-commit@4.7.0 install             # gitleaks, typos, swift-format, actionlint, zizmor, shellcheck, …
 ```
 
-Code style is checked with `swift format lint --strict --recursive Sources Tests`
+Code style is checked with `swift format lint --strict --recursive Sources Tests Package.swift`
 (`swift format --in-place --recursive Sources Tests` fixes most issues).
 
 Texts are in English in the code and translated in `Resources/Localizable.xcstrings` (English,
@@ -102,6 +103,11 @@ in `.github/workflows/ci.yml` (`MIN`, currently 91 %). Keep it one to two points
 (92.09 % for 0.6.0), so that small changes in how lines are counted don't fail the build, and raise it
 when coverage goes up. What stays uncovered is mostly what only works in the running app: opening Finder
 or the browser, the system's network monitor and setting the real desktop.
+
+For pull requests, the macOS runner also uploads `screenshots-<commit>-<attempt>` with light and dark
+captures of the real panel and settings, made with two local NASA samples. Inspect these instead of running
+a second copy on a Mac with a menu bar manager. With Swift 6.4 you can stress a specific Swift Testing
+case locally, e.g. `swift test --filter onlyOverlappingDisplayPicks --maximum-repetitions 5 --repeat-until fail`.
 
 Locally, with either build system (the test bundle is `.build/debug/WallglobePackageTests.xctest` with the
 native one, `.build/out/Products/Debug/WallglobeTests.xctest` with Swift Build):
@@ -169,9 +175,10 @@ git push origin vX.Y.Z
 
 Before tagging, check by hand on a Mac what the tests can't (the App Sandbox and real drives): with the
 release build installed (`scripts/build.sh install`), choose a folder on an external drive – an APFS one and
-an exFAT or FAT USB stick – with *Keep downloaded images* off. Set a few images, switch back to the newest
-and check that the older ones are cleaned up there, and that a file of your own with one of Wallglobe's
-names next to them stays untouched.
+an exFAT or FAT USB stick – in an isolated test account. With *Always* selected, download a favorite
+that was never set and is no longer in any feed history. Remove its star and preview *Only current images*.
+Check that applying that rule removes the candidate, not a favorite, a file on screen, one of the last
+16 applied paths, or a file of your own with a Wallglobe name. Don't use personal files as test data.
 
 The tag must be signed (`git tag -s`) and point to the merged commit on `main`; GitHub has to show
 it as *Verified*. Release tags are protected by a ruleset: only the maintainer can create them, and

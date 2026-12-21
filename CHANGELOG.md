@@ -6,6 +6,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
 ### Added
 - Wallglobe loads saved histories off the UI thread and spaces out background checks after repeated
   feed failures. Refresh now remains available.
@@ -27,6 +29,12 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   no longer masks a failed check in Shortcuts.
 - Retrying a pending image no longer refreshes an otherwise current feed or replaces a Spotlight
   selection. A missing 4K version no longer causes repeated downloads of the same HD fallback.
+- A slow Share request cannot reopen the picker for an earlier selection.
+- Installing a build from source restores the previous app when the new one fails to start.
+
+### Changed
+- Internal: cache probes are separate from the store. Tests control the handoff between downloads,
+  and CI captures gallery and settings screenshots using offline samples.
 
 ## [0.6.2] - 2026-12-13
 
@@ -343,7 +351,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/spielkind/wallglobe/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/spielkind/wallglobe/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/spielkind/wallglobe/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/spielkind/wallglobe/compare/v0.5.0...v0.6.0

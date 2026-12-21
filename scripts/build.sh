@@ -102,19 +102,28 @@ case "${1:-}" in
     ditto "$APP" "$STAGE/Wallglobe.app"
     if [[ -d "$TARGET" ]]; then mv "$TARGET" "$STAGE/Wallglobe-previous.app"; fi
     if ! mv "$STAGE/Wallglobe.app" "$TARGET"; then
-      [[ -d "$STAGE/Wallglobe-previous.app" ]] && mv "$STAGE/Wallglobe-previous.app" "$TARGET"
-      rm -rf "$STAGE"
-      echo "error: could not install to /Applications" >&2
+      if [[ ! -e "$TARGET" && -d "$STAGE/Wallglobe-previous.app" ]]; then
+        mv "$STAGE/Wallglobe-previous.app" "$TARGET"
+      fi
+      echo "error: could not install to /Applications; staging directory: $STAGE" >&2
       exit 1
     fi
-    open "$TARGET"
+    # An open error can also mean a launch is still in progress. Never replace a running bundle.
+    open "$TARGET" || echo "warning: open failed, checking whether Wallglobe started" >&2
     for _ in {1..40}; do pgrep -qf "$BINARY" && break; sleep 0.25; done
-    if ! pgrep -qf "$BINARY"; then
-      echo "error: the new version did not start; the previous one is in $STAGE" >&2
+    if pgrep -qf "$BINARY"; then
+      echo "✓ Installed to /Applications"
+    else
+      result=$?
+      echo "error: could not confirm launch; staging directory: $STAGE" >&2
+      if [[ "$result" -eq 1 && -d "$STAGE/Wallglobe-previous.app" ]]; then
+        mv "$TARGET" "$STAGE/Wallglobe-failed.app"
+        mv "$STAGE/Wallglobe-previous.app" "$TARGET"
+        echo "Restored the previous Wallglobe.app" >&2
+      fi
       exit 1
     fi
     rm -rf "$STAGE"
-    echo "✓ Installed to /Applications"
     ;;
   dist)
     ZIP="build/Wallglobe-$VERSION.zip"

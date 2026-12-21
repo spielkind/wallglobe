@@ -46,6 +46,7 @@ flowchart LR
 | [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
 | [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | State and logic: settings, history, favorites, refresh and rotation scheduling, applying (per display, dimmed), downloads, cleanup, folder access |
 | [`ImageFileChecks.swift`](../Sources/Wallglobe/ImageFileChecks.swift) | Off-main probes of the cache, desktop paths and recorded files; the store owns reservations and the final decision |
+| [`Retention.swift`](../Sources/Wallglobe/Retention.swift) | Calendar cutoffs and the read-only storage estimate |
 | [`SystemHooks.swift`](../Sources/Wallglobe/SystemHooks.swift) | Scheduling, system events, login and Dock integration, file panels, opening URLs and revealing files in Finder |
 | [`MenuBarSymbol.swift`](../Sources/Wallglobe/MenuBarSymbol.swift) | Symbols and localized labels for the menu bar item |
 | [`TemporaryStore.swift`](../Sources/Wallglobe/TemporaryStore.swift) | Temporary stores, run locks and cleanup for snapshots and unbundled launches |
@@ -152,11 +153,12 @@ flowchart TD
     Auto["Auto-change switched on"] -->|"force · applyNewest"| R
     Sleep["willSleep · screensDidSleep ·<br/>session inactive"] --> Pause["pause: cancel automatic refresh<br/>and automatic downloads,<br/>no automatic work until back"]
 
-    R{"refresh(force, applyNewest, automatic)"} -->|"automatic and (paused or not due)"| Skip["nothing (no task, no network)"]
+    R{"retry unsaved lists · refresh(force, applyNewest, automatic)"} -->|"automatic and (paused or not due)"| Skip["no feed request"]
     R -->|"another refresh running"| Pending["remember as pending<br/>(merged flags), run afterwards"]
     R --> Due{"forced or due?<br/>(including retry delay)"}
     Due -->|no| Skip
-    Due -->|yes| Fetch["fetch feed<br/>(automatic: background session,<br/>doesn't wait for a network, quiet)"]
+    Due -->|"automatic, only the image is pending"| NewQ
+    Due -->|"feed due or explicitly requested"| Fetch["fetch feed<br/>(automatic: background session,<br/>doesn't wait for a network, quiet)"]
     Fetch -->|"no usable entries"| Fail["failed check: history kept"]
     Fetch --> Merge["merge history · save JSON only if changed · keep selection"]
     Merge --> NewQ{"auto-change on and<br/>(applyNewest or newest ≠ autoAppliedID)?"}
@@ -167,10 +169,12 @@ flowchart TD
     Apply -->|"failed / feed changed / auto-change off"| Retry["autoAppliedID unchanged →<br/>retried on the next due check"]
 ```
 
-**Auto-change applies each new image exactly once.** `autoAppliedID` remembers the newest feed item
-that was applied automatically. A forced refresh (*Refresh now*) only fetches, so an older image the
-user picked stays on the desktop until a genuinely new one is published. Only switching feeds or
-turning auto-change on passes `applyNewest`.
+**The daily image and a user's choice.** `autoAppliedID` remembers a daily image already handled,
+including a pending one superseded by a successful manual choice for all displays. An automatic retry
+does not fetch a different Spotlight batch when only the image is outstanding. *Set Image of the Day*
+waits for an active check or requests an overdue feed, falling back to the known history when offline.
+*Check for New Images* returns the result of the corresponding feed request, not a shared error label
+that a later rotation may clear.
 
 ### When to check
 
@@ -382,7 +386,7 @@ against stale results after an `await`:
 | Guard | Bumped when | Checked after `await` in | Prevents |
 |---|---|---|---|
 | `generation` | source or region changes | `runRefresh`, automatic `apply` | results of the old feed overwriting the new one |
-| `applySequence` | every `apply` starts | `apply`, *Random wallpaper* (after the folder listing and in its offline fallback), rotation (after the folder listing), moving images to a new folder | a slow download or folder listing replacing a newer choice |
+| `applySequence`, `displayPicks` | every `apply` starts | `apply`, *Random wallpaper*, rotation and folder moves | a slow request replacing a newer choice; manual single-display requests on different displays are independent |
 | `rotationRevision`, `lastRotation` | rotation settings change / an image is applied | rotation, after the folder listing | a rotation for old settings, or twice in one interval |
 | `folderRevision` | the folder changes | moving images to a new folder | an earlier folder change re-applying its images |
 | `desktopChanges` (minus `folderMoves`) | an `apply` recorded what it set (`folderMoves`: one that moved images to a new folder) | moving images to a new folder | a folder change putting back images over a choice set meanwhile – unlike `applySequence`, also one that was already running |
@@ -416,13 +420,21 @@ flowchart TB
 | Images | `~/Pictures/Wallglobe` (entitlement `assets.pictures.read-write`) or a folder chosen in an open panel | the bookmark (`folderBookmark`) is resolved at launch (without UI and without mounting volumes) and refreshed when stale; if it fails the app falls back to the default, says so and tries again when a volume is mounted or the Mac wakes up. Each security scope that is started is stopped exactly once, never while it is the folder in use |
 | History | `Application Support/Wallglobe/<source>-<market>.json` in the container | one file per feed, so switching region shows the right cached images offline. A list file that exists but can't be read (permissions, I/O) is never overwritten: saving it is refused until it can be read again; one that isn't valid JSON (or larger than 8 MB) is set aside as `.broken-<time>`, one with entries that can't be decoded is copied there (unless an identical copy exists; names are `.broken-<time>-<UUID>`, never taken). Of the copies of a file, 3 are kept: the one just made – never pruned, whatever the clock or the names say – and the most recently created others; a copy counts as made only if it is still there after pruning. If that copy can't be written, the list isn't saved – like a file that can't be read – until a later read keeps the copy (the current history and the archive are read again with each check while they couldn't be saved), so its broken entries aren't lost. Bing histories keep at most 8 images (what the feed serves, also when an older, longer history is read), Spotlight's 12; entries this version doesn't accept stay in the file |
 | Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. Entries this version doesn't accept (e.g. an image host that is no longer allowed) stay in the file when it is saved and keep their images, without being shown. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
-| Archive | `Application Support/Wallglobe/archive.json` | every image seen (up to 2,000; additions refused while it couldn't be read are only the current history's again later), so downloaded images keep their title for rotation and random picks after leaving the feed; not a history – it doesn't protect files from cleanup |
-| Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `keepArchive`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; unknown or mistyped values fall back to defaults |
+| Archive | `Application Support/Wallglobe/archive.json` | up to 2,000 images, including additions held in memory during read failures and merged on retry. Keeps titles for rotation and random picks; not a history – it doesn't protect files from cleanup |
+| Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `retention`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; `keepArchive` migrates to `always` or `current`, unknown durations fall back to `always` |
 | State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `lastCheck`, `lastAttempt`, `lastRotation` | `lastCheck`/`lastAttempt` survive restarts, so restarts, wake and unlock don't cause extra requests |
 | Owned files | `Application Support/Wallglobe/owned-files.json` | path → file identity of every file Wallglobe wrote, flushed to disk before each gets its final name. Taken over once from the UserDefaults key `ownedFiles` of earlier versions. Unreadable: never overwritten, changes (and so new files) are refused and nothing is deleted until it can be read again; not valid JSON: set aside as `.broken-<time>` |
 | Previews | memory only | 800 px thumbnails of the current image and its neighbours; when the menu closes all but the current one are released |
 
-**Cleanup** (only with *Keep downloaded images* off; after applying and after the history changed)
+**Storage preview** counts matching, accessible recorded files (including variants) and their logical byte
+sizes across download locations. It does not create backups, move unreadable lists, or remove files.
+Changing the rule starts an independent cleanup, never a deletion based on a stale preview.
+For a duration, only images with a valid date in the file name strictly before the local calendar
+cutoff qualify. The current day minus 1, 3 or 12 months defines that cutoff. *Only current images*
+has no minimum age. Encoded JSON must fit the same 8 MB limit used on read. A failed final record
+of a published copy stays in memory for the next check.
+
+**Cleanup** (only when retention isn't *Always*; after applying or a history or policy change)
 deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at
 that path still has the recorded identity (`<volume UUID>/<file number>/<creation time>`, all taken from one
 open descriptor, so a file the user put there later is never touched – also not on another drive mounted at
@@ -486,7 +498,8 @@ older than 10 minutes (younger ones may belong to a download that is running) �
 readable UUID, where nothing is deleted automatically.
 A *Save a copy* target is removed from the record, so a saved copy is never cleaned up.
 **Changing the folder** copies the images on screen and the favorites into the new folder while the old
-one is still accessible (no network needed), then moves each screen's wallpaper along.
+one is still accessible (no network needed), then moves each screen's wallpaper along. Restoring a
+temporarily unavailable folder copies missing favorites from the fallback folder without reapplying the desktop.
 
 ## Security model
 
@@ -561,13 +574,13 @@ flowchart LR
   approved. The open and save panels stay non-modal (`FilePanels`).
 - **No pop-up menus.** A pop-up button puts the selected item over the control, so its menu can reach up
   over the menu bar – menu bar managers like Bartender took that window for another Wallglobe item and
-  remembered it for good. Choices are radio groups (source, rotation pool), segmented controls (menu bar
-  symbol, recent/favorites) or pull-down `Menu`s with an inline `Picker` (region, rotation), which open
+  remembered it for good. Choices are radio groups (rotation pool), segmented controls (source, menu bar
+  symbol, recent/favorites) or pull-down `Menu`s with an inline `Picker` (region, rotation, retention), which open
   below their button; choosing the current value again changes nothing. Keep it that way: no `Picker`
   with the default (menu) style. This is a deliberate trade-off against the HIG, which suggests a pop-up
   button for choosing one of several options (Region, Rotate): a pull-down menu there looks slightly less
   standard, but a pop-up's menu over the menu bar made Bartender record a phantom Wallglobe item.
-- The pager buttons have a large transparent hit area. ← / → browse: the preview is the focusable paging
+- The pager buttons have 32 pt targets above the picture. ← / → browse: the preview is the focusable paging
   target (without the system focus ring – it isn't a control; with Keyboard navigation on it shows a
   tinted border while focused) and takes the focus when the gallery appears and once when the panel or
   window first becomes key – not again after switching to a panel or another app; the keys also reach the
@@ -576,9 +589,9 @@ flowchart LR
   opens it, so near-misses don't open the image. A 4K Spotlight preview that is loading shows a spinner,
   also after browsing away and back or reopening the menu, and the preview once the download has ended; it
   keeps loading until the menu closes.
-- The actions row is tight (eight icons, the title, the display menu, the spinner in 392 pt): the icons
-  sit close together and the title may shrink slightly rather than be cut off.
-- *Set Image of the Day* (the sun) is in the gallery's actions as well as in the right-click menu.
+- The gallery shows the best local rendition without starting a download. *More* holds *Set Image of the Day*,
+  *Open full size*, *Learn more*, *Save a copy* and *Show in Finder*. The footer shows the last successful
+  check for the selected feed. An older share request cannot open the picker for a newer selection.
 - **Share:** the gallery's button downloads the image if needed and shows `NSSharingServicePicker`
   (`SharePicker`), not SwiftUI's `ShareLink`: the picker – and services such as Messages – open a popover
   that takes the keyboard from the non-activating gallery panel, which would close it (and the picker with
@@ -611,8 +624,8 @@ flowchart LR
   else needs the image.
 - **Accessibility:** settings use standard controls with labels (`LabeledContent` where the control has
   none of its own; the pull-down menus carry their label and current value) and their help text as
-  tooltip and VoiceOver hint, the pager buttons have labels and are hidden
-  from VoiceOver when disabled, the preview offers an *Open full size* action.
+  tooltip and VoiceOver hint, the pager buttons have labels and expose their disabled state,
+  and the preview offers an *Open full size* action.
 - `Snapshot` shows the views in real windows – the gallery in its `MenuPanel`, as under the icon – and captures them with ScreenCaptureKit (offscreen rendering
   leaves out Liquid Glass and accent colors); it runs with `dryRun` (the wallpaper is never changed) on
   temporary settings and folders, and shows the default folder and the version from `Info.plist`. The
