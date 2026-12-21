@@ -1790,8 +1790,8 @@ final class WallpaperStore {
         return Desktop.isLegacyIdentity(recorded) ? ids.legacy == recorded : ids.current == recorded
     }
 
-    /// Without archive mode, deletes images Wallglobe downloaded itself – recorded with their file identity
-    /// when written – that are in no history or the favorites any more and not (possibly) on the desktop.
+    /// Applies retention only to downloads recorded with their file identity that are no longer
+    /// in any history or the favorites and not (possibly) on the desktop.
     /// Never touches other files, folders or links, or a file someone put at the same path later.
     /// Runs in the background, one at a time; a request while one runs repeats it afterwards.
     func cleanUp() {
@@ -2061,6 +2061,7 @@ final class WallpaperStore {
         return message
     }
 
+    /// Deletes the settings and folders of a `temporary` store (nothing for the real one).
     func removeTemporaryData() {
         guard let (suite, directory) = temporaryData else { return }
         UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)

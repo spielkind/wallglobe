@@ -31,7 +31,6 @@ final class Library {
     private var pendingArchive: [Wallpaper] = []
     /// Names of the files whose last read failed although they exist.
     private var unreadable: Set<String> = []
-    /// Favorites this version doesn't accept: kept in the file, never shown (see `StoredList.retained`).
     /// Entries of the favorites and histories this version doesn't accept, per file: kept in it, never shown
     /// (see `StoredList.retained`).
     private var retained: [String: [Wallpaper]] = [:]

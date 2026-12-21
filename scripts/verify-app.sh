@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks a built Wallglobe.app – or the app inside a release zip, exactly as shipped:
-#   scripts/verify-app.sh build/app.noindex/Wallglobe.app
+#   ARCHS="$(uname -m)" scripts/verify-app.sh build/app.noindex/Wallglobe.app   # local native build
 #   scripts/verify-app.sh [--launch] build/Wallglobe-<version>.zip
 # Architectures, signature (ad hoc, hardened runtime, designated requirement pinned to the bundle
 # identifier, entitlements exactly as in Resources/Wallglobe.entitlements), Info.plist, resources,

@@ -46,13 +46,7 @@ jobs:
       - name: Require green CI for this commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&status=completed&per_page=100" \
-            | jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha == $sha)] | sort_by(.created_at) | last | .conclusion // "missing"')
-          if [[ "$conclusion" != success ]]; then
-            echo "::error::The latest completed CI run on main for $GITHUB_SHA is '$conclusion' – wait for CI on main, then re-run this workflow"
-            exit 1
-          fi
+        run: bash scripts/require-ci.sh
 
       - name: Check tag against app version
         id: version
@@ -120,6 +114,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write # create the GitHub release
+      actions: read # recheck CI immediately before publishing
       id-token: write # sign the build provenance attestation
       attestations: write # store the attestation
     outputs:
@@ -128,7 +123,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: CHANGELOG.md
+          sparse-checkout: |
+            CHANGELOG.md
+            scripts
 
       # A published release is final (immutable): a re-run doesn't download, attest or upload its own build
       # (the artifact may have expired) and takes the checksum from the published asset
@@ -201,6 +198,8 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" \
             "dist/Wallglobe-$VERSION.zip" "dist/Wallglobe-$VERSION.zip.sha256" "dist/Wallglobe-$VERSION.sigstore.json"
+          # A partial re-run reuses verify's old result. Check the current one before the immutable publish.
+          bash scripts/require-ci.sh
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
 
       # The cask gets the checksum of the zip that is actually published (GitHub's asset digest), never
@@ -235,7 +234,7 @@ jobs:
     environment: homebrew
     concurrency:
       group: homebrew-tap # one tap update at a time
-      cancel-in-progress: false
+      queue: max # keep pending updates even when a previous release is re-run
     permissions:
       contents: read # check out the cask template
     steps:

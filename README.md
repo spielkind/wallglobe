@@ -12,8 +12,8 @@
 A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 **Windows Spotlight** image on your desktop – every day, on every display.
 
-- **Small and frugal:** a 2.5 MB download (the app holds the code for Apple silicon and Intel, about
-  1.2 MB each), written in Swift/SwiftUI, no third-party code at all. About 40 MB of memory, one or two
+- **Small and frugal:** about 3 MB to download, including the code for Apple silicon and Intel.
+  Written in Swift/SwiftUI, no third-party code at all. About 40 MB of memory, one or two
   small requests a day, no timers, ~0 % CPU when idle, and it never keeps your Mac awake.
 - **Private:** talks only to Microsoft's image endpoints, sends no identifiers or cookies, no
   analytics, no accounts. Runs in the macOS App Sandbox. Details in [SECURITY.md](SECURITY.md).
@@ -24,12 +24,13 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 
 - Bing image of the day and the **last 8 days** to browse, or Windows Spotlight images (4K)
 - **Region** of the Bing images (de-DE, en-US, ja-JP, …), defaults to your Mac's region
-- **4K (UHD)** downloads with fallback to 1920×1080
+- **4K (UHD)** downloads with fallback to 1920×1080 for Bing; Windows Spotlight always uses 4K
 - Wallpaper on **all displays** – or a **different image on each display** – and on other Spaces
-  and newly connected displays as soon as they are shown
-- **Automatic updates** right after Bing publishes the next image (the time is in the feed), checked
+  and newly connected displays while daily changes or rotation are on
+- **Automatic updates** when the next check finds a new Bing image (the publication time is in the feed), checked
   energy-efficiently when macOS schedules background work, on wake and on unlock
-- **Favorites** (☆ or ⌘D): kept offline, never cleaned up, browsable on their own
+- **Favorites** (☆ or ⌘D): kept offline, never cleaned up, browsable on their own. The gallery shows
+  which full images are available offline, their downloaded resolution and the last successful check.
 - **Rotation** every 1, 3, 6 or 12 hours through the recent images, the favorites or everything
   downloaded, and a **random wallpaper** from the downloaded and recent images – both work offline
 - **Dim in Dark Mode:** a darker variant that macOS itself switches to with the appearance, like its
@@ -40,7 +41,8 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
   menu bar icon
 - **Open full size**, **Save a copy**, **Share** (AirDrop, Messages, Mail, …), **Show in Finder**,
   choose the **image folder** (default `~/Pictures/Wallglobe`),
-  optionally delete old images
+  and preview disk usage before choosing a **retention period**: always, a year, three months, a
+  month or only current images. Favorites, histories and wallpapers in use stay protected.
 - **Launch at login**, optional **Dock icon**, a choice of **menu bar symbols**, light and dark mode,
   English and German
 
@@ -63,13 +65,13 @@ Requires macOS 26 (Tahoe) or later, Apple Silicon or Intel.
     <td>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
-        <img src="docs/images/settings-light.png" width="420" alt="The Wallglobe Settings window: Images (source, region, 4K), Wallpaper (new image of the day, rotation, an image per display, dim in Dark Mode), Storage (folder, keep images) and General (menu bar icon, Dock icon, launch at login)">
+        <img src="docs/images/settings-light.png" width="420" alt="Wallglobe Settings: Images, Wallpaper, Storage with retention and disk usage, and General with a choice of menu bar symbols">
       </picture>
     </td>
   </tr>
 </table>
 
-The banner and screenshots show a public-domain image by NASA.
+The banner and screenshots use public-domain images from the International Space Station (NASA / Luke Delaney).
 
 The app icon adapts to macOS 26's light, dark, tinted and clear styles:
 
@@ -127,14 +129,21 @@ scripts/build.sh install     # builds, signs ad hoc, moves it to /Applications a
 ## Usage
 
 Click the Wallglobe icon in the menu bar (a picture; you can pick another symbol in Settings).
-Use ‹ › or the arrow keys to browse earlier images, double-click the preview (or use ⤢) to open it
+Use ‹ › above the photo or the arrow keys to browse, double-click the preview (or use **… → Open full size**) to open it
 full size and **Set as Wallpaper** (↩) to use one – with several displays, the display button next
 to it sets it on just one. ☆ (⌘D) adds an image to the favorites, ⤨ sets a random one, ⌘R checks
-for new images, ⌘S saves a copy and the share button passes the image on. Everything else is under
+for new images, ⌘S saves a copy and the share button passes the image on. The **…** menu also offers
+the image of the day, Learn more and Show in Finder. Preferences are under
 **Settings…** (⌘,), which opens the settings window.
 
 **Right-click** the icon for a short menu: add the current wallpaper to the favorites, the image of
 the day, a random wallpaper, refresh, settings and quit.
+
+**Storage:** the previous *Keep downloaded images* switch becomes *Always* (on, also the default)
+or *Only current images* (off). Age is measured from the image date, not the last time you viewed
+the file. Settings estimates the file count and size across accessible download locations, including
+dark variants. Previewing does not delete anything. Applying a cleanup rule starts a fresh check
+and runs it again automatically; removed files do not go to the system Trash.
 
 Don't see the icon? On Macs with a notch, icons that don't fit are hidden behind it, and macOS 26
 can hide apps under *System Settings → Menu Bar*. Open Wallglobe again (Spotlight, Launchpad or

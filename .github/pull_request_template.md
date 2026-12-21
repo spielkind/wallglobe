@@ -4,7 +4,7 @@
 
 ## Checklist
 
-- [ ] `swift test` and `swift format lint --strict --recursive Sources Tests` pass
+- [ ] `swift test` and `swift format lint --strict --recursive Sources Tests Package.swift` pass
 - [ ] Tested the app (`scripts/build.sh install`)
 - [ ] `CHANGELOG.md` updated under *Unreleased* (if user-visible)
 - [ ] No new network hosts, entitlements or dependencies – or explained above and in `SECURITY.md`

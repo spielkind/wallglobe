@@ -70,6 +70,4 @@ extension WallpaperStore {
             try? FileManager.default.removeItem(at: entry)
         }
     }
-
-    /// Deletes the settings and folders of a `temporary` store (nothing for the real one).
 }
