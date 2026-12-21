@@ -9,8 +9,6 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [0.7.0] - 2026-12-21
 
 ### Added
-- Wallglobe loads saved histories off the UI thread and spaces out background checks after repeated
-  feed failures. Refresh now remains available.
 - Gallery navigation above the unobstructed 16:9 photo, a position indicator, local resolution and
   availability, and the last successful check. Secondary actions are grouped under More.
 - A monochrome Wallglobe menu bar symbol, colored settings headers and a fixed 4K indicator for
@@ -33,8 +31,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Installing a build from source restores the previous app when the new one fails to start.
 
 ### Changed
+- Wallglobe loads saved histories off the UI thread and spaces out background checks after repeated
+  feed failures. *Refresh now* remains available.
 - Internal: cache probes are separate from the store. Tests control the handoff between downloads,
-  and CI captures gallery and settings screenshots using offline samples.
+  and CI exercises the gallery and captures screenshots using offline samples.
 
 ## [0.6.2] - 2026-12-13
 

@@ -146,7 +146,7 @@ either order; whichever comes second resumes the caller, exactly once. Images ar
 flowchart TD
     Launch["App launch"] -->|"automatic · force only if no history"| R
     Wake["didWake · screensDidWake ·<br/>session active"] -->|"automatic"| R
-    Sched["NSBackgroundActivityScheduler<br/>~hourly ± 15 min, QoS utility<br/>(deferred if macOS asks)"] -->|"automatic"| R
+    Sched["NSBackgroundActivityScheduler<br/>~hourly, 6 min tolerance, QoS utility<br/>(deferred if macOS asks)"] -->|"automatic"| R
     Net["network back<br/>(NWPathMonitor)"] -->|"automatic"| R
     Manual["Refresh now / Retry"] -->|"force"| R
     Feed["Source or region changed"] -->|"cancel running · force · applyNewest"| R
@@ -650,11 +650,11 @@ flowchart LR
     subgraph CI["GitHub Actions"]
         PR["push / PR"] --> Lint["pre-commit: typos, actionlint,<br/>zizmor, shellcheck, …"]
         PR --> Leaks["gitleaks CLI<br/>(pinned + checksum, full history)"]
-        PR --> Mac["macos-26: swift-format,<br/>swift test, universal build"]
+        PR --> Mac["macos-26: swift-format,<br/>swift test, UI checks, universal build"]
         Tag["signed tag vX.Y.Z on main<br/>(only the maintainer can create it)"] --> V["verify: tag signed & on main,<br/>CI green for the commit,<br/>version, changelog"]
         V --> B["build (no write permissions):<br/>swift test · universal zip"]
         B --> Rel["release: check sha256 ·<br/>provenance attestation (Sigstore bundle)"]
-        Rel --> GH["immutable GitHub release<br/>(draft → publish, resumable)"]
+        Rel --> GH["immutable GitHub release<br/>(draft → recheck CI → publish, resumable)"]
         GH --> Tap["homebrew (environment secret, v* only):<br/>update Casks/wallglobe.rb<br/>(validated, no version rollback)"]
     end
 ```
@@ -694,6 +694,11 @@ The UI is checked with `swift run Wallglobe --snapshot <dir> [--source spotlight
 (debug builds), which renders the menu and the settings window in light and dark mode on temporary
 settings and folders, without changing the wallpaper (`--sample <jpeg>` shows local images instead of the
 feed). Invalid snapshot arguments print the usage and exit.
+
+In CI `--ui-check` exercises AppKit interactions and [`GalleryUITests`](../Tests/UI/GalleryUITests.swift)
+drives the status item, gallery and Settings with mouse and keyboard events. Its Xcode test host
+builds the same sources with `WALLGLOBE_UI_TEST`, a separate bundle identifier, a temporary store
+and the two offline sample photos. Neither the test host nor its photos ship with Wallglobe.
 
 ## Localization
 

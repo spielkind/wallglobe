@@ -189,7 +189,8 @@ they can't be moved or deleted. The tag triggers the [release workflow](.github/
 2. **build** (no write permissions) – tests, a universal build, and a check of the zip exactly as
    it is shipped (`scripts/verify-app.sh`: architectures, signature, designated requirement,
    entitlements, resources, smoke test);
-3. **release** – attests the build provenance and publishes an immutable GitHub release with the
+3. **release** – attests the build provenance, rechecks CI just before publication (also on partial
+   reruns) and publishes an immutable GitHub release with the
    changelog section (a draft left by an interrupted run is replaced; an already published release
    is left alone, and the cask gets the checksum of the published zip);
 4. **homebrew** – updates the cask in [spielkind/homebrew-tap](https://github.com/spielkind/homebrew-tap)
