@@ -1,13 +1,15 @@
 import Foundation
 
-/// SF Symbols offered for the menu bar, in the style of the system's own menu bar items.
+/// The app's mountain-and-sun mark and the existing system symbols.
 struct MenuBarSymbol: Identifiable {
     let name: String
     let label: LocalizedStringResource
     var id: String { name }
 
+    static let custom = "wallglobe"
     static let all = [
         MenuBarSymbol(name: "photo", label: "Photo"),
+        MenuBarSymbol(name: custom, label: "Wallglobe"),
         MenuBarSymbol(name: "photo.on.rectangle.angled", label: "Photos"),
         MenuBarSymbol(name: "photo.stack", label: "Stack"),
         MenuBarSymbol(name: "photo.artframe", label: "Frame"),

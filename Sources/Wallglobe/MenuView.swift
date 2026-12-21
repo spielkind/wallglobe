@@ -23,7 +23,19 @@ struct MenuView: View {
                     // Also without the Dock icon, when there is no app menu with ⌘,
                     .keyboardShortcut(",")
                 Spacer()
+                Group {
+                    if let date = store.lastSuccessfulCheck {
+                        let time = date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened)
+                        Text("Checked \(time)")
+                    } else {
+                        Text("Not checked yet")
+                    }
+                }
+                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                .help("Last successful update")
+                Divider().frame(height: 13)
                 Button("Quit", systemImage: "power") { NSApp.terminate(nil) }
+                    .labelStyle(.iconOnly).help("Quit")
                     .keyboardShortcut("q")
             }
             .buttonStyle(.borderless)
@@ -67,6 +79,9 @@ private struct Gallery: View {
     @Environment(WallpaperStore.self) private var store
     /// Where the share picker opens.
     @State private var shareAnchor = ViewAnchorBox()
+    @State private var sharing: Task<Void, Never>?
+    @State private var availability: WallpaperStore.CachedSize?
+    @State private var checkedID: String?
     /// Previews loaded on request; all cancelled when the menu closes.
     @State private var previewTasks: [Task<Void, Never>] = []
     /// The preview takes the keyboard focus when the gallery appears, so ← / → browse right away.
@@ -78,23 +93,59 @@ private struct Gallery: View {
 
     var body: some View {
         @Bindable var store = store
-        if !store.favorites.isEmpty {
-            Picker("Show", selection: $store.collection) {
-                Text("Recent").tag(WallpaperStore.Collection.recent)
-                Text("Favorites (\(store.favorites.count))").tag(WallpaperStore.Collection.favorites)
+        HStack(spacing: 2) {
+            if !store.favorites.isEmpty {
+                Picker("Show", selection: $store.collection) {
+                    Text("Recent").tag(WallpaperStore.Collection.recent)
+                    Text("Favorites (\(store.favorites.count))").tag(WallpaperStore.Collection.favorites)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 224)
+            } else {
+                Text(store.source.label).font(.headline).foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            Spacer(minLength: 4)
+            if store.current != nil {
+                pager("chevron.left", label: "Older image", offset: 1, enabled: store.canShowOlder)
+                Group {
+                    if store.outside != nil {
+                        Text("Archive")
+                    } else {
+                        Text("\(store.index + 1) of \(store.gallery.count)")
+                    }
+                }
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.8).frame(minWidth: 50)
+                pager("chevron.right", label: "Newer image", offset: -1, enabled: store.canShowNewer)
+            }
         }
         if let wallpaper = store.current {
             VStack(alignment: .leading, spacing: 10) {
                 preview(wallpaper)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(wallpaper.title).font(.headline)
-                    Text(wallpaper.caption).font(.subheadline).foregroundStyle(.secondary)
-                    if let credit = wallpaper.credit {
-                        Text(credit).font(.caption).foregroundStyle(.tertiary)
+                    Text(wallpaper.title).font(.title3.weight(.semibold)).lineLimit(2).help(wallpaper.title)
+                    Text(wallpaper.caption).font(.subheadline).foregroundStyle(.secondary).lineLimit(3).help(wallpaper.caption)
+                    HStack(spacing: 5) {
+                        if let credit = wallpaper.credit {
+                            Text(credit).lineLimit(1).truncationMode(.tail).help(credit)
+                        }
+                        Spacer(minLength: 3)
+                        Group {
+                            if checkedID != wallpaper.id {
+                                Text("Checking…")
+                            } else if let availability {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark.circle").foregroundStyle(.green).accessibilityHidden(true)
+                                    Text(verbatim: availability.rawValue)
+                                    Text("Available offline")
+                                }
+                            } else {
+                                Label("Not downloaded", systemImage: "icloud.and.arrow.down")
+                            }
+                        }.fixedSize()
                     }
+                    .font(.caption).foregroundStyle(.secondary).padding(.top, 4)
                 }
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -106,6 +157,14 @@ private struct Gallery: View {
             ]) {
                 await store.preview(for: wallpaper)
             }
+            .task(id: [wallpaper.id, store.folder.path, String(store.storageRevision), String(store.menuOpenCount)]) {
+                checkedID = nil
+                let size = await store.cachedSize(of: wallpaper)
+                guard !Task.isCancelled else { return }
+                availability = size
+                checkedID = wallpaper.id
+            }
+            .onChange(of: wallpaper.id) { sharing?.cancel() }
             .defaultFocus($focused, true)
             // Once the panel or window is key – focus set before that is lost
             .onChange(of: controlActiveState, initial: true) { _, state in
@@ -117,6 +176,8 @@ private struct Gallery: View {
             .onKeyPress(.leftArrow) { page(1, enabled: store.canShowOlder) }
             .onKeyPress(.rightArrow) { page(-1, enabled: store.canShowNewer) }
             .onDisappear {
+                sharing?.cancel()
+                sharing = nil
                 for task in previewTasks { task.cancel() }
                 previewTasks = []
                 initialFocusDone = false
@@ -163,7 +224,7 @@ private struct Gallery: View {
                 }
             }
             .contentShape(.rect)
-            // Double-click only: single clicks next to the arrows must not open the image
+            // A single click only returns focus to the preview.
             .onTapGesture(count: 2) { Task { await store.openFullSize() } }
             // A click takes the focus back (e.g. from the selectable caption), so ← / → browse again
             .onTapGesture { focused = true }
@@ -195,13 +256,6 @@ private struct Gallery: View {
                 .help(favorite ? "Remove from Favorites (⌘D)" : "Add to Favorites (⌘D)")
                 .padding(8)
             }
-            .overlay {
-                HStack {
-                    pager("chevron.left", label: "Older image", offset: 1, enabled: store.canShowOlder)
-                    Spacer()
-                    pager("chevron.right", label: "Newer image", offset: -1, enabled: store.canShowNewer)
-                }
-            }
             .animation(.easeInOut(duration: 0.2), value: store.previews[wallpaper.id] != nil)
     }
 
@@ -221,17 +275,13 @@ private struct Gallery: View {
         Button {
             store.select(offset: offset)
         } label: {
-            Label(label, systemImage: symbol).labelStyle(.iconOnly).font(.body.weight(.semibold))
+            Label(label, systemImage: symbol)
+                .labelStyle(.iconOnly).font(.caption.weight(.semibold))
+                .frame(width: 32, height: 32).contentShape(.circle)
+                .background(.quaternary, in: Circle())
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        // Generous hit area around the visible button
-        .frame(width: 56, height: 96)
-        .contentShape(.rect)
-        .opacity(enabled ? 1 : 0)
+        .buttonStyle(.plain)
         .disabled(!enabled)
-        .accessibilityHidden(!enabled)
         .help(offset > 0 ? "Older (←)" : "Newer (→)")
     }
 
@@ -273,26 +323,35 @@ private struct Gallery: View {
             }
             Spacer(minLength: 0)
             if store.busy { ProgressView().controlSize(.small) }
-            // Close together: eight icons, the title and the display menu share the width
-            HStack(spacing: 2) {
-                iconButton("sun.max", "Set Image of the Day") { Task { await store.applyNewest() } }
+            HStack(spacing: 5) {
                 iconButton("shuffle", "Random Wallpaper") { Task { await store.applyRandom() } }
-                iconButton("arrow.up.left.and.arrow.down.right", "Open full size") { Task { await store.openFullSize() } }
-                iconButton("info.circle", "Learn more") { store.openInfo() }
-                    .disabled(wallpaper.infoURL == nil)
-                iconButton("square.and.arrow.down", "Save a copy… (⌘S)") { Task { await store.saveCopy() } }
-                    .keyboardShortcut("s")
                 iconButton("square.and.arrow.up", "Share…") { [store, shareAnchor] in
-                    Task {
-                        guard let file = await store.ensureDownloaded(wallpaper), let view = shareAnchor.view else { return }
+                    sharing?.cancel()
+                    sharing = Task {
+                        guard let file = await store.fileToShare(wallpaper), let view = shareAnchor.view,
+                            view.window?.isVisible == true, !Task.isCancelled
+                        else { return }
                         SharePicker.show(file, from: view, hold: store.hold)
                     }
                 }
                 .background(ViewAnchor(anchor: shareAnchor))
-                iconButton("folder", "Show in Finder") { Task { await store.revealInFinder() } }
                 iconButton("arrow.clockwise", "Refresh now (⌘R)") { store.refresh(force: true) }
                     .keyboardShortcut("r")
                     .disabled(store.refreshing)
+                Menu {
+                    Button("Set Image of the Day", systemImage: "sun.max") { Task { await store.applyNewest() } }
+                    Divider()
+                    Button("Open full size", systemImage: "arrow.up.left.and.arrow.down.right") { Task { await store.openFullSize() } }
+                    Button("Learn more", systemImage: "info.circle") { store.openInfo() }.disabled(wallpaper.infoURL == nil)
+                    Divider()
+                    Button("Save a copy…", systemImage: "square.and.arrow.down") { Task { await store.saveCopy() } }
+                        .keyboardShortcut("s")
+                    Button("Show in Finder", systemImage: "folder") { Task { await store.revealInFinder() } }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 30, height: 30).background(.quaternary, in: Circle())
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .accessibilityLabel("More actions").help("More actions")
             }
             .fixedSize()
         }
@@ -300,10 +359,12 @@ private struct Gallery: View {
     }
 
     private func iconButton(_ symbol: String, _ help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).frame(width: 22, height: 22) }
-            .buttonStyle(.borderless)
-            .help(help)
-            .accessibilityLabel(help)
+        Button(action: action) {
+            Image(systemName: symbol).frame(width: 30, height: 30).contentShape(.circle).background(.quaternary, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -325,21 +386,27 @@ struct SettingsView: View {
             if store.folderWarning != nil || store.saveWarning != nil || store.errorMessage != nil {
                 Section { Messages() }
             }
-            Section("Images") {
+            Section {
                 Picker("Source", selection: $store.source) {
                     ForEach(Source.allCases) { Text($0.label).tag($0) }
                 }
-                .pickerStyle(.radioGroup)
+                .pickerStyle(.segmented)
                 .explained("Where the images come from: Bing's image of the day (with the last 8 days) or Windows Spotlight (4K).")
                 pullDown("Region", check: "Region", selection: $store.market, options: WallpaperClient.markets) {
                     Text(verbatim: Self.marketName($0))
                 }
                 .explained("Bing shows different images, titles and descriptions per country.")
-                Toggle("Download in 4K (UHD)", isOn: $store.uhd)
-                    .toggleStyle(.switch)
-                    .explained("Sharper on large and Retina displays; about 3–5 MB per image instead of 0.5 MB.")
+                if store.source == .bing {
+                    Toggle("Download in 4K (UHD)", isOn: $store.uhd)
+                        .toggleStyle(.switch)
+                        .explained("Sharper on large and Retina displays; about 3–5 MB per image instead of 0.5 MB.")
+                } else {
+                    LabeledContent("Resolution") { Text("Always 4K (UHD)").foregroundStyle(.secondary) }
+                }
+            } header: {
+                sectionTitle("Images", symbol: "photo.on.rectangle", color: .blue)
             }
-            Section("Wallpaper") {
+            Section {
                 Toggle("New image of the day", isOn: $store.autoChange)
                     .toggleStyle(.switch)
                     .explained(
@@ -367,6 +434,8 @@ struct SettingsView: View {
                     .explained(
                         "Adds a darker version of each image that macOS shows in Dark Mode – it switches by itself, like Apple's light and dark wallpapers."
                     )
+            } header: {
+                sectionTitle("Wallpaper", symbol: "display", color: .purple)
             }
             Section {
                 LabeledContent("Folder") {
@@ -416,7 +485,7 @@ struct SettingsView: View {
                 }
             } header: {
                 HStack {
-                    Text("Storage")
+                    sectionTitle("Storage", symbol: "folder", color: .orange)
                     Spacer()
                     if let storage, !measuring {
                         Text("\(storage.count) files · \(size(storage.bytes))")
@@ -432,7 +501,12 @@ struct SettingsView: View {
                             Label {
                                 Text(symbol.label)
                             } icon: {
-                                Image(systemName: symbol.name)
+                                if symbol.name == MenuBarSymbol.custom {
+                                    Image(nsImage: StatusItemController.image(symbol.name)).resizable().scaledToFit().frame(
+                                        width: 17, height: 16)
+                                } else {
+                                    Image(systemName: symbol.name)
+                                }
                             }
                             .labelStyle(.iconOnly).help(Text(symbol.label)).tag(symbol.name)
                         }
@@ -456,7 +530,7 @@ struct SettingsView: View {
                     .font(.caption)
                 }
             } header: {
-                Text("General")
+                sectionTitle("General", symbol: "gearshape", color: .gray)
             } footer: {
                 about
             }
@@ -485,6 +559,16 @@ struct SettingsView: View {
         }
         .sheet(item: $proposed) { policy in
             CleanupPreview(policy: policy).environment(store)
+        }
+    }
+
+    private func sectionTitle(_ name: LocalizedStringKey, symbol: String, color: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white).frame(width: 23, height: 23)
+                .background(color.gradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .accessibilityHidden(true)
+            Text(name)
         }
     }
 

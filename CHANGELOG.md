@@ -7,6 +7,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- Gallery navigation above the unobstructed 16:9 photo, a position indicator, local resolution and
+  availability, and the last successful check. Secondary actions are grouped under More.
+- A monochrome Wallglobe menu bar symbol, colored settings headers and a fixed 4K indicator for
+  Windows Spotlight. Switching sources preserves your Bing resolution preference.
 - Choose how long to keep downloaded images: always, a year, three months, a month or only current
   images. Settings shows disk usage and a preview before applying a cleanup rule. Your previous choice
   carries over. Favorites, histories and wallpapers in use stay protected.

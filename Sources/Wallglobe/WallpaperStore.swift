@@ -149,6 +149,8 @@ final class WallpaperStore {
     private(set) var loginItemCheck = 0
     private(set) var storageRevision = 0
     private(set) var refreshing = false
+    private(set) var lastSuccessfulCheck: Date?
+    @ObservationIgnored private var shareSequence = 0
     private var applying = 0 {
         didSet { if applying == 0 { resumeApplyWaiters() } }
     }
@@ -287,6 +289,7 @@ final class WallpaperStore {
     ) {
         self.temporaryData = temporaryData
         dryRun = temporaryData != nil
+        lastSuccessfulCheck = preferences.date(.lastCheck)
         prefs = preferences
         self.library = library
         ownedFiles = OwnedFiles(directory: library.directory, migrating: preferences)
@@ -600,7 +603,9 @@ final class WallpaperStore {
                 let archived = Dictionary(library.archive.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 fetched = fetched.map { new in archived[new.id].map { new.withDay($0.day) } ?? new }
             }
-            prefs.set(Date.now, .lastCheck)
+            let checked = Date.now
+            prefs.set(checked, .lastCheck)
+            lastSuccessfulCheck = checked
             request.result = .success(())
             let selectedID = current?.id
             let merged = Self.merge(fetched, into: history, source: source)
@@ -693,6 +698,7 @@ final class WallpaperStore {
         pendingRefresh = nil
         refreshing = false
         prefs.remove(.lastCheck)
+        lastSuccessfulCheck = nil
         prefs.remove(.lastAttempt)
         history = Array(library.history(source: source, market: market).prefix(Self.historyLimit(source)))
         // The previous feed's history is no longer in memory to be saved again (it is fetched again when chosen)
@@ -806,6 +812,7 @@ final class WallpaperStore {
     /// Called when the menu closes: decoded previews are the app's biggest memory use.
     /// Keeps the current image's preview (re-creating it on every open costs more than its ~1.4 MB).
     func releasePreviews() {
+        shareSequence += 1
         let keep = current?.id
         previews = previews.filter { $0.key == keep }
     }
@@ -1088,6 +1095,27 @@ final class WallpaperStore {
             case .downloaded: library.archive.filter(isDownloaded)
             }
         return (images, Set(images.filter(isDownloaded).map(\.id)))
+    }
+
+    enum CachedSize: String { case hd = "HD", uhd = "4K" }
+
+    /// The full-size file, never just the gallery thumbnail. This does not start a download.
+    func cachedSize(of wallpaper: Wallpaper) async -> CachedSize? {
+        if isFavorite(wallpaper) { await favoriteRecovery?.value }
+        // The highest available rendition comes first, regardless of the preferred download size.
+        let candidates = wallpaper.fileNames.map { folder.appending(path: $0) }
+        let states = await reservedFileStates(candidates)
+        guard let file = zip(candidates, states).first(where: { $0.1 == .usable })?.0 else { return nil }
+        return file.lastPathComponent == wallpaper.fileName(uhd: true) ? .uhd : .hd
+    }
+
+    func fileToShare(_ wallpaper: Wallpaper) async -> URL? {
+        shareSequence += 1
+        let request = shareSequence
+        guard current?.id == wallpaper.id, let file = await ensureDownloaded(wallpaper),
+            !Task.isCancelled, request == shareSequence, current?.id == wallpaper.id
+        else { return nil }
+        return file
     }
 
     func saveCopy() async {

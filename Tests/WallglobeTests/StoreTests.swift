@@ -97,6 +97,44 @@ extension TestSandbox {
 }
 
 @Suite @MainActor struct ApplyTests {
+    @Test func aLateShareCannotReplaceTheNewerSelection() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let a = sample("a"), b = sample("b", day: "2026-12-08")
+        try sandbox.download(b)
+        let service = ControlledService(feed: [a, b])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        let pending = Task { await store.fileToShare(a) }
+        try #require(await eventually { service.started == 1 })
+        store.select(offset: 1)
+        #expect(await store.fileToShare(b) == sandbox.file(b))
+        store.select(offset: -1)
+        service.release(1)
+        #expect(await pending.value == nil, "browsing back does not revive an older request")
+    }
+
+    @Test func offlineStatusUsesTheActualFileAndDoesNotDownload() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let a = sample("status")
+        let service = ScriptedService(feed: [a])
+        let store = sandbox.store(client: service)
+        #expect(store.lastSuccessfulCheck == nil)
+        await store.refreshAndWait(force: true)
+        let checked = try #require(store.lastSuccessfulCheck)
+        #expect(await store.cachedSize(of: a) == nil)
+        try FileManager.default.createDirectory(at: sandbox.folder, withIntermediateDirectories: true)
+        try testJPEG().write(to: sandbox.folder.appending(path: a.fileName(uhd: false)))
+        #expect(await store.cachedSize(of: a) == .hd)
+        try sandbox.download(a)
+        #expect(await store.cachedSize(of: a) == .uhd)
+        service.fetchError = URLError(.timedOut)
+        await store.refreshAndWait(force: true)
+        #expect(service.downloads.isEmpty && store.lastSuccessfulCheck == checked)
+    }
+
     @Test func theImageGoesOnEveryScreenAndIsRemembered() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
