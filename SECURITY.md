@@ -35,8 +35,9 @@ reads that time from the feed and checks once shortly after it – and, if the i
 every 30 minutes until it is. In practice that is one or two feed requests a day plus one image.
 Spotlight is checked once a day. The check runs when macOS schedules background work (about hourly,
 coalesced with other work), on wake and on unlock – but only uses the network when a check is due,
-and not again for 10 minutes after a failed attempt (a check that failed only because there was no
-network at all doesn't count). Background checks and downloads don't wait for a network: without
+and not again for at least 10 minutes after a failed attempt. Repeated feed failures in the same
+session lengthen this pause with some random variation, up to six hours. A successful check or
+feed switch resets it; no network at all doesn't count as a failure. Background checks and downloads don't wait for a network: without
 one they stay quiet and run again when a network comes back (a due check; missing images and, right
 away, a new image that still has to be set once it is neither in Low Data Mode nor expensive) or at
 the next wake or scheduled check;

@@ -154,7 +154,7 @@ flowchart TD
 
     R{"refresh(force, applyNewest, automatic)"} -->|"automatic and (paused or not due)"| Skip["nothing (no task, no network)"]
     R -->|"another refresh running"| Pending["remember as pending<br/>(merged flags), run afterwards"]
-    R --> Due{"forced or due?<br/>(see When to check)<br/>no failure in last 10 min"}
+    R --> Due{"forced or due?<br/>(including retry delay)"}
     Due -->|no| Skip
     Due -->|yes| Fetch["fetch feed<br/>(automatic: background session,<br/>doesn't wait for a network, quiet)"]
     Fetch -->|"no usable entries"| Fail["failed check: history kept"]
@@ -184,8 +184,12 @@ turning auto-change on passes `applyNewest`.
 
 So a Mac that is in use checks Bing once shortly after midnight in the chosen region (the next
 scheduler run, wake or unlock after that time) and, if the image is late, every 30 minutes until it is
-there: one or two feed requests a day. All other scheduler runs and wake/unlock events end before
-creating a task.
+there: one or two feed requests a day. A check that isn't due can still retry unsaved lists locally.
+
+`FeedBackoff` starts with the usual 10-minute pause. After successive failed feed requests the
+minimum interval doubles to 20, 40, 80, 160 and then 300 minutes, plus 0–20% jitter on those longer
+pauses. Only the existing scheduler and system events trigger checks. A successful fetch, a feed
+change or restarting clears the extra delay. Manual checks bypass it.
 
 ### Sleep
 
@@ -347,7 +351,10 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   let the cleanup delete their images. A failed save is shown (`saveWarning`) until that list is saved
   again – the current history, the favorites and the archive are written again with each check (due or not,
   online or not; `saveUnsavedLists`); temporary files an interrupted save left behind are removed at launch once they are older than 10
-  minutes. Reads wait for pending writes.
+  minutes. Reads wait for pending writes. The initial history, all histories for archive migration,
+  a switched feed's history and any history reread on a save retry load off the main actor.
+  Switching feeds cancels the previous read. A refresh waits for the saved history before it merges
+  any incoming images. Shortcuts also wait for any pending startup or history read.
   `OwnedFiles` flushes its record on a queue of its own, in the order of the changes, so library reads
   never wait for a flush. The UI reads no files while drawing (e.g. whether a Spotlight preview needs a download
   is found when the preview is loaded). The file checks that could hang on a network drive whose server

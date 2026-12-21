@@ -7,6 +7,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- Wallglobe loads saved histories off the UI thread and spaces out background checks after repeated
+  feed failures. Refresh now remains available.
 - Gallery navigation above the unobstructed 16:9 photo, a position indicator, local resolution and
   availability, and the last successful check. Secondary actions are grouped under More.
 - A monochrome Wallglobe menu bar symbol, colored settings headers and a fixed 4K indicator for

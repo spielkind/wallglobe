@@ -336,6 +336,35 @@ extension TestSandbox {
         #expect(service.fetches == 2 && store.history.count == 1 && store.errorMessage == nil)
     }
 
+    @Test func repeatedFeedFailuresBackOffButAManualCheckCanRecover() async {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let service = ScriptedService(feed: [sample("a")])
+        let store = sandbox.store(client: service)
+        service.fetchError = URLError(.badServerResponse)
+        await store.refreshAndWait(automatic: true)
+        for _ in 0..<2 {
+            store.prefs.set(Date.now.addingTimeInterval(-11 * 60), .lastAttempt)
+            await store.refreshAndWait(automatic: true)
+        }
+        #expect(service.fetches == 2)
+        service.fetchError = nil
+        await store.refreshAndWait(force: true)
+        #expect(service.fetches == 3 && store.current?.name == "a")
+        store.prefs.remove(.lastCheck)
+        store.prefs.set(Date.now.addingTimeInterval(-11 * 60), .lastAttempt)
+        await store.refreshAndWait(automatic: true)
+        #expect(service.fetches == 4, "a successful fetch resets the delay")
+    }
+
+    @Test func repeatedFailuresCannotSuppressChecksForMoreThanSixHours() {
+        var retry = WallpaperStore.FeedBackoff()
+        for minimum: TimeInterval in [10, 20, 40, 80, 160, 300, 300] {
+            retry.failed()
+            #expect((minimum * 60...minimum * 72).contains(retry.delay))
+        }
+    }
+
     @Test func anImageThatCouldNotBeSetIsRetriedBeforeTheNextPublication() async throws {
         let sandbox = TestSandbox(defaults: ["autoChange": true])
         defer { sandbox.remove() }
@@ -453,22 +482,28 @@ extension TestSandbox {
         #expect(WallpaperStore.merge(many, into: store.history, source: .spotlight).count == 12)
     }
 
-    @Test func anotherRegionShowsItsStoredImagesAtOnceThenItsFeed() async throws {
+    @Test func anotherRegionShowsItsStoredImagesBeforeItsFeed() async throws {
         let sandbox = TestSandbox(defaults: ["market": "de-DE"])
         defer { sandbox.remove() }
+        sandbox.library.saveHistory([sample("german")], source: .bing, market: "de-DE")
         sandbox.library.saveHistory([sample("stored")], source: .bing, market: "en-US")
-        let service = ScriptedService(feed: [sample("german")])
+        let gate = Gate()
+        defer { gate.open() }
+        let service = ScriptedService(feed: [sample("german")], fetchGate: gate)
         service.setFeed([sample("fresh")], market: "en-US")
         let store = sandbox.store(client: service)
-        await store.refreshAndWait(force: true)
         store.prefs.set(Date.now, .lastAttempt)
 
+        store.market = "fr-FR"
         store.market = "en-US"
-        #expect(store.history.map(\.name) == ["stored"] && store.prefs.date(.lastAttempt) == nil)
+        #expect(store.prefs.date(.lastAttempt) == nil)
+        try #require(await eventually { service.fetches == 1 })
+        #expect(store.history.map(\.name) == ["stored"])
+        gate.open()
         await store.refreshAndWait()
         #expect(store.history.map(\.name) == ["fresh"])
-        #expect(sandbox.library.history(source: .bing, market: "en-US").map(\.name) == ["fresh"])
-        #expect(sandbox.library.history(source: .bing, market: "de-DE").map(\.name) == ["german"])
+        #expect(await sandbox.library.history(source: .bing, market: "en-US").map(\.name) == ["fresh"])
+        #expect(await sandbox.library.history(source: .bing, market: "de-DE").map(\.name) == ["german"])
     }
 }
 
@@ -490,6 +525,7 @@ extension TestSandbox {
         store.prefs.set(b.id, .appliedID)
 
         store.startWork()
+        await store.waitForLibrary()
         #expect(Set(sandbox.library.archive.map(\.name)) == ["a", "b", "fav"], "images seen before keep their titles")
         #expect(store.applied?.id == b.id && store.current?.id == b.id, "the gallery opens at the image on screen")
         await store.refreshAndWait()
