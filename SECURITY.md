@@ -107,8 +107,9 @@ cleanup checks eligibility again, including file identity. Folders, links, saved
 deleted. Everything read from the feeds or from the stored history is validated before it is used
 in a file name or a URL.
 
-**Code.** No third-party code: only Apple frameworks. The whole app is about 4,000 lines of code (plus
-comments and debug-only tools) in [Sources/Wallglobe](Sources/Wallglobe) – easy to review.
+**Code.** The app is a single SwiftPM executable target in [Sources/Wallglobe](Sources/Wallglobe)
+with no third-party packages. The [architecture guide](docs/architecture.md) maps responsibilities
+to the files that implement them.
 
 ## Verifying releases
 

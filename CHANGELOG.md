@@ -9,9 +9,12 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [0.7.1] - 2026-12-21
 
 ### Changed
-- Internal: gallery navigation, preview caching, queued feed checks and the priority of competing
-  wallpaper requests are now separate, independently tested parts of the app. No changes to the
-  interface, settings or stored files.
+- Internal: gallery navigation, preview caching, feed checks and competing wallpaper requests now
+  have separate, independently tested rules. Shared downloads, file access and macOS events each
+  have a single owner. No changes to the interface, settings or stored file formats.
+
+### Fixed
+- A late callback from a previous rotation schedule is ignored after the interval changes.
 
 ## [0.7.0] - 2026-12-21
 

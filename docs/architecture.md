@@ -15,6 +15,7 @@ flowchart LR
         UI["MenuView · SettingsView<br/><i>SwiftUI</i>"]
         Intents["App Intents<br/><i>Shortcuts</i>"]
         Store["WallpaperStore<br/><i>@Observable, MainActor</i>"]
+        Events["SystemEvents<br/><i>notifications, network, schedules</i>"]
         Client["WallpaperClient<br/><i>Bing · Spotlight parsers</i>"]
         Desktop["Desktop · Dimming<br/><i>files · NSWorkspace · HEIC</i>"]
         Lib["Library · Preferences<br/><i>JSON · UserDefaults</i>"]
@@ -22,6 +23,7 @@ flowchart LR
         UI <--> Store
         Item --> Store
         Intents --> Store
+        Events --> Store
         Store --> Client
         Store --> Desktop
         Store --> Lib
@@ -32,7 +34,7 @@ flowchart LR
     Desktop -- "setDesktopImageURL" --> WP["macOS wallpaper<br/>(every screen)"]
     Lib -- "histories, favorites, archive" --> Container[("App container<br/>Application Support")]
     Lib -- "settings, state" --> Defaults[("UserDefaults")]
-    macOS["macOS events<br/>wake · unlock · Space · display<br/>NSBackgroundActivityScheduler"] --> Store
+    macOS["macOS events<br/>wake · unlock · Space · display<br/>NSBackgroundActivityScheduler"] --> Events
 ```
 
 | File | Responsibility |
@@ -44,17 +46,20 @@ flowchart LR
 | [`DockIcon.swift`](../Sources/Wallglobe/DockIcon.swift), [`LoginItem.swift`](../Sources/Wallglobe/LoginItem.swift) | The Dock icon (activation policy; brings the settings window back after switching) and launch at login (`SMAppService`); the store gets both through `SystemHooks`, tests have stand-ins |
 | [`FilePanels.swift`](../Sources/Wallglobe/FilePanels.swift) | The save and open panels (one at a time, brought to the front); the store gets them through `SystemHooks`, tests answer them |
 | [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
-| [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | Observable state for the UI and Shortcuts. Owns the lists and settings, schedules and runs refreshes and rotations, downloads and applies images, coordinates folder access and cleanup |
+| [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | Observable state for the UI and Shortcuts. Owns lists and settings, runs refreshes and rotations, coordinates downloads and folder access, makes the final decisions about changing the desktop and deleting files |
 | [`GalleryState.swift`](../Sources/Wallglobe/GalleryState.swift) | Collection, cursor, selection outside the lists and restoration after loading |
 | [`PreviewCache.swift`](../Sources/Wallglobe/PreviewCache.swift) | Decoded thumbnails, which to keep, failures and Spotlight preview download status |
 | [`RefreshQueue.swift`](../Sources/Wallglobe/RefreshQueue.swift) | One active check, merging waiting requests, cancellation and deferred network returns |
 | [`ApplyArbiter.swift`](../Sources/Wallglobe/ApplyArbiter.swift) | Which wallpaper requests can still change the desktop and which manual choices count in place of the daily image |
-| [`ImageFileChecks.swift`](../Sources/Wallglobe/ImageFileChecks.swift) | Off-main probes of the cache, desktop paths and recorded files; the store owns reservations and the final decision |
+| [`DownloadPool.swift`](../Sources/Wallglobe/DownloadPool.swift) | Shared transfers by image and size, foreground replacements, preview waiters and cancellation |
+| [`FileActivity.swift`](../Sources/Wallglobe/FileActivity.swift) | Scoped path reservations, shared writers, deletion in progress and files published during a scan |
+| [`SystemEvents.swift`](../Sources/Wallglobe/SystemEvents.swift) | Notification registrations, session state, network transitions, background schedules and coalescing display changes |
+| [`ImageFileChecks.swift`](../Sources/Wallglobe/ImageFileChecks.swift) | Off-main probes of the cache, desktop paths and recorded files using snapshots |
 | [`Retention.swift`](../Sources/Wallglobe/Retention.swift) | Calendar cutoffs and the read-only storage estimate |
-| [`SystemHooks.swift`](../Sources/Wallglobe/SystemHooks.swift) | Scheduling, system events, login and Dock integration, file panels, opening URLs and revealing files in Finder |
+| [`SystemHooks.swift`](../Sources/Wallglobe/SystemHooks.swift) | Provides the event sources, scheduler factory, login and Dock integration, file panels, opening URLs and revealing files in Finder |
 | [`MenuBarSymbol.swift`](../Sources/Wallglobe/MenuBarSymbol.swift) | Symbols and localized labels for the menu bar item |
 | [`TemporaryStore.swift`](../Sources/Wallglobe/TemporaryStore.swift) | Temporary stores, run locks and cleanup for snapshots and unbundled launches |
-| [`Library.swift`](../Sources/Wallglobe/Library.swift) | `Library`: histories, favorites and archive as JSON. `Plan`: decisions without side effects (cleanup, random picks, daily images per display, rotation due) |
+| [`Library.swift`](../Sources/Wallglobe/Library.swift) | `Library` and `OwnedFiles`: lists and file identities on disk. `Plan`: feed scheduling and history merging, cleanup, random picks, daily images per display and rotation due |
 | [`Preferences.swift`](../Sources/Wallglobe/Preferences.swift) | Typed access to UserDefaults (injectable for tests) |
 | [`WallpaperClient.swift`](../Sources/Wallglobe/WallpaperClient.swift) | Networking (host allowlist, redirect guard) and the `Bing` and `Spotlight` feed parsers; `WallpaperService` is the protocol the store uses |
 | [`Wallpaper.swift`](../Sources/Wallglobe/Wallpaper.swift) | The source-independent `Wallpaper` model, file names, display date |
@@ -111,9 +116,15 @@ classDiagram
     WallpaperStore *-- PreviewCache
     WallpaperStore *-- RefreshQueue
     WallpaperStore *-- ApplyArbiter
+    WallpaperStore *-- DownloadPool
+    WallpaperStore *-- FileActivity
+    WallpaperStore *-- SystemEvents
 ```
 
-The store owns all four components on the main actor. Their APIs do not depend on `WallpaperStore`.
+The store owns all seven components on the main actor. Their APIs do not depend on `WallpaperStore`.
+They take values or operations, not a reference to the store. The store checks live settings, lists,
+files and screens before acting on a result. Only the store and `PreviewCache` need observable state.
+
 `GalleryState` works on the lists passed in by the store. An archive pick outside both lists leaves
 the cursor in place so browsing returns to the previous image. `PreviewCache` checks the current
 selection again after decoding. Closing the gallery releases all but the current thumbnail; the
@@ -212,13 +223,14 @@ that a later rotation may clear.
 
 ### When to check
 
-`WallpaperStore.isDue(source:lastCheck:nextPublication:now:)` is a pure function (tested in
-`SchedulingTests`):
+`Plan.nextPublication` and `Plan.isFeedDue` use the same instant (tested in `SchedulingTests`).
+For Bing the next publication is the earlier of the last published start plus 24 hours and the
+next plausible future start. The store also checks for an outstanding image or a missing history.
 
 | Source | Due when |
 |---|---|
-| Bing | never checked; or the clock was set back; or now ≥ *next publication* (newest `published` + 24 h) and either there was no check since then or the last one is ≥ 30 min ago. Without a publication time: hourly. |
-| Spotlight | never checked, or the last check was on another day |
+| Bing | never checked; or the clock was set back; or now ≥ *next publication* and either there was no check since then or the last one is ≥ 30 min ago. Without a publication time: hourly. |
+| Spotlight | never checked, the clock was set back or the last check was on another day |
 
 So a Mac that is in use checks Bing once shortly after midnight in the chosen region (the next
 scheduler run, wake or unlock after that time) and, if the image is late, every 30 minutes until it is
@@ -230,6 +242,12 @@ pauses. Only the existing scheduler and system events trigger checks. A successf
 change or restarting clears the extra delay. Manual checks bypass it.
 
 ### Sleep
+
+`SystemEvents` tracks system sleep, display sleep and an inactive user session independently.
+Notifications update `DesktopSession` before calling the store. Each schedule has an identity:
+an already queued callback from a replaced schedule finishes without running its work. Stopping
+removes each observer from its own notification center, invalidates the schedules and cancels
+the network listener and any pending reapplication.
 
 Wallglobe never takes a power assertion, never schedules a wake and has no timers. The scheduler is
 `NSBackgroundActivityScheduler`, which runs work when it suits the system and is skipped while the Mac
@@ -305,14 +323,13 @@ lists `WallpaperStore.displays`, which is updated when displays change; the chos
 again by its display number right before applying (identical monitors may swap keys when rearranged), and
 its key is only used to remember the choice.
 
-Concurrent requests for the same image share one download (`downloads[id-uhd]`) – except that a request of
-the user doesn't join a background download (which may not use Low Data Mode and doesn't wait for a
-network): that one is cancelled and the user's starts and takes over its waiters – the cancelled entry
-points to its successor, so background work that waited for it gets the user's download's result, whichever
-ends first. A download started only for a Spotlight
-preview stops when the last preview waiting for it is cancelled (the menu closed), unless something else
-(applying, a favorite) needs it as well. A cancelled download leaves `downloads` before it is cancelled,
-so nobody joins it while it ends. File writes and
+`DownloadPool` shares a transfer by image ID and requested size. A foreground request replaces a
+background transfer, which cannot use Low Data Mode and does not wait for connectivity. A waiter
+keeps a link to the replacement even if that transfer finishes first. The old transfer cannot clear
+the replacement's entry. A preview-only download stops when its last preview leaves, unless applying
+the image or saving a favorite also needs it. Cancellation removes the entry before stopping the task.
+
+File writes and
 reads of whole images run off the main actor (`Desktop.writePartial`, `Desktop.publish`, `Desktop.read`,
 `Desktop.copy`, `Desktop.thumbnail`). A file is recorded as Wallglobe's *before* it is renamed into place,
 so a crash in between leaves no unrecorded file: the record (`OwnedFiles`, `owned-files.json` in Application
@@ -406,12 +423,13 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   stored images are still Wallglobe's and what the screens show may be replaced), looking for a preview's
   file when the menu opens, finding favorites to download and the file for Shortcuts, whether an image is
   downloaded already (`ensureDownloaded`, also for the HD fallback), what is at an image's name before and
-  after downloading it (`startDownload`: missing, usable – then it is used without the network, e.g. when
+  after downloading it (`download`: missing, usable – then it is used without the network, e.g. when
   another request published it meanwhile – or blocking) and the files copied to a new folder. All of them
-  use `ImageFileChecks`. For reserved lookups, `reserve` waits for a deletion that is running
-  and then reserves the files (`checking`) with no suspension in between, so no deletion runs while they
-  are looked at and the cleanup leaves them alone until they are released (for copying to a new folder:
-  until the source is read). If the folder changed meanwhile (`folderRevision`, advanced on every
+  use `ImageFileChecks`. `FileActivity.withReservation` waits for any deletion to end, then counts
+  reservations for the canonical paths without suspending in between. Cleanup skips those paths until
+  the last lookup returns (for copying to a new folder: until the source is read). Writers register
+  before waiting for deletion. A file published after a cleanup scan started is excluded from that
+  scan, not from an independent storage estimate. If the folder changed meanwhile (`folderRevision`, advanced on every
   effective change: chosen, reset, recovered or lost), the result is `stale`: a cache lookup counts it as
   not downloaded, and a finished download looks at its name in the current folder again before writing.
   A download given up meanwhile (sleep, a preview whose menu closed) reports and writes nothing.
@@ -718,6 +736,10 @@ ownership and identity (folders and symlinks are never "own files"), exclusive w
 rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks and the market detection.
 `GalleryStateTests`, `PreviewCacheTests`, `RefreshQueueTests` and `ApplyArbiterTests` exercise the
 selection, thumbnail lifetime, queue transitions and competing wallpaper requests without a store.
+`DownloadPoolTests`, `FileActivityTests` and `SystemEventsTests` cover handoff order, overlapping
+reservations, writer shutdown, deletion barriers and stale scheduler callbacks in isolation.
+`VolumeTests` on the hosted runner also pairs real files with the same file number on two different
+APFS volumes mounted at the same path; it checks both the foreign file and the original record.
 `RobustnessTests` collects the hostile-input cases from an adversarial test run. `FeatureTests` covers
 favorites (also after a failed read), the archive, cleanup with favorites, deleting through the trash (a
 file that takes the name meanwhile is put back, leftovers are recovered, volumes without ownership), the
@@ -763,6 +785,6 @@ the catalog into `<lang>.lproj`. Strings outside SwiftUI views use `String(local
 2. a parser in `WallpaperClient.swift` that returns `[Wallpaper]` (unique `id`, filesystem-safe `name`
    via `Wallpaper.slug`, `day`, image URLs; `hdURL == uhdURL` if there is only one size),
 3. its hosts in `WallpaperClient.allowedHosts` **and** in [SECURITY.md](../SECURITY.md),
-4. its due rule in `WallpaperStore.isDue` and, if it is not a dated feed, a merge rule in `merge`,
+4. its schedule in `Plan.isFeedDue` and `Plan.nextPublication`, history limit and merge rule in `Plan.historyLimit` and `Plan.mergeHistory`,
 5. the source name in the file name pattern in `Desktop` (`isOwnFileName`, `isReplaceable`),
 6. parser tests with a recorded feed.
