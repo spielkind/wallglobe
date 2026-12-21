@@ -554,6 +554,21 @@ nonisolated final class Gate: @unchecked Sendable {
 
 /// The save and open panels, answered by the test: the store holds the gallery open while one is up.
 @Suite @MainActor struct FilePanelTests {
+    @Test func closingTheGalleryCancelsAPendingSaveDialog() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let service = ControlledService(feed: [sample("a")])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        let save = store.requestSaveCopy()
+        try #require(await eventually { service.started == 1 })
+        store.releasePreviews()
+        service.release(1)
+        await save.value
+        #expect(sandbox.system.panelsShown == 0)
+    }
+
     @Test func savingACopyHoldsTheGalleryAndWritesTheImage() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }

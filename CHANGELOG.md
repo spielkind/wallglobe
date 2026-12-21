@@ -35,7 +35,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   a later upgrade. Offline rotation prefers the selected resolution when both sizes are present.
 - Opening the gallery early restores its position. Save a copy (⌘S) works with More closed.
 - A cancelled shortcut or an inactive session no longer sets a pending wallpaper. Daily changes
-  wait for a successful manual choice, and a failed choice no longer consumes the daily image.
+  respect manual choices in progress, and a failed choice no longer consumes the daily image.
 - Installing a build from source restores the previous app when the new one fails to start.
 
 ### Changed

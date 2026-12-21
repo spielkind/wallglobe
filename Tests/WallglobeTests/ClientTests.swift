@@ -174,6 +174,22 @@ nonisolated final class StubProtocol: URLProtocol, @unchecked Sendable {
         #expect(await store.ensureDownloaded(wallpaper)?.lastPathComponent == wallpaper.fileName(uhd: true))
     }
 
+    @Test @MainActor func aLegacyHDResponseInTheUHDSlotUpgradesWithoutReplacingTheOldFile() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let old = sandbox.file(wallpaper)
+        let data = try testJPEG(width: 1920, height: 1080)
+        let store = sandbox.store(client: client)
+        try #require(try await store.writeOwned(old) { try await Desktop.writePartial(data, for: old) })
+        StubProtocol.reset([wallpaper.uhdURL.absoluteString: .ok(try testJPEG(width: 3840, height: 2160))])
+        let upgrade = try #require(await store.ensureDownloaded(wallpaper))
+        #expect(upgrade != old && Desktop.isOwnFileName(upgrade.lastPathComponent))
+        #expect(try Data(contentsOf: old) == data)
+        #expect(await store.cachedSize(of: wallpaper)?.isUHD == true)
+        #expect(await store.ensureDownloaded(wallpaper) == upgrade)
+        #expect(StubProtocol.requests.count == 1)
+    }
+
     @Test func aCancelledRequestEnds() async throws {
         StubProtocol.reset([wallpaper.hdURL.absoluteString: .hang])
         let request = Task { try await client.getImage(wallpaper.hdURL) }

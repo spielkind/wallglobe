@@ -28,13 +28,20 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
     /// Spotlight only serves one (4K) size.
     var hasSizes: Bool { uhdURL != hdURL }
 
+    func isPublished(at time: Date) -> Bool { source != .bing || (published ?? .distantPast) <= time }
+
     /// `2026-12-09_bing_TempleApollo-1a2b3c4d_uhd.jpg`. The hash of the full id keeps images apart that
     /// share a name (other market, same title); the size keeps an HD fallback from standing in for UHD.
-    func fileName(uhd: Bool) -> String {
-        "\(day)_\(source.rawValue)_\(name)-\(Self.shortHash(id))_\(uhd || !hasSizes ? "uhd" : "hd").jpg"
+    func fileName(uhd: Bool, upgrade: Bool = false) -> String {
+        let stem = upgrade && uhd && hasSizes ? name + "4K" : name
+        return "\(day)_\(source.rawValue)_\(stem)-\(Self.shortHash(id))_\(uhd || !hasSizes ? "uhd" : "hd").jpg"
     }
 
-    var fileNames: [String] { hasSizes ? [fileName(uhd: true), fileName(uhd: false)] : [fileName(uhd: true)] }
+    /// Older versions could have stored an HD response in the UHD slot. Keep that file (possibly
+    /// the desktop picture) and give a real upgrade its own name with the same image ID hash.
+    var fileNames: [String] {
+        hasSizes ? [fileName(uhd: true, upgrade: true), fileName(uhd: true), fileName(uhd: false)] : [fileName(uhd: true)]
+    }
 
     /// Including the dimmed light/dark variants.
     var allFileNames: [String] { fileNames + fileNames.map(Desktop.dimmedName) }

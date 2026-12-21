@@ -109,7 +109,9 @@ classDiagram
   `2026-12-09_bing_TempleApollo-1a2b3c4d_uhd.jpg`. The hash (FNV-1a of the full `id`) keeps images
   apart that share a name – the same title in another market, Spotlight images without a title. The
   size is part of the name, so an HD fallback never stands in for a later 4K download. Bing responses
-  at the UHD URL are classified by their JPEG dimensions. Spotlight offers a single size
+  at the UHD URL are classified by their JPEG dimensions. If a recorded HD image from an earlier
+  version already occupies the UHD name, an upgrade appends `4K` to the stem before the hash;
+  the original is never overwritten or renamed. Spotlight offers a single size
   (`hasSizes == false`). The gallery reads the dimensions on disk, not the name.
 - **`isValid`** checks everything that ends up in a file name or URL (day, name, image hosts, link).
   Feed entries *and* stored histories are filtered with it, so an edited history file can't point
@@ -227,7 +229,8 @@ then (the offline attempt may not have failed yet), the event is remembered and 
 ended.
 Automatic image downloads set `allowsConstrainedNetworkAccess` and `allowsExpensiveNetworkAccess` to
 `false` (Low Data Mode, hotspot, cellular) and fail as offline there; the few-KB feeds and everything the
-user asks for are not restricted. Only the user's requests wait for a network (up to 5 minutes). The UHD → HD
+user asks for are not restricted. User-initiated downloads and manual checks without a history
+can wait for a network (up to 5 minutes). The UHD → HD
 fallback only happens when UHD is missing or unusable, never on network errors.
 
 ### Applying an image
@@ -439,8 +442,8 @@ If a history, favorite, drive or Space changes, the old batch stops.
 For a duration, only images with a valid date in the file name strictly before the local calendar
 cutoff qualify. The current day minus 1, 3 or 12 months defines that cutoff. *Only current images*
 has no minimum age. Encoded JSON must fit the same 8 MB limit used on read. A failed final record
-of a published copy stays in memory for the next check. Quitting gives active file publications and
-pending favorites changes up to five seconds to finish before flushing the write queues.
+of a published copy stays in memory for the next check. Quitting gives pending favorites reads up to
+five seconds, stops new work, then awaits active writers and flushes both write queues.
 
 **Cleanup** (only when retention isn't *Always*; after applying or a history or policy change)
 deletes nothing but files recorded in `owned-files.json` when Wallglobe wrote them – and only if the file at

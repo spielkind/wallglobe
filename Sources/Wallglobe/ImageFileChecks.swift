@@ -37,6 +37,14 @@ nonisolated enum ImageFileChecks {
         return best
     }
 
+    @concurrent
+    static func isSmallerCopy(_ file: URL, identity: String) async -> Bool {
+        guard Desktop.fileIdentity(file) == identity, let size = ImageDimensions(CGImageSourceCreateWithURL(file as CFURL, nil)) else {
+            return false
+        }
+        return !size.isUHD
+    }
+
     /// What is at an image's name: nothing, a usable image (`Desktop.isCachedImage`), or something that
     /// blocks it (see `reportBlocked`).
     /// `stale`: the folder changed while it was looked at – the result is about the old one.

@@ -474,7 +474,8 @@ extension TestSandbox {
         #expect(service.downloads == [a.id, a.id] && store.applied?.id == a.id)
     }
 
-    @Test func startupDoesNotReapplyAnOlderHistoryAfterAFailedSave() async throws {
+    @Test(arguments: [true, false])
+    func startupDoesNotReapplyAnOlderHistoryAfterAFailedSave(legacy: Bool) async throws {
         let sandbox = TestSandbox(defaults: ["source": "spotlight", "market": "de-DE", "autoChange": true])
         defer { sandbox.remove() }
         let old = spotlightSample("old", day: "2026-12-08"), new = spotlightSample("new", day: "2026-12-09")
@@ -482,6 +483,7 @@ extension TestSandbox {
         await first.refreshAndWait(force: true)
         try #require(first.applied?.id == new.id)
         first.stop()
+        if legacy { first.prefs.remove(.checkedImageID) }
         // Only the earlier history survived on disk. The last successful check is still current.
         sandbox.library.saveHistory([old], source: .spotlight, market: "de-DE")
         let service = ScriptedService()
@@ -489,7 +491,9 @@ extension TestSandbox {
         let store = sandbox.store(client: service)
         store.prefs.set(Date.now.addingTimeInterval(-660), .lastAttempt)
         await store.refreshAndWait(automatic: true)
-        #expect(service.fetches == 1 && service.downloads.isEmpty && sandbox.desktop.shown == [new.fileName(uhd: true)])
+        #expect(service.fetches == 1)
+        #expect(service.downloads.isEmpty)
+        #expect(sandbox.desktop.shown == [new.fileName(uhd: true)])
     }
 
     @Test func anUpcomingBingImageCannotDisplaceTodaysImage() async throws {
@@ -502,6 +506,35 @@ extension TestSandbox {
         #expect(store.applied?.id == current.id && store.nextPublication == current.published?.addingTimeInterval(86_400))
         #expect(await store.applyNewest())
         #expect(store.applied?.id == current.id)
+        #expect(await store.pool(.recent).map(\.id) == [current.id])
+        #expect(!store.randomPool(downloaded: [future]).contains(future))
+    }
+
+    @Test func anImplicitMarketDoesNotInheritAnotherMarketsCheck() {
+        let previous = WallpaperClient.defaultMarket == "de-DE" ? "en-US" : "de-DE"
+        let time = Date.now.timeIntervalSince1970
+        let sandbox = TestSandbox(defaults: ["lastCheck": time, "feedChecks": [Library.historyName(.bing, previous): time]])
+        defer { sandbox.remove() }
+        let store = sandbox.store()
+        #expect(store.lastSuccessfulCheck == nil && store.prefs.date(.lastCheck) == nil)
+    }
+
+    @Test func enablingAutomaticChangesCannotOverrideALaterSuccessfulChoice() async throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        let images = [sample("today"), sample("mine", day: "2026-12-08")]
+        sandbox.library.saveHistory(images, source: .bing, market: "de-DE")
+        let gate = Gate()
+        defer { gate.open() }
+        let store = sandbox.store(client: ScriptedService(feed: images, fetchGate: gate))
+        store.autoChange = true
+        try #require(await eventually { gate.isWaiting })
+        store.select(offset: 1)
+        store.applyCurrent()
+        try #require(await eventually { store.applied?.name == "mine" })
+        gate.open()
+        await store.refreshAndWait()
+        #expect(store.applied?.name == "mine" && sandbox.desktop.changes == 1)
     }
 
     @Test func returningToARegionOfflineShowsItsLastSuccessfulCheck() async throws {
@@ -1004,26 +1037,55 @@ extension TestSandbox {
         #expect(Desktop.fileIdentity(sandbox.file(a)).map { store.ownedFiles.files[Desktop.canonicalPath(sandbox.file(a))] == $0 } == true)
     }
 
-    @Test func eachScreenKeepsItsImageWhenTheFolderChanges() async throws {
+    @Test(arguments: [true, false])
+    func eachScreenKeepsItsImageWhenTheFolderChanges(replacedMain: Bool) async throws {
         let sandbox = TestSandbox(defaults: ["perDisplay": true])
         defer { sandbox.remove() }
         sandbox.desktop.setScreens(["Main", "Side"])
         let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
         sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
         let a = sample("a", day: "2026-12-10"), b = sample("b")
-        let store = sandbox.store(feed: [a, b])
+        let c = sample("c", day: "2026-12-07")
+        let store = sandbox.store(feed: [a, b, c])
         store.startWork()
         #expect(await store.applyNewest())
+        if replacedMain {
+            store.select(offset: 2)
+            store.applyCurrent(onDisplay: store.displays[0])
+            try #require(await eventually { store.applied?.id == c.id })
+        }
+        let main = replacedMain ? c : a
 
         store.resetFolder()
         #expect(await eventually { sandbox.desktop.images.values.allSatisfy { $0.path.hasPrefix(sandbox.folder.path) } })
-        #expect(sandbox.desktop.shown == [a.fileName(uhd: true), b.fileName(uhd: true)])
-        #expect(store.prefs.string(.appliedPath) == sandbox.file(a).path)
+        #expect(sandbox.desktop.shown == [main.fileName(uhd: true), b.fileName(uhd: true)])
+        #expect(store.prefs.string(.appliedPath) == sandbox.file(main).path)
         store.rotation = 60
         sandbox.desktop.setScreens(["Main", "Side", "New"])
         sandbox.desktop.images["display-2"] = URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic")
         sandbox.system.app.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        #expect(await eventually { sandbox.desktop.shown[2] == a.fileName(uhd: true) })
+        #expect(await eventually { sandbox.desktop.shown[2] == main.fileName(uhd: true) })
+    }
+
+    @Test func onlyUnmountingTheSelectedVolumeSwitchesToTheFallback() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let disk = sandbox.directory.appending(path: "Disk", directoryHint: .isDirectory)
+        let custom = disk.appending(path: "Images", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let store = sandbox.store(feed: [sample("a")])
+        store.startWork()
+        await store.waitForLibrary()
+        func unmount(_ url: URL) {
+            sandbox.system.workspace.post(
+                name: NSWorkspace.didUnmountNotification, object: nil, userInfo: [NSWorkspace.volumeURLUserInfoKey: url])
+        }
+        unmount(sandbox.directory.appending(path: "Dis"))
+        #expect(WallpaperStore.isSameFolder(store.folder, custom))
+        unmount(disk)
+        #expect(store.folderWarning != nil && store.hasCustomFolder && WallpaperStore.isSameFolder(store.folder, sandbox.folder))
+        sandbox.system.post(NSWorkspace.didMountNotification)
+        #expect(store.folderWarning == nil && WallpaperStore.isSameFolder(store.folder, custom))
     }
 
     /// An image being set while the folder changes ends first: if it fails, the wallpaper still moves along.
@@ -1504,15 +1566,32 @@ extension TestSandbox {
         #expect(service.fetches == 2 && service.lastFetchWasAutomatic && store.applied?.id == current.id)
     }
 
-    @Test func cancellationWhileDownloadingLeavesTheDesktopUntouched() async throws {
+    @Test func aCancelledRefreshShortcutCannotStartAnAutomaticApply() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let gate = Gate()
+        defer { gate.open() }
+        let service = ScriptedService(feed: [sample("a")], fetchGate: gate)
+        let store = sandbox.store(client: service)
+        let check = Task { try await RefreshIntent.run(store) }
+        try #require(await eventually { gate.isWaiting })
+        check.cancel()
+        gate.open()
+        await #expect(throws: CancellationError.self) { try await check.value }
+        #expect(sandbox.desktop.changes == 0 && service.downloads.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func interruptionWhileDownloadingLeavesTheDesktopUntouched(cancel: Bool) async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let service = ControlledService(feed: [sample("a")])
         defer { service.releaseAll() }
         let store = sandbox.store(client: service)
+        store.startWork()
         let daily = Task { await store.applyNewest() }
         try #require(await eventually { service.started == 1 })
-        daily.cancel()
+        if cancel { daily.cancel() } else { sandbox.system.post(NSWorkspace.sessionDidResignActiveNotification) }
         service.release(1)
         #expect(await !daily.value)
         #expect(sandbox.desktop.changes == 0 && store.prefs.string(.appliedID) == nil)

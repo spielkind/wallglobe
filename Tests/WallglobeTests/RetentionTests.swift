@@ -105,6 +105,33 @@ import Testing
         #expect(!Desktop.isMissing(file) && store.ownedFiles.files[Desktop.canonicalPath(file)] != nil)
     }
 
+    @Test func aHistoryUpdatedAndSwitchedAwayDuringAScanStillProtectsItsImages() async throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        let image = sample("returned")
+        let service = ScriptedService(feed: [image])
+        service.setFeed([sample("other")], market: "en-US")
+        let store = sandbox.store(client: service)
+        await store.waitForLibrary()
+        let file = try #require(await store.ensureDownloaded(image))
+        let gate = Gate()
+        defer { gate.open() }
+        let cleanup = Task {
+            await FileTestSeams.$afterCleanupScan.withValue({ await gate.wait() }) {
+                store.retention = .current
+                await store.cleanUpAndWait()
+            }
+        }
+        try #require(await eventually { gate.isWaiting })
+        await store.refreshAndWait(force: true)
+        store.market = "en-US"
+        await store.refreshAndWait()
+        try #require(store.current?.name == "other")
+        gate.open()
+        await cleanup.value
+        #expect(!Desktop.isMissing(file))
+    }
+
     @Test func aPartialHistoryProtectsItsImageWithoutWritingACopyOnPreview() async throws {
         let sandbox = TestSandbox(defaults: ["market": "en-US"])
         defer { sandbox.remove() }
@@ -123,7 +150,8 @@ import Testing
         #expect(!files.contains { $0.contains(".broken-") })
     }
 
-    @Test func retryCanReadRestoredFavoritesWithoutChangingThem() async throws {
+    @Test(arguments: [true, false])
+    func retryCanReadRestoredFavoritesWithoutChangingThem(partial: Bool) async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
         let file = sandbox.library.directory.appending(path: Library.favoritesName)
@@ -131,12 +159,31 @@ import Testing
         let store = sandbox.store()
         #expect(await !store.storagePreview(for: .month).canEvaluate)
         try FileManager.default.removeItem(at: file)
-        let data = try JSONEncoder().encode([sample("restored")])
+        var data = try JSONEncoder().encode([sample("restored")])
+        if partial {
+            data.removeLast()
+            data.append(Data(",42]".utf8))
+            try data.write(to: sandbox.library.directory.appending(path: "favorites.json.broken-1"))
+        }
         try data.write(to: file)
         await store.retryStorageReads()
         #expect(await store.storagePreview(for: .month).canEvaluate)
         #expect(store.isFavorite(sample("restored")))
         #expect(try Data(contentsOf: file) == data)
+    }
+
+    @Test func retryingOwnershipRefreshesTheSettingsEstimate() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let record = sandbox.library.directory.appending(path: OwnedFiles.fileName)
+        try FileManager.default.createDirectory(at: record, withIntermediateDirectories: true)
+        let store = sandbox.store()
+        await store.waitForLibrary()
+        let revision = store.storageRevision
+        try FileManager.default.removeItem(at: record)
+        try Data("{}".utf8).write(to: record)
+        await store.retryStorageReads()
+        #expect(store.storageRevision != revision && !store.ownedFiles.isUnreadable)
     }
 
     @Test func inUseImagesProtectBothDimmedAndOriginalPaths() {

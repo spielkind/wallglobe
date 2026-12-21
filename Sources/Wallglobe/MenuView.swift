@@ -342,7 +342,7 @@ private struct Gallery: View {
                     Button("Open full size", systemImage: "arrow.up.left.and.arrow.down.right") { Task { await store.openFullSize() } }
                     Button("Learn more", systemImage: "info.circle") { store.openInfo() }.disabled(wallpaper.infoURL == nil)
                     Divider()
-                    Button("Save a copy…", systemImage: "square.and.arrow.down") { Task { await store.saveCopy() } }
+                    Button("Save a copy…", systemImage: "square.and.arrow.down") { store.requestSaveCopy() }
                         .keyboardShortcut("s")
                     Button("Show in Finder", systemImage: "folder") { Task { await store.revealInFinder() } }
                 } label: {

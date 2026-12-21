@@ -303,7 +303,7 @@ final class Library {
                 var list = StoredList(items: decoded.filter(\.isValid), retained: decoded.filter { !$0.isValid })
                 if decoded.count < entries.count {
                     list.protectedHashes = protectedHashes(in: data)
-                    list.copyFailed = preview || !keepCopy(url, data)
+                    list.copyFailed = !keepCopy(url, data, readOnly: preview)
                 }
                 return list
             }
@@ -325,7 +325,7 @@ final class Library {
     /// A list with entries that can't be decoded: a copy of the file as it is (unless there is one
     /// already), since the next save leaves them out. Their images stay protected by it. `false`: no copy –
     /// the file must not be saved (see `took`).
-    nonisolated private static func keepCopy(_ url: URL, _ data: Data) -> Bool {
+    nonisolated private static func keepCopy(_ url: URL, _ data: Data, readOnly: Bool) -> Bool {
         let folder = url.deletingLastPathComponent()
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
         let copies = names.filter { $0.hasPrefix(url.lastPathComponent + brokenMark) }
@@ -337,6 +337,7 @@ final class Library {
                 && readBounded(copy, limit: data.count) == data
         }
         guard !same else { return true }
+        guard !readOnly else { return false }
         log.error("Entries of \(url.lastPathComponent, privacy: .public) can't be read, a copy is kept")
         let copy = brokenURL(for: url)
         do { try data.write(to: copy, options: .withoutOverwriting) } catch {
