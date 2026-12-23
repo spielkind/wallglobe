@@ -53,6 +53,7 @@ flowchart LR
 | [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
 | [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | Observable state for the UI and Shortcuts. Owns lists and settings, runs refreshes and rotations, makes the final decision about changing the desktop |
 | [`ImageRepository.swift`](../Sources/Wallglobe/ImageRepository.swift) | The image folder and everything in it: access to it, downloads, dimmed variants, the record of Wallglobe's files and their cleanup. Hands out files as leases, see [Image files and their folder](#image-files-and-their-folder) |
+| [`DesktopReconciler.swift`](../Sources/Wallglobe/DesktopReconciler.swift) | The only place that changes the desktop: what each display should show (`DesktopIntent`) and which pictures a trigger may replace, see [Spaces and displays](#spaces-and-displays) |
 | [`GalleryState.swift`](../Sources/Wallglobe/GalleryState.swift) | Collection, cursor, selection outside the lists and restoration after loading |
 | [`PreviewCache.swift`](../Sources/Wallglobe/PreviewCache.swift) | Decoded thumbnails, which to keep, failures and Spotlight preview download status |
 | [`RefreshQueue.swift`](../Sources/Wallglobe/RefreshQueue.swift) | One active check, merging waiting requests, cancellation and deferred network returns |
@@ -69,7 +70,7 @@ flowchart LR
 | [`Preferences.swift`](../Sources/Wallglobe/Preferences.swift) | Typed access to UserDefaults (injectable for tests) |
 | [`WallpaperClient.swift`](../Sources/Wallglobe/WallpaperClient.swift) | Networking (host allowlist, redirect guard) and the `Bing` and `Spotlight` feed parsers; `WallpaperService` is the protocol the store uses |
 | [`Wallpaper.swift`](../Sources/Wallglobe/Wallpaper.swift) | The source-independent `Wallpaper` model, file names, display date |
-| [`Desktop.swift`](../Sources/Wallglobe/Desktop.swift) | Talking to macOS: setting the wallpaper per screen, which wallpapers may be replaced, file ownership checks, thumbnail decoding |
+| [`Desktop.swift`](../Sources/Wallglobe/Desktop.swift) | Talking to macOS: the screens and their wallpapers, whose picture is shown, file ownership checks, thumbnail decoding |
 | [`Dimming.swift`](../Sources/Wallglobe/Dimming.swift) | Light/dark HEIC for *Dim in Dark Mode* |
 | [`Intents.swift`](../Sources/Wallglobe/Intents.swift) | Shortcuts actions and their suggested phrases |
 | [`Snapshot.swift`](../Sources/Wallglobe/Snapshot.swift) | Debug builds only: captures the menu and the settings window as PNG files (`--snapshot <dir>`, optionally with local `--sample` images instead of the feed) for the README, on temporary settings and folders |
@@ -124,6 +125,8 @@ classDiagram
     WallpaperStore *-- ApplyArbiter
     WallpaperStore *-- SystemEvents
     WallpaperStore *-- ImageRepository
+    WallpaperStore ..> DesktopReconciler : sets the desktop through
+    DesktopReconciler ..> DesktopIntent
     ImageRepository *-- DownloadPool
     ImageRepository *-- FileActivity
     ImageRepository *-- OwnedFiles
@@ -413,7 +416,20 @@ macOS only lets apps set the wallpaper of the *active* Space of each screen; the
 for all Spaces. Wallglobe therefore re-applies the current image when the active Space changes or
 displays are (re)connected – after the events have settled for 0.5 s (they come in bursts), only
 while *New image of the day* or rotation is on and the session is active, and only over wallpapers it
-may replace (`Desktop.isReplaceable`). Each screen gets its entry in `screenFiles`, or `appliedPath`:
+may replace. Each screen gets what `DesktopIntent` holds for it: its entry in `screenFiles`, or `appliedPath`.
+
+`DesktopReconciler` is the only place that changes the desktop. `Desktop.kind` tells whose picture a screen
+shows, and `DesktopReconciler.Trigger` whether it may be replaced:
+
+| Trigger | Wallglobe's own | macOS default or gone | someone else's | can't be read |
+|---|---|---|---|---|
+| Space or display became visible | replace | replace | keep | keep |
+| *Dim in Dark Mode* switched | swap for its variant | swap if it was Wallglobe's | keep | keep |
+
+Folder moves, rotation, the daily image and manual choices also set the desktop through the reconciler, but
+still decide in `WallpaperStore` what they replace.
+
+For a Space or display that became visible:
 
 ```mermaid
 flowchart LR
@@ -537,8 +553,8 @@ one of them. Test names are functions in `Tests/WallglobeTests`.
 
 | Rule | Why | Enforced in | Tests |
 |---|---|---|---|
-| **Pictures of others:** a folder move, `reapply()` and dimming leave a picture someone else set alone; a manual choice, the daily image and rotation replace it | Wallglobe doesn't own the desktop: System Settings and other apps change it, too | `folderChanged` (`stillShown`), `reapply`, `updateDimming` | `aPictureSetInSystemSettingsDuringAFolderChangeStays`, `aPictureSetInSystemSettingsWhileAMoveDownloadsStays`, `newSpacesAndDisplaysGetTheImageButUserPicturesStay`, `aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse` |
-| **Spaces:** a Space that can't be observed is never assumed to show anything in particular | macOS only tells the picture of the active Space | `reapply`, `ImageFileChecks.reapplyChecks`, `Desktop.isReplaceable` | `onlyDefaultMissingOrOwnWallpapersAreReplacedOnOtherSpaces`, `aLinkToADriveThatIsntThereKeepsThePicture` |
+| **Pictures of others:** a folder move, `reapply()` and dimming leave a picture someone else set alone; a manual choice, the daily image and rotation replace it | Wallglobe doesn't own the desktop: System Settings and other apps change it, too | `folderChanged` (`stillShown`), `DesktopReconciler.Trigger` | `aPictureSetInSystemSettingsDuringAFolderChangeStays`, `aPictureSetInSystemSettingsWhileAMoveDownloadsStays`, `newSpacesAndDisplaysGetTheImageButUserPicturesStay`, `aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse` |
+| **Spaces:** a Space that can't be observed is never assumed to show anything in particular | macOS only tells the picture of the active Space | `DesktopReconciler.showOnNewlyVisible`, `Desktop.kind` | `theTriggerDecidesWhatMayBeReplaced`, `aPictureThatChangedDuringTheChecksStays`, `picturesAreOwnVacantOrChosenByTheUser`, `aLinkToADriveThatIsntThereKeepsThePicture` |
 | **Displays:** a change for one display doesn't alter another | per-display choices and folder moves overlap | `ApplyArbiter.Target`, `screenFiles` | `completingAnOlderPickCannotClearItsReplacementOrAnotherDisplay`, `aDisplayConnectedWhileAMoveDownloadsKeepsItsPicture` |
 | **Superseded requests:** a request that was replaced is never applied; its download may still finish for others waiting for it | what the user wants and what is being transferred have separate lifetimes | `ApplyArbiter.begin`, `Request.waitForFile`, `DownloadPool` | `preparingANewChoiceAlreadySupersedesAnOlderDownload`, `aCancelledCallerLeavesImmediatelyWithoutStoppingTheOtherWaiter` |
 | **User first:** a user's choice wins over automatic work | it is what the user asked for | `ApplyArbiter.userIsChoosing`, `canRotate`, `allowsDaily` | `theUsersChoiceWinsOverASlowImageOfTheDay`, `sleepingDuringAnAutomaticCheckDoesNotUndoAManualPick`, `aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse` |
@@ -858,6 +874,8 @@ rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks a
 selection, thumbnail lifetime, queue transitions and competing wallpaper requests without a store.
 `ImageRepositoryTests` covers leases across folder changes and cleanup, `FolderAccessTests` that access to a
 chosen folder is started and stopped in pairs (counted by `TestSystem.folderAccess`).
+`DesktopReconcilerTests` has the table of triggers and shown pictures, and changes the desktop and the intent
+while the files are being checked.
 `DownloadPoolTests`, `FileActivityTests` and `SystemEventsTests` cover handoff order, overlapping
 reservations, writer shutdown, deletion barriers and stale scheduler callbacks in isolation.
 `VolumeTests` on the hosted runner advances the lower of two APFS file numbers until a real pair
@@ -909,5 +927,5 @@ the catalog into `<lang>.lproj`. Strings outside SwiftUI views use `String(local
    via `Wallpaper.slug`, `day`, image URLs; `hdURL == uhdURL` if there is only one size),
 3. its hosts in `WallpaperClient.allowedHosts` **and** in [SECURITY.md](../SECURITY.md),
 4. its schedule in `Plan.isFeedDue` and `Plan.nextPublication`, history limit and merge rule in `Plan.historyLimit` and `Plan.mergeHistory`,
-5. the source name in the file name pattern in `Desktop` (`isOwnFileName`, `isReplaceable`),
+5. the source name in the file name pattern in `Desktop` (`isOwnFileName`),
 6. parser tests with a recorded feed.

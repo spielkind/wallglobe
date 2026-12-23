@@ -8,8 +8,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 - Internal: the image folder, downloads, dimmed variants and the cleanup now have a single owner
-  (`ImageRepository`). A file in use keeps its folder accessible and is safe from the cleanup. No changes
-  to the interface, settings or stored file formats.
+  (`ImageRepository`), and the desktop is changed in one place only (`DesktopReconciler`). A file in use
+  keeps its folder accessible and is safe from the cleanup. No changes to the interface, settings or
+  stored file formats.
 
 ## [0.7.2] - 2026-12-23
 

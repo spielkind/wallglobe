@@ -358,9 +358,9 @@ final class ImageRepository {
         return dimmed() ? await self.dimmed(original) : original
     }
 
-    /// Which recorded files are Wallglobe's and which shown pictures it may replace – for the folder in use
+    /// Which wanted files are Wallglobe's and whose the shown pictures are – for the folder in use
     /// when this returns. Checked off the main thread: a folder or a picture may be on a network drive.
-    func reapplyChecks(wanted: Set<URL>, shown: Set<URL>) async -> (managed: Set<URL>, replaceable: Set<URL>) {
+    func reapplyChecks(wanted: Set<URL>, shown: Set<URL>) async -> (managed: Set<URL>, shown: [URL: ShownPicture]) {
         while true {
             let folder = current
             let checks = await ImageFileChecks.reapplyChecks(

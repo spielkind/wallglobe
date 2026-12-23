@@ -8,9 +8,12 @@ nonisolated enum ImageFileChecks {
 
     @concurrent
     static func reapplyChecks(wanted: Set<URL>, shown: Set<URL>, folders: [URL], ownFolders: [URL]) async -> (
-        managed: Set<URL>, replaceable: Set<URL>
+        managed: Set<URL>, shown: [URL: ShownPicture]
     ) {
-        (wanted.filter { isManaged($0, folders: folders) }, shown.filter { Desktop.isReplaceable($0, ownFolders: ownFolders) })
+        (
+            wanted.filter { isManaged($0, folders: folders) },
+            Dictionary(uniqueKeysWithValues: shown.map { ($0, Desktop.kind(of: $0, ownFolders: ownFolders)) })
+        )
     }
 
     static func isManaged(_ url: URL, folders: [URL]) -> Bool {
