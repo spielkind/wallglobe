@@ -302,10 +302,13 @@ final class ImageRepository {
         wanted: @MainActor () -> Bool
     ) async -> [DesktopImage?]? {
         var previous: ImageFolder?
+        // Kept from the cleanup until the images found in the new folder have leases of their own
+        var copies: [ImageLease] = []
+        defer { withExtendedLifetime(copies) {} }
         while true {
             let folder = current
             if let previous {
-                await copyImages(of: wallpapers, from: previous)
+                copies = await copyImages(of: wallpapers, from: previous)
                 guard wanted() else { return nil }
             }
             previous = folder

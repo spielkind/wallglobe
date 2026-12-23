@@ -50,6 +50,45 @@ import Testing
         #expect(Desktop.isMissing(file))
     }
 
+    /// Without a store that is applying, which keeps the cleanup away altogether: the first image is still being
+    /// downloaded when the cleanup runs, and the second, in no list, was copied to the new folder.
+    @Test func copiesOfAnImageBeingPreparedAreKeptFromTheCleanup() async throws {
+        let sandbox = TestSandbox(defaults: ["retention": "current"])
+        defer { sandbox.remove() }
+        try choose(try customFolder(sandbox), in: sandbox)
+        let missing = sample("missing", day: "2001-01-02"), archived = sample("archived", day: "2001-01-01")
+        let service = ControlledService(feed: [], image: try testJPEG())
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        service.release(1)
+        try #require(await store.ensureDownloaded(archived) != nil)
+        var arbiter = ApplyArbiter()
+        let request = arbiter.begin(.allScreens, reason: .user, generation: 0)
+        let gate = Gate()
+        defer { gate.open() }
+        let preparing = Task {
+            await FileTestSeams.$beforeDimming.withValue({ await gate.wait() }) {
+                await store.images.prepare([missing, archived], for: request, anySize: true, dimmed: { true }, wanted: { true })
+            }
+        }
+        try #require(await eventually { service.started == 2 })
+        service.fail(2)
+        try #require(await eventually { gate.isWaiting }, "the archived image was found in the old folder")
+        store.resetFolder()
+        gate.open()
+        try #require(await eventually { service.started == 3 }, "looked for again in the new one, the first is held")
+        let copy = sandbox.file(archived)
+        try #require(!Desktop.isMissing(copy))
+        await store.cleanUpAndWait()
+        #expect(!Desktop.isMissing(copy))
+
+        service.releaseAll()
+        let images = await preparing.value
+        #expect(images?.last??.original.url.path == copy.path)
+        #expect(service.started == 3, "copied, not downloaded again")
+    }
+
     /// The variants are ready when the folder changes: what is remembered must not lead back to the old one.
     @Test func aDimmingSwitchDuringAFolderChangeRemembersNoFileInTheOldFolder() async throws {
         let sandbox = TestSandbox()
