@@ -192,6 +192,7 @@ private struct Gallery: View {
                 Label(store.refreshing ? "Loading…" : "No images yet", systemImage: "photo")
             } actions: {
                 Button("Retry") { store.refresh(force: true) }.disabled(store.refreshing)
+                FeedMenu()
             }
             .frame(height: 200)
         }
@@ -237,14 +238,21 @@ private struct Gallery: View {
             .accessibilityElement(children: .contain)
             .accessibilityAction(named: "Open full size") { Task { await store.openFullSize() } }
             .overlay(alignment: .topLeading) {
-                HStack(spacing: 4) {
-                    if store.isShown(wallpaper) { Image(systemName: "checkmark.circle.fill").accessibilityLabel("On the desktop") }
-                    Text(wallpaper.displayDay)
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        if store.isShown(wallpaper) {
+                            Image(systemName: "checkmark.circle.fill").accessibilityLabel("On the desktop")
+                        }
+                        Text(wallpaper.displayDay)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .glassEffect()
+                    // The favorites come from any source
+                    if store.collection == .recent { FeedMenu() }
                 }
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .glassEffect()
                 .padding(8)
+                .padding(.trailing, 40)  // the star
             }
             .overlay(alignment: .topTrailing) {
                 let favorite = store.isFavorite(wallpaper)
@@ -369,6 +377,41 @@ private struct Gallery: View {
 /// The settings window's content. Only controls that open downward or not at all: a pop-up menu puts the
 /// selected item over its button and so can reach up over the menu bar, where menu bar managers like
 /// Bartender take any Wallglobe window for another menu bar item.
+/// Source and region, to try out in the gallery: the desktop stays as it is.
+private struct FeedMenu: View {
+    @Environment(WallpaperStore.self) private var store
+
+    var body: some View {
+        // Choosing the current value again changes nothing
+        let source = Binding(get: { store.source }, set: { if $0 != store.source { store.source = $0 } })
+        let market = Binding(get: { store.market }, set: { if $0 != store.market { store.market = $0 } })
+        let region = Locale(identifier: store.market).region.flatMap { Locale.current.localizedString(forRegionCode: $0.identifier) }
+        let title = "\(store.source.label) · \(region ?? store.market)"
+        Menu {
+            Picker("Source", selection: source) {
+                ForEach(Source.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.inline)
+            Picker("Region", selection: market) {
+                ForEach(WallpaperClient.markets, id: \.self) { Text(verbatim: SettingsView.marketName($0)).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Text(verbatim: title).lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.down").imageScale(.small)
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .contentShape(.capsule)
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .glassEffect(.regular.interactive())
+        .help("Source and region of the images. The wallpaper stays until the next new image.")
+        .accessibilityLabel("Source and region").accessibilityValue(Text(verbatim: title))
+    }
+}
+
 struct SettingsView: View {
     static let width: CGFloat = 480
     @Environment(WallpaperStore.self) private var store

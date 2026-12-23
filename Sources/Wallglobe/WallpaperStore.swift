@@ -388,7 +388,7 @@ final class WallpaperStore: ImageRepositoryHost {
     // MARK: Refresh
 
     /// Fetches the feed if due (or forced). With auto-change on, a newly published image is applied once;
-    /// `applyNewest` applies the newest image even if it was applied before (after switching feeds).
+    /// `applyNewest` applies the newest image even if it was applied before (when the setting is switched on).
     func refresh(force: Bool = false, applyNewest: Bool = false, automatic: Bool = false) {
         enqueue(.init(force: force, applyNewestAfter: applyNewest ? applyArbiter.lastSuccessfulPick : nil, automatic: automatic))
     }
@@ -480,6 +480,8 @@ final class WallpaperStore: ImageRepositoryHost {
             guard generation == self.generation, !Task.isCancelled, request.wanted else { return }
             backoff = FeedBackoff()
             let archive = source == .spotlight ? library.archive : []
+            // Another source or region was chosen – unless no daily image was ever set (the first launch)
+            let isFirstCheckOfFeed = prefs.date(.lastCheck) == nil && prefs.string(.autoAppliedID) != nil
             let checked = Date.now
             prefs.set(checked, .lastCheck)
             prefs.recordCheck(checked, source: source, market: market)
@@ -498,6 +500,8 @@ final class WallpaperStore: ImageRepositoryHost {
             errorMessage = nil
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
             galleryState.selectRecent(selectedID, in: recent)
+            // What is there already isn't new: switching the feed leaves the desktop alone until the next image
+            if isFirstCheckOfFeed, let newest = schedule().published.first { prefs.set(newest.id, .autoAppliedID) }
             await applyDailyIfNeeded(request, generation: generation)
             if !Task.isCancelled, generation == self.generation, changed || retention != .always { images.cleanUp() }
         } catch {
@@ -558,7 +562,7 @@ final class WallpaperStore: ImageRepositoryHost {
         }
         galleryState.selectRecent(nil, in: recent)
         previewCache.prune(history: recent, favorites: favorites)
-        refresh(force: true, applyNewest: true)
+        refresh(force: true)
     }
 
     /// A feed switch invalidates the previous read. On retry keep the current selection and append

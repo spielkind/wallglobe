@@ -1191,6 +1191,26 @@
         }
       }
     },
+    "Source and region": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quelle und Region"
+          }
+        }
+      }
+    },
+    "Source and region of the images. The wallpaper stays until the next new image.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quelle und Region der Bilder. Das Hintergrundbild bleibt bis zum nächsten neuen Bild."
+          }
+        }
+      }
+    },
     "Source code": {
       "localizations": {
         "de": {

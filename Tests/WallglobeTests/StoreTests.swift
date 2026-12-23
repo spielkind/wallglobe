@@ -567,6 +567,49 @@ extension TestSandbox {
         #expect(store.applied?.name == "mine" && sandbox.desktop.changes == 1)
     }
 
+    /// Online, or only after the network is back: what the new feed has already isn't set, its next image is.
+    @Test(arguments: [false, true])
+    func switchingTheRegionLeavesTheDesktopAloneUntilTheNextImage(offline: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "market": "de-DE"])
+        defer { sandbox.remove() }
+        let german = sample("german"), american = sample("american"), next = sample("next", day: "2026-12-10")
+        let service = ScriptedService(feed: [german])
+        service.setFeed([american], market: "en-US")
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        try #require(sandbox.desktop.shown == [german.fileName(uhd: true)])
+        let intent = store.prefs.desktopIntent
+
+        if offline { service.fetchError = URLError(.notConnectedToInternet) }
+        store.market = "en-US"
+        await store.refreshAndWait()
+        service.fetchError = nil
+        await store.refreshAndWait(force: true)
+        #expect(store.current?.id == american.id, "the gallery shows the new region")
+        #expect(sandbox.desktop.shown == [german.fileName(uhd: true)] && store.prefs.desktopIntent == intent)
+        #expect(service.downloads == [german.id])
+
+        service.setFeed([next, american], market: "en-US")
+        await store.refreshAndWait(force: true)
+        #expect(sandbox.desktop.shown == [next.fileName(uhd: true)])
+    }
+
+    @Test func aChosenImageSurvivesASwitchOfTheSource() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let a = sample("a"), mine = sample("mine", day: "2026-12-08")
+        let store = sandbox.store(feed: [a, mine])
+        await store.refreshAndWait(force: true)
+        store.select(offset: 1)
+        store.applyCurrent()
+        try #require(await eventually { store.applied?.id == mine.id && !store.isApplying })
+        store.source = .spotlight
+        await store.refreshAndWait()
+        store.source = .bing
+        await store.refreshAndWait()
+        #expect(sandbox.desktop.shown == [mine.fileName(uhd: true)])
+    }
+
     @Test func returningToARegionOfflineShowsItsLastSuccessfulCheck() async throws {
         let sandbox = TestSandbox(defaults: ["market": "de-DE"])
         defer { sandbox.remove() }
