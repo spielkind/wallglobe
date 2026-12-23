@@ -6,6 +6,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
 ### Added
 - Browsing back in *Recent* no longer ends with the feed: the images of the chosen source that are
   already in the image folder follow, newest first, also offline.
@@ -401,7 +403,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/spielkind/wallglobe/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/spielkind/wallglobe/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/spielkind/wallglobe/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/spielkind/wallglobe/compare/v0.6.2...v0.7.0
