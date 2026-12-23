@@ -1107,15 +1107,17 @@ final class WallpaperStore: ImageRepositoryHost {
         case .allScreens:
             for (i, screen) in screens.enumerated() { assignment[screen.key] = shown[i % shown.count] }
         }
-        let mainFile = shown[0]!
         let (succeeded, error) = reconciler.set { assignment[$0.key] }
         let mainSucceeded = screens.first.map { succeeded.contains($0.key) } == true
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
             let manualPick = applyArbiter.recordChange(request, generation: self.generation, mainSucceeded: mainSucceeded)
-            record(
-                assignment.filter { succeeded.contains($0.key) }, onAllScreens: target == .allScreens, main: first, mainFile: mainFile,
-                screens: screens)
+            record(assignment.filter { succeeded.contains($0.key) }, main: mainSucceeded ? first : nil) { intent, files in
+                switch target {
+                case .allScreens: intent.showEverywhere(files, on: screens.map(\.key), keepingOthers: perDisplay)
+                case .screen: intent.show(files, on: screens.map(\.key))
+                }
+            }
             // A picked image stays for a full rotation interval
             if !reason.automatic { prefs.set(Date.now, .lastRotation) }
             if manualPick, autoChange, let newest = publishedHistory.first { prefs.set(newest.id, .autoAppliedID) }
@@ -1130,27 +1132,13 @@ final class WallpaperStore: ImageRepositoryHost {
     }
 
     /// Remembers what is where, for new Spaces and displays and to keep the files from being cleaned up.
-    private func record(
-        _ assignment: [String: URL], onAllScreens: Bool, main: Wallpaper, mainFile: URL, screens: [DesktopScreen], folderMove: Bool = false
-    ) {
-        let mainKey = screens.first?.key
-        let paths = assignment.mapValues(\.path)
-        if onAllScreens {
-            if let mainKey, paths[mainKey] != nil { prefs.set(mainFile.path, .appliedPath) }
-            // With an image per display, a display that is unplugged right now or failed keeps its own
-            let kept = perDisplay ? prefs.screenFiles.filter { paths[$0.key] == nil } : [:]
-            let all = kept.merging(paths) { $1 }
-            // One map entry less only after a complete apply of one image everywhere, with nothing kept for later
-            let uniform = kept.isEmpty && paths.count == screens.count && Set(paths.values).count <= 1
-            prefs.screenFiles = uniform ? [:] : all
-        } else {
-            if prefs.string(.appliedPath) == nil || (folderMove && mainKey.flatMap { paths[$0] } != nil) {
-                prefs.set(mainFile.path, .appliedPath)
-            }
-            prefs.screenFiles = prefs.screenFiles.merging(paths) { $1 }
-        }
-        // Only when the main display really shows it
-        if let mainKey, paths[mainKey] != nil {
+    /// `main`: the image of the main display, if that shows one of the files.
+    private func record(_ files: [String: URL], main: Wallpaper?, change: (inout DesktopIntent, [String: String]) -> Void) {
+        let paths = files.mapValues(\.path)
+        var intent = prefs.desktopIntent
+        change(&intent, paths)
+        prefs.desktopIntent = intent
+        if let main {
             applied = main
             prefs.set(main.id, .appliedID)
         }
@@ -1333,12 +1321,17 @@ final class WallpaperStore: ImageRepositoryHost {
             let screens = desktop.screens
             let assignment = moved.filter { succeeded.contains($0.key) }
             if let error { report(error, String(localized: "Set wallpaper")) }
-            guard let main = screens.first(where: { assignment[$0.key] != nil })?.key, let image = wallpapers[main],
-                let file = assignment[main]
-            else { return .failed }
+            guard !assignment.isEmpty else { return .failed }
             _ = applyArbiter.recordChange(request, generation: generation, mainSucceeded: false)
+            let main = screens.first.flatMap { assignment[$0.key] == nil ? nil : wallpapers[$0.key] }
             let everywhere = assignment.count == screens.count && Set(assignment.values).count == 1
-            record(assignment, onAllScreens: everywhere, main: image, mainFile: file, screens: screens, folderMove: true)
+            record(assignment, main: main) { intent, files in
+                if everywhere {
+                    intent.showEverywhere(files, on: screens.map(\.key), keepingOthers: perDisplay)
+                } else {
+                    intent.show(files, on: screens.map(\.key), movingFallback: true)
+                }
+            }
             prefs.set(Date.now, .lastRotation)
             updateShownWallpapers()
             images.cleanUp()

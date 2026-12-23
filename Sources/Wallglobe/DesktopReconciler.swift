@@ -23,6 +23,28 @@ struct DesktopIntent: Equatable {
 
     func file(for screen: DesktopScreen) -> URL? { (displays[screen.key] ?? fallback).map { URL(filePath: $0) } }
 
+    /// An image was chosen for all displays, or one for each. `files` are those that really show theirs, and
+    /// `screens` all connected displays, the main one first. `keepingOthers`: with an image per display, one
+    /// that is unplugged right now or failed keeps its own.
+    mutating func showEverywhere(_ files: [String: String], on screens: [String], keepingOthers: Bool) {
+        if let main = screens.first.flatMap({ files[$0] }) { fallback = main }
+        let kept = keepingOthers ? displays.filter { files[$0.key] == nil } : [:]
+        // The fallback alone is enough only after one image was set everywhere, with nothing kept for later
+        let uniform = kept.isEmpty && files.count == screens.count && Set(files.values).count <= 1
+        displays = uniform ? [:] : kept.merging(files) { $1 }
+    }
+
+    /// Some displays got images of their own; the others keep theirs. The fallback stays, unless there is none
+    /// yet or the main display's image moved to another folder (`movingFallback`).
+    mutating func show(_ files: [String: String], on screens: [String], movingFallback: Bool = false) {
+        if fallback == nil {
+            fallback = screens.lazy.compactMap { files[$0] }.first
+        } else if movingFallback, let main = screens.first.flatMap({ files[$0] }) {
+            fallback = main
+        }
+        displays.merge(files) { $1 }
+    }
+
     func replacing(_ replacement: (String) -> String?) -> DesktopIntent {
         DesktopIntent(fallback: fallback.map { replacement($0) ?? $0 }, displays: displays.mapValues { replacement($0) ?? $0 })
     }

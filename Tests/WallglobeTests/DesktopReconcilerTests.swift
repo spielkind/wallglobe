@@ -26,6 +26,36 @@ import Testing
         #expect(sandbox.desktop.screens.map { intent.file(for: $0)?.lastPathComponent } == ["a.jpg", "b.jpg"])
     }
 
+    @Test(arguments: [
+        // One image everywhere: the fallback is enough
+        (["m": "/n", "s": "/n"], false, DesktopIntent(fallback: "/n", displays: [:])),
+        // … unless an unplugged display keeps its own
+        (["m": "/n", "s": "/n"], true, DesktopIntent(fallback: "/n", displays: ["m": "/n", "s": "/n", "unplugged": "/u"])),
+        (["m": "/n", "s": "/o"], false, DesktopIntent(fallback: "/n", displays: ["m": "/n", "s": "/o"])),
+        // The side display failed
+        (["m": "/n"], true, DesktopIntent(fallback: "/n", displays: ["m": "/n", "s": "/s", "unplugged": "/u"])),
+        // The main display failed: what new displays get stays
+        (["s": "/n"], true, DesktopIntent(fallback: "/f", displays: ["s": "/n", "unplugged": "/u"])),
+    ])
+    func aChoiceForAllDisplaysChangesTheIntent(_ files: [String: String], _ perDisplay: Bool, _ expected: DesktopIntent) {
+        var intent = DesktopIntent(fallback: "/f", displays: ["s": "/s", "unplugged": "/u"])
+        intent.showEverywhere(files, on: ["m", "s"], keepingOthers: perDisplay)
+        #expect(intent == expected)
+    }
+
+    @Test(
+        arguments: [
+            ("/f", ["m": "/n"], false, "/f"),
+            ("/f", ["m": "/n"], true, "/n"),
+            ("/f", ["s": "/n"], true, "/f"),
+            (nil, ["s": "/n"], false, "/n"),
+        ] as [(String?, [String: String], Bool, String)])
+    func aChoiceForSomeDisplaysLeavesTheOthers(_ old: String?, _ files: [String: String], _ moving: Bool, _ fallback: String) {
+        var intent = DesktopIntent(fallback: old, displays: ["m": "/m", "s": "/s"])
+        intent.show(files, on: ["m", "s"], movingFallback: moving)
+        #expect(intent == DesktopIntent(fallback: fallback, displays: ["m": "/m", "s": "/s"].merging(files) { $1 }))
+    }
+
     /// Two screens showing the macOS default, and an image of Wallglobe's meant for both.
     private func newSpace(_ sandbox: TestSandbox, image data: Data = Data("image".utf8)) async throws -> (
         store: WallpaperStore, image: URL, vacant: URL
