@@ -9,7 +9,7 @@ mkdir -p "$OUT"
 for mode in light dark; do
   cwebp -quiet -q 82 "menu-$mode.png" -o "$OUT/menu-$mode.webp"
   # Without the General section below, which shows the version the screenshot was made with
-  cwebp -quiet -q 85 -crop 0 0 960 1222 "settings-$mode.png" -o "$OUT/settings-$mode.webp"
+  cwebp -quiet -q 85 -crop 0 0 960 1296 "settings-$mode.png" -o "$OUT/settings-$mode.webp"
 done
 cwebp -quiet -q 72 eye-of-the-sahara.jpg -o "$OUT/desktop-light.webp"
 cwebp -quiet -q 72 iss-night.jpg -o "$OUT/desktop-dark.webp"
