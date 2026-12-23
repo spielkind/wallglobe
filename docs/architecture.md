@@ -76,7 +76,8 @@ Choosing an image in the gallery starts at step 4. A new Space or display only n
 | [`FileActivity`](../Sources/Wallglobe/FileActivity.swift) | which files are being read, written or deleted |
 | [`ImageFileChecks`](../Sources/Wallglobe/ImageFileChecks.swift) | file checks that could hang on a network drive |
 | [`DesktopReconciler`](../Sources/Wallglobe/DesktopReconciler.swift) | changes to the desktop |
-| [`Desktop`](../Sources/Wallglobe/Desktop.swift), [`Dimming`](../Sources/Wallglobe/Dimming.swift) | macOS calls for screens and image files |
+| [`ImageFiles`](../Sources/Wallglobe/ImageFiles.swift), [`Dimming`](../Sources/Wallglobe/Dimming.swift) | writing, identifying and deleting image files; dark variants |
+| [`Desktop`](../Sources/Wallglobe/Desktop.swift) | macOS calls for screens, and whose picture they show |
 | [`Library`](../Sources/Wallglobe/Library.swift), [`Preferences`](../Sources/Wallglobe/Preferences.swift) | lists and records on disk, UserDefaults |
 | [`SystemEvents`](../Sources/Wallglobe/SystemEvents.swift) | sleep, displays, network and schedules |
 | [`SystemHooks`](../Sources/Wallglobe/SystemHooks.swift) | access to macOS services that tests replace with stand-ins |
@@ -114,7 +115,7 @@ downloads stay free of UI code.
 | when Wallglobe checks | `FeedSchedule`, `Plan.isFeedDue` |
 | which request wins | `ApplyArbiter` |
 | which pictures may be replaced | `ShownPicture`, `DesktopReconciler` |
-| what the cleanup deletes | `ImageRepository`, `Desktop.removeOwnFiles`; read [Cleanup](architecture/storage.md#cleanup) first |
+| what the cleanup deletes | `ImageRepository`, `Desktop.removeOwnFiles` in `ImageFiles.swift`; read [Cleanup](architecture/storage.md#cleanup) first |
 | a setting | its key in `Preferences`, property and first value in `WallpaperStore`, `SettingsView` in `MenuView.swift`, translation |
 | a Shortcuts action | `Intents` |
 | texts and translations | [Localization](architecture/building.md#localization) |
