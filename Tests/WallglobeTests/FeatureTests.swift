@@ -147,7 +147,7 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
     private let lock: Int32?
 
     init(defaults values: [String: Any] = [:]) {
-        Self.removeLeftoversOfEarlierRuns()
+        _ = Self.leftoversRemoved
         let run = Self.prefix + UUID().uuidString
         suite = run
         directory = FileManager.default.temporaryDirectory.appending(path: run)
@@ -180,6 +180,9 @@ nonisolated final class ControlledService: WallpaperService, @unchecked Sendable
     /// macOS sometimes writes an empty plist for a suite after it was removed, and background work of a
     /// store (a download, a cleanup) may write into a sandbox after it was removed; earlier runs' leftovers
     /// are deleted here – like `WallpaperStore.temporary`'s, never a sandbox whose run still holds its lock.
+    /// Once per process: listing thousands of leftovers for every sandbox held up the main actor for seconds.
+    private static let leftoversRemoved: Void = removeLeftoversOfEarlierRuns()
+
     private static func removeLeftoversOfEarlierRuns() {
         let runs = FileManager.default.temporaryDirectory, tenMinutesAgo = Date.now.addingTimeInterval(-10 * 60)
         WallpaperStore.removeStaleTemporaryData(prefix: prefix, suffix: "", in: runs, olderThan: tenMinutesAgo)
