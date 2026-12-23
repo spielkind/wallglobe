@@ -3,6 +3,25 @@ import Testing
 @testable import Wallglobe
 
 @Suite @MainActor struct RefreshQueueTests {
+    @Test func onlyTheActiveCheckIsShownAsWorkingUntilItEnds() {
+        var queue = RefreshQueue()
+        let first = queue.enqueue(.init(force: false, automatic: true)) { Task {} }
+        #expect(queue.isRunning && !queue.isWorking)
+        queue.beginWork(first)
+        #expect(queue.isWorking && queue.isCurrent(first))
+        guard case .cancelled(resume: nil) = queue.pause(sessionInactive: false) else { Issue.record("not paused"); return }
+        #expect(!queue.isRunning && !queue.isWorking)
+
+        let second = queue.enqueue(.init(force: false, automatic: true)) { Task {} }
+        queue.beginWork(first)
+        #expect(!queue.isWorking)
+        queue.beginWork(second)
+        guard case .superseded = queue.finish(first) else { Issue.record("old check finished the new one"); return }
+        #expect(queue.isWorking)
+        guard case .idle = queue.finish(second) else { Issue.record("queue did not drain"); return }
+        #expect(!queue.isWorking)
+    }
+
     @Test func cancellationAfterDrainingOnlyStopsWorkWhenTheLastCallerLeaves() throws {
         var queue = RefreshQueue()
         let first = queue.enqueue(.init(force: true, automatic: false)) { Task {} }

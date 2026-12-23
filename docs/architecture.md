@@ -624,7 +624,20 @@ but none is deleted by mistake:
 
 ### Refreshing
 
-`RefreshQueue` runs one check at a time:
+`RefreshQueue` runs one check at a time. Its phase is the only record of what the check is doing; the
+progress in the menu follows *working*:
+
+```mermaid
+stateDiagram-v2
+    [*] --> idle
+    idle --> deciding: check requested
+    deciding --> working: feed due or image outstanding
+    deciding --> idle: nothing due
+    working --> idle: finished
+    deciding --> idle: cancelled (sleep, new feed, quit)
+    working --> idle: cancelled (sleep, new feed, quit)
+    idle --> deciding: a request was waiting
+```
 
 - Requests made meanwhile join it. They keep their callers and the most recent explicit choice.
 - A cancelled caller leaves right away, without stopping work others still wait for.
