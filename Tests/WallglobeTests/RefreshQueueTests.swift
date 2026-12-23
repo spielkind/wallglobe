@@ -37,7 +37,7 @@ import Testing
         #expect(task.isCancelled)
     }
 
-    @Test func aJoinedRequestKeepsItsCallersAndTheMostRecentExplicitChoice() {
+    @Test func aJoinedRequestKeepsItsCallersAndIsForcedIfOneOfThemWas() {
         var queue = RefreshQueue()
         var starts = 0
         func start() -> Task<Void, Never> {
@@ -45,12 +45,12 @@ import Testing
             return Task {}
         }
         let active = queue.enqueue(.init(force: false, automatic: true), start: start)
-        let waiting = queue.enqueue(.init(force: true, applyNewestAfter: 4, automatic: true), start: start)
-        let manual = queue.enqueue(.init(force: false, applyNewestAfter: 9, automatic: false), start: start)
+        let waiting = queue.enqueue(.init(force: true, automatic: true), start: start)
+        let manual = queue.enqueue(.init(force: false, automatic: false), start: start)
         let other = queue.enqueue(.init(force: false, automatic: true), start: start)
         #expect(starts == 1 && manual === waiting && other === waiting)
         manual.withdraw()
-        #expect(waiting.wanted && waiting.force && waiting.applyNewestAfter == 9 && !waiting.automatic)
+        #expect(waiting.wanted && waiting.force && !waiting.automatic)
         guard case .refresh(let next) = queue.finish(active) else { Issue.record("pending check lost"); return }
         #expect(next === waiting)
     }

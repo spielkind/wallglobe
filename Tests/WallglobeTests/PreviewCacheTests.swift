@@ -54,7 +54,7 @@ import Testing
         await cache.decode(c.id, file: nil, data: Data(), width: 32) { keep }
         cache.waitForConsent("missing")
         #expect(cache.failed == [c.id])
-        cache.prune(history: [a], favorites: [b])
+        cache.prune(keeping: [a] + [b])
         #expect(cache.failed.isEmpty && !cache.needsDownload("missing"))
         #expect(Set(cache.images.keys) == [a.id, b.id])
         cache.release(keeping: b.id)

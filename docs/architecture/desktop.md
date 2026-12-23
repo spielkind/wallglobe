@@ -139,7 +139,7 @@ Switching the option [swaps the files](#swapping-files). Only the last of severa
    says so.
 
 Earlier folders stay readable until every image in use and every favorite has arrived. If a change is interrupted because
-the drive is pulled or full, the rest is copied when the drive is back or another folder is chosen. Quitting ends that:
+the drive is pulled or full, the change goes on when the drive is back, or with the next folder that is chosen. Quitting ends that:
 after a restart only the default folder is searched.
 
 If a chosen folder is unavailable, for example on an unplugged drive, Wallglobe uses the default folder and says

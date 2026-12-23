@@ -40,7 +40,7 @@ Test names are functions or suites in [`Tests/WallglobeTests`](../../Tests/Wallg
 4. **Replaced requests:** `ApplyArbiter.begin`, `Request.waitForFile`, `DownloadPool`.
    Tests: `preparingANewChoiceAlreadySupersedesAnOlderDownload`,
    `aCancelledCallerLeavesImmediatelyWithoutStoppingTheOtherWaiter`
-5. **User first:** `ApplyArbiter.userIsChoosing`, `canRotate`, `allowsDaily`.
+5. **User first:** `ApplyArbiter.userIsChoosing`, `canRotate`, `standsInForDaily`.
    Tests: `theUsersChoiceWinsOverASlowImageOfTheDay`, `sleepingDuringAnAutomaticCheckDoesNotUndoAManualPick`,
    `aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse`
 6. **Automatic changes:** `ApplyArbiter.isCurrent`, `stillWanted`.

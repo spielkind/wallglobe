@@ -191,12 +191,12 @@
         }
       }
     },
-    "Applies from the next new image. To see the images and set one now, open the gallery.": {
+    "Your wallpaper stays for now. To see the images and set one, open the gallery.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gilt ab dem nächsten neuen Bild. Ansehen und sofort setzen kannst du die Bilder in der Galerie."
+            "value": "Dein Hintergrundbild bleibt vorerst. Ansehen und setzen kannst du die Bilder in der Galerie."
           }
         }
       }
@@ -1211,12 +1211,12 @@
         }
       }
     },
-    "Source and region of the images. The wallpaper stays until the next new image.": {
+    "Source and region of the images. Your wallpaper stays for now.": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Quelle und Region der Bilder. Das Hintergrundbild bleibt bis zum nächsten neuen Bild."
+            "value": "Quelle und Region der Bilder. Dein Hintergrundbild bleibt vorerst."
           }
         }
       }

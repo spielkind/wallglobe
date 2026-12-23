@@ -52,8 +52,8 @@ final class PreviewCache {
         return Set(gallery[max(0, index - 1)...min(gallery.count - 1, index + 1)].map(\.id))
     }
 
-    func prune(history: [Wallpaper], favorites: [Wallpaper]) {
-        let ids = Set(history.map(\.id) + favorites.map(\.id))
+    func prune(keeping wallpapers: [Wallpaper]) {
+        let ids = Set(wallpapers.map(\.id))
         images = images.filter { ids.contains($0.key) }
         failed.formIntersection(ids)
         awaitingDownload.formIntersection(ids)

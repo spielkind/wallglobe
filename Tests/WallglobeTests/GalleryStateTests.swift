@@ -7,11 +7,11 @@ import Testing
         let history = [sample("a"), sample("b"), sample("c")]
         var state = GalleryState()
         let start = state.revision
-        state.restore(history[1].id, in: history, ifUnchangedSince: start)
+        state.restore(history[1], in: history, ifUnchangedSince: start)
         #expect(state.current(in: history) == history[1])
         state.select(offset: 1, in: history)
         state.select(offset: -1, in: history)
-        state.restore(history[0].id, in: history, ifUnchangedSince: start)
+        state.restore(history[0], in: history, ifUnchangedSince: start)
         #expect(state.current(in: history) == history[1])
     }
 

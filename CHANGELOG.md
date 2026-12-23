@@ -18,8 +18,13 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Fixed
 - A photo downloaded for several Bing regions appears once when browsing back, in rotation through the
   downloaded images and in *Random Wallpaper*.
-- Favorites follow to the new image folder even if the change was interrupted because the drive was
-  pulled or full.
+- A change of the image folder that was interrupted because a drive was pulled goes on when the drive is
+  back, for the wallpaper and the favorites.
+- A display connected while the Mac was asleep gets the wallpaper after waking up.
+- Switching on *New image of the day* without a network sets the newest image once it can be loaded.
+- After *Random Wallpaper* showed an image from the archive, the gallery follows a switch of the source or
+  region, and a check no longer loses the place in the list.
+- Rotation no longer replaces a photo by the same photo from another region.
 
 ## [0.8.0] - 2026-12-23
 

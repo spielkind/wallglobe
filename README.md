@@ -26,7 +26,8 @@ Website: [spielkind.github.io/wallglobe](https://spielkind.github.io/wallglobe/)
 - Bing image of the day and the **last 8 days** to browse, or Windows Spotlight images (4K) – and
   **further back** through the images you have already downloaded, also offline
 - **Region** of the Bing images (de-DE, en-US, ja-JP, …), defaults to your Mac's region. Try out regions and
-  sources right in the gallery: your wallpaper stays until the next new image or until you set one
+  sources right in the gallery: your wallpaper stays as it is until you set one or the next new image
+  appears
 - **4K (UHD)** downloads with fallback to 1920×1080 for Bing; Windows Spotlight always uses 4K
 - Wallpaper on **all displays** – or a **different image on each display** – and on other Spaces
   and newly connected displays while daily changes or rotation are on

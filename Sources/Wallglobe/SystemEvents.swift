@@ -51,6 +51,8 @@ final class SystemEvents {
             observe(ws, back) { events in
                 events.away.remove(absence)
                 onChange(.returning)
+                // A display may have been connected, or its update cancelled, while the Mac was away
+                if events.session == .active { events.scheduleReapply(reapply) }
             }
         }
         observe(ws, NSWorkspace.didMountNotification) { _ in onChange(.volumeMounted) }

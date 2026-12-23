@@ -46,7 +46,6 @@ struct ApplyArbiter {
     }
 
     private(set) var checkpoint = Checkpoint()
-    private(set) var lastSuccessfulPick = 0
     private var active: [Target: Request] = [:]
 
     var userIsChoosing: Bool { active.values.contains { $0.reason == .user } }
@@ -68,10 +67,6 @@ struct ApplyArbiter {
 
     func canRotate(since start: Checkpoint) -> Bool {
         !userIsChoosing && checkpoint.sequence == start.sequence && checkpoint.rotationRevision == start.rotationRevision
-    }
-
-    func allowsDaily(applyNewestAfter: Int?, pending: Bool) -> Bool {
-        !userIsChoosing && (applyNewestAfter == lastSuccessfulPick || pending)
     }
 
     /// Claim the target before waiting for the feed, a folder listing or a download.
@@ -99,10 +94,8 @@ struct ApplyArbiter {
 
     /// Called only when at least one display changed. Only a successful manual pick for all displays
     /// in the current feed can stand in for the daily image.
-    mutating func recordChange(_ request: Request, generation: Int, mainSucceeded: Bool) -> Bool {
-        guard request.reason == .user, request.target == .allScreens, request.generation == generation, mainSucceeded else { return false }
-        lastSuccessfulPick = request.sequence
-        return true
+    func standsInForDaily(_ request: Request, generation: Int, mainSucceeded: Bool) -> Bool {
+        request.reason == .user && request.target == .allScreens && request.generation == generation && mainSucceeded
     }
 
     mutating func finish(_ request: Request) {

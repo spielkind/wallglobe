@@ -594,6 +594,82 @@ extension TestSandbox {
         #expect(sandbox.desktop.shown == [next.fileName(uhd: true)])
     }
 
+    /// Today's image couldn't be loaded yet; a look at another region doesn't change that it is to be set.
+    @Test func comingBackToAFeedStillSetsItsOutstandingImage() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "market": "de-DE"])
+        defer { sandbox.remove() }
+        let old = sample("old"), today = sample("today", day: "2026-12-10")
+        let service = ScriptedService(feed: [old])
+        service.setFeed([sample("american")], market: "en-US")
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        service.feed = [today, old]
+        service.failDownload(of: today, with: URLError(.timedOut))
+        await store.refreshAndWait(force: true)
+        try #require(sandbox.desktop.shown == [old.fileName(uhd: true)])
+        store.market = "en-US"
+        await store.refreshAndWait()
+        #expect(sandbox.desktop.shown == [old.fileName(uhd: true)])
+        service.failDownload(of: today, with: nil)
+        store.market = "de-DE"
+        await store.refreshAndWait()
+        #expect(sandbox.desktop.shown == [today.fileName(uhd: true)])
+    }
+
+    /// Switched on while offline: caught up on by the next automatic check.
+    @Test func theNewestImageIsStillSetIfItCouldntBeWhenSwitchedOn() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": false])
+        defer { sandbox.remove() }
+        let a = sample("a")
+        let service = ScriptedService(feed: [a])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        store.prefs.set(a.id, .autoAppliedID)
+        service.failDownload(of: a, with: URLError(.notConnectedToInternet))
+        store.autoChange = true
+        await store.refreshAndWait()
+        try #require(sandbox.desktop.changes == 0)
+        service.failDownload(of: a, with: nil)
+        store.prefs.remove(.lastAttempt)
+        await store.refreshAndWait(automatic: true)
+        #expect(sandbox.desktop.shown == [a.fileName(uhd: true)])
+    }
+
+    @Test func switchingTheFeedLeavesAnArchivePick() async throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        let other = sample("other", source: .spotlight), american = sample("american")
+        let service = ScriptedService(feed: [sample("german")])
+        service.setFeed([american], market: "en-US")
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        store.focus(other)
+        try #require(store.outside != nil)
+        await store.refreshAndWait(force: true)
+        #expect(store.current?.id == other.id, "a check alone leaves it")
+        store.market = "en-US"
+        await store.refreshAndWait()
+        #expect(store.outside == nil && store.current?.id == american.id)
+    }
+
+    @Test func aDueRotationWaitsAfterASwitchOfTheFeed() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": false, "market": "de-DE", "rotation": 60])
+        defer { sandbox.remove() }
+        let service = ScriptedService(feed: [sample("german")])
+        service.setFeed([sample("american")], market: "en-US")
+        let store = sandbox.store(client: service)
+        store.prefs.remove(.lastRotation)
+        store.market = "en-US"
+        await store.refreshAndWait()
+        #expect(sandbox.desktop.changes == 0)
+    }
+
+    @Test func spotlightImagesCountFromTheDayAfterASwitch() {
+        let time = Date.now, today = WallpaperClient.today(time)
+        let image = sample("a", day: today, source: .spotlight)
+        #expect(image.wasAvailable(at: time) && !image.wasAvailable(at: time.addingTimeInterval(-26 * 60 * 60)))
+    }
+
     @Test func aChosenImageSurvivesASwitchOfTheSource() async throws {
         let sandbox = TestSandbox(defaults: ["autoChange": true])
         defer { sandbox.remove() }
@@ -1336,11 +1412,12 @@ extension TestSandbox {
         let new = disk.appending(path: "New", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: new, withIntermediateDirectories: true)
         sandbox.defaults.set(try bookmark(old), forKey: "folderBookmark")
-        let favorite = sample("favorite"), service = ScriptedService(feed: [])
+        let favorite = sample("favorite"), shown = sample("shown"), service = ScriptedService(feed: [shown])
         let store = sandbox.store(client: service)
         store.startWork()
+        #expect(await store.applyNewest())
         try #require(await store.addFavorite(favorite))
-        service.failDownload(of: favorite, with: URLError(.notConnectedToInternet))
+        for image in [favorite, shown] { service.failDownload(of: image, with: URLError(.notConnectedToInternet)) }
         let gate = Gate()
         defer { gate.open() }
         sandbox.system.panelAnswer = new
@@ -1356,6 +1433,8 @@ extension TestSandbox {
 
         sandbox.system.post(NSWorkspace.didMountNotification)
         #expect(await eventually { !Desktop.isMissing(copy) })
+        let moved = Desktop.canonicalPath(new.appending(path: shown.fileName(uhd: true)))
+        #expect(await eventually { sandbox.desktop.images["display-0"].map(Desktop.canonicalPath) == moved }, "the wallpaper follows, too")
         #expect(await eventually { sandbox.system.folderAccess.open(old) == 0 }, "let go once everything is there")
     }
 

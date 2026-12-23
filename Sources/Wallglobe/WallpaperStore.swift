@@ -19,10 +19,10 @@ final class WallpaperStore: ImageRepositoryHost {
     // MARK: Preferences
 
     var source: Source {
-        didSet { prefs.set(source.rawValue, .source); feedChanged() }
+        didSet { prefs.set(source.rawValue, .source); feedChanged(from: Library.historyName(oldValue, market)) }
     }
     var market: String {
-        didSet { prefs.set(market, .market); feedChanged() }
+        didSet { prefs.set(market, .market); feedChanged(from: Library.historyName(source, oldValue)) }
     }
     var uhd: Bool {
         didSet { prefs.set(uhd, .uhd) }
@@ -30,7 +30,14 @@ final class WallpaperStore: ImageRepositoryHost {
     var autoChange: Bool {
         didSet {
             prefs.set(autoChange, .autoChange)
-            if autoChange { refresh(force: true, applyNewest: true) } else { applyArbiter.cancelDaily() }
+            if autoChange {
+                // The newest image is wanted, whatever happened before – also later if it can't be had right now
+                prefs.remove(.autoAppliedID)
+                prefs.remove(.feedSwitched)
+                refresh(force: true)
+            } else {
+                applyArbiter.cancelDaily()
+            }
         }
     }
     var retention: Retention {
@@ -292,7 +299,7 @@ final class WallpaperStore: ImageRepositoryHost {
             findOlderImages()
             if generation == self.generation {
                 applied = prefs.string(.appliedID).flatMap(wallpaper(withID:))
-                galleryState.restore(applied?.id, in: recent, ifUnchangedSince: navigation)
+                galleryState.restore(applied, in: recent, ifUnchangedSince: navigation)
                 updateShownWallpapers()
             }
             startupTask = nil
@@ -344,7 +351,7 @@ final class WallpaperStore: ImageRepositoryHost {
         case .networkReturned(let usable): networkCameBack(usable: usable)
         case .volumeMounted:
             images.storageChanged()
-            images.retryFolder()
+            retryFolder()
         case .volumeUnmounted(let volume): images.volumeUnmounted(volume)
         case .appActivated: checkLoginItem()
         case .spaceChanged: images.storageChanged()
@@ -364,7 +371,7 @@ final class WallpaperStore: ImageRepositoryHost {
     }
 
     private func resumeAutomaticWork() {
-        images.retryFolder()
+        retryFolder()
         guard sessionActive else { return }
         // Sleep may have cancelled a pending Space or display update.
         updateDisplays()
@@ -385,10 +392,9 @@ final class WallpaperStore: ImageRepositoryHost {
 
     // MARK: Refresh
 
-    /// Fetches the feed if due (or forced). With auto-change on, a newly published image is applied once;
-    /// `applyNewest` applies the newest image even if it was applied before (when the setting is switched on).
-    func refresh(force: Bool = false, applyNewest: Bool = false, automatic: Bool = false) {
-        enqueue(.init(force: force, applyNewestAfter: applyNewest ? applyArbiter.lastSuccessfulPick : nil, automatic: automatic))
+    /// Fetches the feed if due (or forced). With auto-change on, a newly published image is applied once.
+    func refresh(force: Bool = false, automatic: Bool = false) {
+        enqueue(.init(force: force, automatic: automatic))
     }
 
     @discardableResult
@@ -478,14 +484,12 @@ final class WallpaperStore: ImageRepositoryHost {
             guard generation == self.generation, !Task.isCancelled, request.wanted else { return }
             backoff = FeedBackoff()
             let archive = source == .spotlight ? library.archive : []
-            // Another source or region was chosen – unless no daily image was ever set (the first launch)
-            let isFirstCheckOfFeed = prefs.date(.lastCheck) == nil && prefs.string(.autoAppliedID) != nil
             let checked = Date.now
             prefs.set(checked, .lastCheck)
             prefs.recordCheck(checked, source: source, market: market)
             lastSuccessfulCheck = checked
             request.result = .success(())
-            let selectedID = current?.id
+            let selectedID = galleryState.listed(in: gallery)?.id
             let merged = Plan.mergeHistory(fetched, into: history, source: source, archive: archive)
             if let first = merged.first { prefs.set(first.id, .checkedImageID) }
             let changed = merged != history
@@ -494,12 +498,18 @@ final class WallpaperStore: ImageRepositoryHost {
                 library.saveHistory(history, source: source, market: market)
                 library.addToArchive(history)
             }
-            previewCache.prune(history: recent, favorites: favorites)
+            prunePreviews()
             errorMessage = nil
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
             galleryState.selectRecent(selectedID, in: recent)
-            // What is there already isn't new: switching the feed leaves the desktop alone until the next image
-            if isFirstCheckOfFeed, let newest = schedule().published.first { prefs.set(newest.id, .autoAppliedID) }
+            // What was there when the feed was switched isn't new: the desktop waits for the next image. Unless no
+            // daily image was ever set (the first launch)
+            if let switched = prefs.date(.feedSwitched) {
+                prefs.remove(.feedSwitched)
+                if prefs.string(.autoAppliedID) != nil, let newest = schedule().published.first, newest.wasAvailable(at: switched) {
+                    prefs.set(newest.id, .autoAppliedID)
+                }
+            }
             await applyDailyIfNeeded(request, generation: generation)
             if !Task.isCancelled, generation == self.generation, changed || retention != .always { images.cleanUp() }
         } catch {
@@ -520,15 +530,16 @@ final class WallpaperStore: ImageRepositoryHost {
     private func applyDailyIfNeeded(_ request: RefreshQueue.Request, generation: Int) async {
         let schedule = schedule(), available = schedule.published
         guard request.wanted, autoChange, sessionActive, let newest = available.first,
-            applyArbiter.allowsDaily(applyNewestAfter: request.applyNewestAfter, pending: schedule.imageIsPending)
+            schedule.imageIsPending, !applyArbiter.userIsChoosing
         else { return }
         let images = perDisplay ? Plan.daily(available, count: desktop.screens.count) : [newest]
         let change = applyArbiter.begin(.allScreens, reason: .daily, generation: generation)
         defer { applyArbiter.finish(change) }
         let outcome = await apply(images, for: change, unchanged: { request.wanted })
         guard generation == self.generation, !Task.isCancelled, outcome == .applied else { return }
-        prefs.set(newest.id, .autoAppliedID)
+        dailyImageHandled(newest)
         prefs.set(Date.now, .lastRotation)
+        galleryState.showList()
         galleryState.selectRecent(newest.id, in: recent)
     }
 
@@ -540,7 +551,23 @@ final class WallpaperStore: ImageRepositoryHost {
             retryDelay: backoff.delay)
     }
 
-    private func feedChanged() {
+    /// The newest image is on the desktop, or the user's choice stands in for it.
+    private func dailyImageHandled(_ newest: Wallpaper) {
+        prefs.set(newest.id, .autoAppliedID)
+        prefs.remove(.pendingFeed)
+    }
+
+    /// `previous`: the feed until now (`Library.historyName`).
+    private func feedChanged(from previous: String) {
+        // Trying out another feed and coming back doesn't lose an image that was still to be set
+        if prefs.date(.feedSwitched) == nil, schedule().imageIsPending { prefs.set(previous, .pendingFeed) }
+        if prefs.string(.pendingFeed) == Library.historyName(source, market) {
+            prefs.remove(.pendingFeed)
+            prefs.remove(.feedSwitched)
+        } else {
+            prefs.set(Date.now, .feedSwitched)
+        }
+        prefs.set(Date.now, .lastRotation)  // no due rotation in the middle of trying out
         generation += 1
         applyArbiter.cancelAutomatic()
         refreshQueue.cancel()
@@ -558,8 +585,9 @@ final class WallpaperStore: ImageRepositoryHost {
         unsavedLists = unsavedLists.filter {
             [Library.favoritesName, Library.archiveName, OwnedFiles.fileName, Library.historyName(source, market)].contains($0)
         }
+        galleryState.showList()
         galleryState.selectRecent(nil, in: recent)
-        previewCache.prune(history: recent, favorites: favorites)
+        prunePreviews()
         refresh(force: true)
     }
 
@@ -595,6 +623,10 @@ final class WallpaperStore: ImageRepositoryHost {
 
     // MARK: Gallery
 
+    private func prunePreviews() {
+        previewCache.prune(keeping: recent + favorites + [outside].compactMap { $0 })
+    }
+
     /// Looks in the folder which images of the archive can be browsed offline. The selection stays.
     private func findOlderImages() {
         guard !stopped else { return }
@@ -611,11 +643,11 @@ final class WallpaperStore: ImageRepositoryHost {
         }
     }
 
-    /// Bing has the same photo under another id in each region. The version on screen counts first, so that it isn't
-    /// picked again, then one that needs no download, the current region's and a favorite.
+    /// Bing has the same photo under another id in each region. A version that needs no download counts first, then the
+    /// current region's and a favorite.
     private func onePerPhoto(_ images: [Wallpaper], downloaded: Set<String> = []) -> [Wallpaper] {
         Plan.onePerPhoto(images) { image in
-            [isShown(image), downloaded.contains(image.id), image.isFrom(market: market), isFavorite(image)].reduce(0) {
+            [downloaded.contains(image.id), image.isFrom(market: market), isFavorite(image)].reduce(0) {
                 $0 * 2 + ($1 ? 1 : 0)
             }
         }
@@ -763,7 +795,7 @@ final class WallpaperStore: ImageRepositoryHost {
     private func installFavorites(_ stored: [Wallpaper]) {
         favorites = stored
         galleryState.updateFavorites(favorites)
-        previewCache.prune(history: recent, favorites: favorites)
+        prunePreviews()
     }
 
     @discardableResult
@@ -777,7 +809,7 @@ final class WallpaperStore: ImageRepositoryHost {
             let selected = current?.id
             favorites = updated
             galleryState.updateFavorites(favorites, keeping: selected)
-            previewCache.prune(history: recent, favorites: favorites)
+            prunePreviews()
             images.cleanUp()
         } else {
             favorites = updated
@@ -908,7 +940,7 @@ final class WallpaperStore: ImageRepositoryHost {
         // The folder or settings changed, an image was set or rotation ran while it was being listed: that wins
         guard images.isCurrent(folder), mayRotate() else { return }
         let count = perDisplay ? desktop.screens.count : 1
-        let onScreen = Set(pool.filter(isShown).map(\.id))
+        let onScreen = onScreen(in: pool)
         let downloaded = pool.filter { downloadedIDs.contains($0.id) }
         // Enough downloaded images that aren't on screen: use those; otherwise the whole pool (downloads)
         let unseenDownloaded = downloaded.filter { !onScreen.contains($0.id) }
@@ -924,8 +956,14 @@ final class WallpaperStore: ImageRepositoryHost {
         }
     }
 
+    /// The images whose photo is on a display, also if that shows another region's version of it.
+    private func onScreen(in pool: [Wallpaper]) -> Set<String> {
+        let photos = Set(shownWallpapers.compactMap { wallpaper(showing: $0)?.photo })
+        return Set(pool.filter { photos.contains($0.photo) }.map(\.id))
+    }
+
     private func randomPicks(from pool: [Wallpaper], preferring preferred: Set<String> = []) -> [Wallpaper] {
-        let onScreen = Set(pool.filter(isShown).map(\.id))
+        let onScreen = onScreen(in: pool)
         var generator = SystemRandomNumberGenerator()
         return Plan.randomPick(
             from: pool, count: perDisplay ? desktop.screens.count : 1, avoiding: onScreen, preferring: preferred,
@@ -1092,7 +1130,7 @@ final class WallpaperStore: ImageRepositoryHost {
         let mainSucceeded = screens.first.map { succeeded.contains($0.key) } == true
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
-            let manualPick = applyArbiter.recordChange(request, generation: self.generation, mainSucceeded: mainSucceeded)
+            let manualPick = applyArbiter.standsInForDaily(request, generation: self.generation, mainSucceeded: mainSucceeded)
             record(assignment.filter { succeeded.contains($0.key) }, main: mainSucceeded ? first : nil) { intent, files in
                 switch target {
                 case .allScreens: intent.showEverywhere(files, on: screens.map(\.key), keepingOthers: perDisplay)
@@ -1101,7 +1139,7 @@ final class WallpaperStore: ImageRepositoryHost {
             }
             // A picked image stays for a full rotation interval
             if !reason.automatic { prefs.set(Date.now, .lastRotation) }
-            if manualPick, autoChange, let newest = schedule().published.first { prefs.set(newest.id, .autoAppliedID) }
+            if manualPick, autoChange, let newest = schedule().published.first { dailyImageHandled(newest) }
             updateShownWallpapers()
             images.cleanUp()
         }
@@ -1278,21 +1316,38 @@ final class WallpaperStore: ImageRepositoryHost {
     /// Wallglobe's images on the desktop and in the memory for it move along, each once its file is there. One
     /// that can't be had stays where it is.
     private func changeFolder(to bookmark: Data?) {
-        // Looked up while the old folder is still in use. An image's files are all its names in its folder:
-        // dimming may be switched before it moves
-        var moving: [(image: Wallpaper, files: Set<String>)] = []
+        let moving = imagesInUse  // looked up while the old folder is still in use
+        errorMessage = nil  // it may be about an earlier move
+        images.useFolder(bookmark)
+        move(moving, byUser: true)
+    }
+
+    /// A volume was mounted or the Mac woke up: the chosen folder may be there again, or one that an interrupted
+    /// change still has to copy from.
+    private func retryFolder() {
+        let moving = imagesInUse
+        images.retryFolder()
+        if images.hasUnfinishedChange { move(moving, byUser: false) }
+    }
+
+    /// Wallglobe's images on the displays and those remembered, with all the names each may have in its folder:
+    /// dimming may be switched before it moves.
+    private var imagesInUse: [(image: Wallpaper, files: Set<String>)] {
+        var found: [(image: Wallpaper, files: Set<String>)] = []
         for file in filesInUse {
             guard let image = wallpaper(showing: file) else { continue }
             let folder = file.deletingLastPathComponent()
             let files = image.allFileNames.map { Desktop.canonicalPath(folder.appending(path: $0)) }
-            if let known = moving.firstIndex(where: { $0.image.id == image.id }) {
-                moving[known].files.formUnion(files)
+            if let known = found.firstIndex(where: { $0.image.id == image.id }) {
+                found[known].files.formUnion(files)
             } else {
-                moving.append((image, Set(files)))
+                found.append((image, Set(files)))
             }
         }
-        errorMessage = nil  // it may be about an earlier move
-        images.useFolder(bookmark)
+        return found
+    }
+
+    private func move(_ moving: [(image: Wallpaper, files: Set<String>)], byUser: Bool) {
         let folder = images.current
         folderWork = Task {
             // Images already downloaded move along without the network. The copies are kept from the cleanup until
@@ -1304,7 +1359,7 @@ final class WallpaperStore: ImageRepositoryHost {
                 // Another folder chosen meanwhile moves the images itself
                 guard images.isCurrent(folder) else { return }
                 guard let file = await images.imageToMove(image, dimmed: { dimInDarkMode }) else {
-                    if images.isCurrent(folder), errorMessage == nil,
+                    if byUser, images.isCurrent(folder), errorMessage == nil,
                         filesInUse.contains(where: { files.contains(Desktop.canonicalPath($0)) })
                     {
                         errorMessage = String(localized: "An image in use couldn't be moved to the new folder.")

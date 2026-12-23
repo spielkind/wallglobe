@@ -5,14 +5,12 @@ struct RefreshQueue {
     /// Joined callers share the result. Their cancellation handlers can run off the main actor.
     final class Request {
         private(set) var force: Bool
-        private(set) var applyNewestAfter: Int?
         private(set) var automatic: Bool
         var result: Result<Void, WallglobeError> = .failure(.failed)
         nonisolated private let work = Mutex((callers: 1, task: Task<Void, Never>?.none))
 
-        init(force: Bool, applyNewestAfter: Int? = nil, automatic: Bool) {
+        init(force: Bool, automatic: Bool) {
             self.force = force
-            self.applyNewestAfter = applyNewestAfter
             self.automatic = automatic
         }
 
@@ -44,7 +42,6 @@ struct RefreshQueue {
             }
             guard joined else { return false }
             force = force || other.force
-            applyNewestAfter = other.applyNewestAfter ?? applyNewestAfter
             automatic = automatic && other.automatic
             return true
         }

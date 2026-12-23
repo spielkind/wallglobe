@@ -36,32 +36,16 @@ import Testing
         #expect(!arbiter.userIsChoosing)
     }
 
-    @Test func aFailedOrPartialChoiceDoesNotConsumeTheDailyImage() {
+    @Test func onlyASuccessfulChoiceForAllDisplaysInThisFeedStandsInForTheDailyImage() {
         var arbiter = ApplyArbiter()
-        let forced = arbiter.lastSuccessfulPick
-        let failed = arbiter.begin(.allScreens, reason: .user, generation: 1)
-        #expect(!arbiter.allowsDaily(applyNewestAfter: forced, pending: true))
-        arbiter.finish(failed)
-        #expect(arbiter.allowsDaily(applyNewestAfter: forced, pending: true))
-        let partial = arbiter.begin(.allScreens, reason: .user, generation: 1)
-        let accepted = arbiter.recordChange(partial, generation: 1, mainSucceeded: false)
-        arbiter.finish(partial)
-        #expect(!accepted && arbiter.allowsDaily(applyNewestAfter: forced, pending: false))
-        let chosen = arbiter.begin(.allScreens, reason: .user, generation: 1)
-        let succeeded = arbiter.recordChange(chosen, generation: 1, mainSucceeded: true)
-        arbiter.finish(chosen)
-        #expect(succeeded && !arbiter.allowsDaily(applyNewestAfter: forced, pending: false))
-        #expect(arbiter.allowsDaily(applyNewestAfter: nil, pending: true))
-    }
-
-    @Test func aManualPickFromThePreviousFeedDoesNotConsumeTheNewFeedsDailyImage() {
-        var arbiter = ApplyArbiter()
-        let pick = arbiter.begin(.allScreens, reason: .user, generation: 1)
-        let atFeedChange = arbiter.lastSuccessfulPick
-        let accepted = arbiter.recordChange(pick, generation: 2, mainSucceeded: true)
-        arbiter.finish(pick)
-        #expect(!accepted)
-        #expect(arbiter.allowsDaily(applyNewestAfter: atFeedChange, pending: false))
+        let all = arbiter.begin(.allScreens, reason: .user, generation: 1)
+        #expect(arbiter.standsInForDaily(all, generation: 1, mainSucceeded: true))
+        #expect(!arbiter.standsInForDaily(all, generation: 1, mainSucceeded: false))
+        #expect(!arbiter.standsInForDaily(all, generation: 2, mainSucceeded: true), "the feed was switched meanwhile")
+        let one = arbiter.begin(.screen(1), reason: .user, generation: 1)
+        let rotation = arbiter.begin(.allScreens, reason: .rotation, generation: 1)
+        #expect(!arbiter.standsInForDaily(one, generation: 1, mainSucceeded: true))
+        #expect(!arbiter.standsInForDaily(rotation, generation: 1, mainSucceeded: true))
     }
 
     @Test func automaticRequestsRequireAnActiveSessionAndCurrentSettings() {

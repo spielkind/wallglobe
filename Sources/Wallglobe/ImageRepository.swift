@@ -174,6 +174,11 @@ final class ImageRepository {
         addSource(previous)
     }
 
+    /// A change to this folder, or from it back, ended before all images were copied from another chosen one.
+    var hasUnfinishedChange: Bool {
+        folderWarning == nil && sources.contains { !Self.isSameFolder($0.url, defaultFolder.url) && !Self.isSameFolder($0.url, folder) }
+    }
+
     private func addSource(_ folder: ImageFolder) {
         sources.removeAll { Self.isSameFolder($0.url, folder.url) }
         sources.append(folder)

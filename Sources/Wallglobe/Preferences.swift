@@ -7,6 +7,9 @@ struct Preferences {
         case rotation, rotationPool, perDisplay, dimInDarkMode
         case appliedID, appliedPath, appliedFiles, autoAppliedID, lastCheck, lastAttempt, lastRotation, screenFiles
         case checkedImageID, feedChecks
+        /// When the source or region was switched, until the first successful check; and the feed that still had an
+        /// image to set then.
+        case feedSwitched, pendingFeed
         /// Until 0.3.2; taken over by `OwnedFiles`.
         case ownedFiles
     }

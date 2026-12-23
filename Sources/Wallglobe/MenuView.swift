@@ -385,8 +385,7 @@ private struct FeedMenu: View {
         // Choosing the current value again changes nothing
         let source = Binding(get: { store.source }, set: { if $0 != store.source { store.source = $0 } })
         let market = Binding(get: { store.market }, set: { if $0 != store.market { store.market = $0 } })
-        let region = Locale(identifier: store.market).region.flatMap { Locale.current.localizedString(forRegionCode: $0.identifier) }
-        let title = "\(store.source.label) · \(region ?? store.market)"
+        let title = "\(store.source.label) · \(Self.regionName(store.market))"
         Menu {
             Picker("Source", selection: source) {
                 ForEach(Source.allCases) { Text($0.label).tag($0) }
@@ -407,8 +406,15 @@ private struct FeedMenu: View {
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .glassEffect(.regular.interactive())
-        .help("Source and region of the images. The wallpaper stays until the next new image.")
+        .help("Source and region of the images. Your wallpaper stays for now.")
         .accessibilityLabel("Source and region").accessibilityValue(Text(verbatim: title))
+    }
+
+    /// "Germany", but "French (Canada)" where a region has several languages.
+    private static func regionName(_ market: String) -> String {
+        let region = market.suffix(3)
+        guard WallpaperClient.markets.filter({ $0.hasSuffix(region) }).count == 1 else { return SettingsView.marketName(market) }
+        return Locale.current.localizedString(forRegionCode: String(region.dropFirst())) ?? market
     }
 }
 
@@ -437,7 +443,7 @@ struct SettingsView: View {
                     Text(verbatim: Self.marketName($0))
                 }
                 .explained("Bing shows different images, titles and descriptions per country.")
-                Text("Applies from the next new image. To see the images and set one now, open the gallery.")
+                Text("Your wallpaper stays for now. To see the images and set one, open the gallery.")
                     .font(.caption).foregroundStyle(.secondary)
                 if store.source == .bing {
                     Toggle("Download in 4K (UHD)", isOn: $store.uhd)

@@ -30,6 +30,9 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
 
     func isPublished(at time: Date) -> Bool { source != .bing || (published ?? .distantPast) <= time }
 
+    /// Whether the feed had the image at `time`. Spotlight images count from the day they were fetched.
+    func wasAvailable(at time: Date) -> Bool { source == .bing ? isPublished(at: time) : day <= WallpaperClient.today(time) }
+
     /// `2026-12-09_bing_TempleApollo-1a2b3c4d_uhd.jpg`. The hash of the full id keeps images apart that
     /// share a name (other market, same title); the size keeps an HD fallback from standing in for UHD.
     func fileName(uhd: Bool, upgrade: Bool = false) -> String {

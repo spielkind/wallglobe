@@ -38,10 +38,10 @@ struct GalleryState {
 
     mutating func focus(_ wallpaper: Wallpaper, history: [Wallpaper], favorites: [Wallpaper]) {
         revision += 1
-        if let i = items(history: history, favorites: favorites).firstIndex(where: { $0.id == wallpaper.id }) {
+        if let i = Self.index(of: wallpaper, in: items(history: history, favorites: favorites)) {
             outside = nil
             index = i
-        } else if let i = history.firstIndex(where: { $0.id == wallpaper.id }) {
+        } else if let i = Self.index(of: wallpaper, in: history) {
             collection = .recent
             index = i
         } else if let i = favorites.firstIndex(where: { $0.id == wallpaper.id }) {
@@ -56,9 +56,22 @@ struct GalleryState {
         collection = requested == .favorites && !hasFavorites ? .recent : requested
     }
 
-    mutating func restore(_ id: String?, in history: [Wallpaper], ifUnchangedSince start: Int) {
-        guard revision == start, collection == .recent, let id, let i = history.firstIndex(where: { $0.id == id }) else { return }
+    mutating func restore(_ wallpaper: Wallpaper?, in history: [Wallpaper], ifUnchangedSince start: Int) {
+        guard revision == start, collection == .recent, let wallpaper, let i = Self.index(of: wallpaper, in: history) else { return }
         index = i
+    }
+
+    /// The image itself, or the same photo from another region.
+    private static func index(of wallpaper: Wallpaper, in items: [Wallpaper]) -> Int? {
+        items.firstIndex { $0.id == wallpaper.id } ?? items.firstIndex { $0.photo == wallpaper.photo }
+    }
+
+    /// The image at the cursor, also while an archive pick is shown.
+    func listed(in items: [Wallpaper]) -> Wallpaper? { items.indices.contains(index) ? items[index] : nil }
+
+    /// Leaves an archive pick, for the images of another feed or a new daily image.
+    mutating func showList() {
+        if collection == .recent { outside = nil }
     }
 
     mutating func selectRecent(_ id: String?, in history: [Wallpaper]) {
