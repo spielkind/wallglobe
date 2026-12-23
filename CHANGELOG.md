@@ -6,6 +6,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+- A folder chosen on an external drive is no longer replaced by a folder of the same name on another
+  drive with the same name. Wallglobe uses `~/Pictures/Wallglobe` until the chosen drive is back.
+
 ## [0.7.1] - 2026-12-22
 
 ### Changed

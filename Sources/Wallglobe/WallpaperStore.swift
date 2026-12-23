@@ -1796,6 +1796,15 @@ final class WallpaperStore {
         return path(a) == path(b)
     }
 
+    /// A bookmark also resolves to the same path on another drive of the same name. It remembers the UUID of
+    /// its volume; one without a UUID (some network shares) can't be told apart and is accepted.
+    static func isOnVolume(of bookmark: Data, _ url: URL) -> Bool {
+        guard let chosen = URL.resourceValues(forKeys: [.volumeUUIDStringKey], fromBookmarkData: bookmark)?.volumeUUIDString,
+            let found = Desktop.volumeUUID(of: url)
+        else { return true }
+        return chosen.caseInsensitiveCompare(found) == .orderedSame
+    }
+
     private func volumeUnmounted(_ volume: URL?) {
         storageRevision += 1
         guard let volume, let active = scopedFolder else { return }
@@ -1848,7 +1857,7 @@ final class WallpaperStore {
                     scopedFolder = previous
                     keptAccess = true
                 } else if url.startAccessingSecurityScopedResource() {
-                    scopedFolder = url
+                    if Self.isOnVolume(of: data, url) { scopedFolder = url } else { url.stopAccessingSecurityScopedResource() }
                 }
             }
             if let scopedFolder {
