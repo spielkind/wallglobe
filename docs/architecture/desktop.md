@@ -143,4 +143,4 @@ the drive is pulled or full, the change goes on when the drive is back, or with 
 after a restart only the default folder is searched.
 
 If a chosen folder is unavailable, for example on an unplugged drive, Wallglobe uses the default folder and says
-so. When it is back, missing favorites are copied to it and the desktop stays as it is.
+so. When it is back, missing favorites are copied to it and the images in use move there, too.

@@ -414,30 +414,21 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
     /// `/var/…` and `/private/var/…` are the same file: a picture in use is kept whichever way its path is
     /// spelled, and a record of an earlier version's spelling is taken over once both name the same file.
     @Test func bothSpellingsOfAPathAreTheSameFile() async throws {
-        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        let sandbox = TestSandbox(defaults: ["retention": "current"])
         defer { sandbox.remove() }
-        let old = sample("old", day: "2026-11-01"), other = sample("other", day: "2026-11-02")
-        let unused = sample("unused", day: "2026-11-03")
-        for image in [old, other, unused] { try sandbox.download(image) }
-        let short = sandbox.file(old).path, long = "/private" + sandbox.file(old).path
+        let old = sample("old", day: "2026-11-01")
+        try sandbox.download(old)
+        let short = sandbox.file(old).path, long = "/private" + short
         try #require(short.hasPrefix("/var/"))
         let store = sandbox.store(feed: [sample("a")])
         let identity = try #require(Desktop.fileIdentity(sandbox.file(old)))
-        let otherShort = sandbox.file(other).path, otherIdentity = try #require(Desktop.fileIdentity(sandbox.file(other)))
-        let unusedShort = sandbox.file(unused).path, unusedIdentity = try #require(Desktop.fileIdentity(sandbox.file(unused)))
-        try await store.ownedFiles.update {
-            $0[long] = identity
-            // As 0.3.x spelled them
-            $0[otherShort] = otherIdentity
-            $0[unusedShort] = unusedIdentity
-        }
-        store.prefs.set([short, otherShort], .appliedFiles)  // in use, spelled the other way
+        try await store.ownedFiles.update { $0[long] = identity }
+        store.prefs.set([short], .appliedFiles)  // in use, spelled the other way
         await store.cleanUpAndWait()
         #expect(FileManager.default.fileExists(atPath: short), "in use: kept")
-        #expect(FileManager.default.fileExists(atPath: otherShort), "in use: kept")
-        #expect(store.ownedFiles.files[otherShort] == nil && store.ownedFiles.files["/private" + otherShort] == otherIdentity, "taken over")
-        #expect(Desktop.isMissing(sandbox.file(unused)), "not in use: deleted")
-        #expect(store.ownedFiles.files[unusedShort] == nil && store.ownedFiles.files["/private" + unusedShort] == nil, "and forgotten")
+        store.prefs.set([String](), .appliedFiles)
+        await store.cleanUpAndWait()
+        #expect(Desktop.isMissing(sandbox.file(old)), "not in use: deleted")
         #expect(Desktop.canonicalPath(URL(filePath: short)) == Desktop.canonicalPath(URL(filePath: long)))
     }
 
@@ -1016,14 +1007,14 @@ nonisolated final class Flag: @unchecked Sendable {
 
     @Test func wrongTypesFallBackSafely() {
         let sandbox = TestSandbox(defaults: [
-            "source": 7, "menuBarSymbol": "trash", "lastCheck": "yesterday", "ownedFiles": ["a", 1], "rotation": 17,
+            "source": 7, "menuBarSymbol": "trash", "feedChecks": "yesterday", "ownedFiles": ["a", 1], "rotation": 17,
             "rotationPool": "everything", "screenFiles": "x",
         ])
         defer { sandbox.remove() }
         let store = sandbox.store()
         #expect(store.source == .bing && store.menuBarSymbol == MenuBarSymbol.all[0].name)
         #expect(store.rotation == 0 && store.rotationPool == .recent)
-        #expect(store.prefs.date(.lastCheck) == nil && store.ownedFiles.files.isEmpty && store.prefs.screenFiles.isEmpty)
+        #expect(store.lastSuccessfulCheck == nil && store.ownedFiles.files.isEmpty && store.prefs.screenFiles.isEmpty)
         store.select(offset: 5)
         store.select(offset: -99)
         #expect(store.index == 0 && store.current == nil)

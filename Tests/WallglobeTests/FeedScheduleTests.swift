@@ -10,14 +10,13 @@ import Testing
     /// By default the newest image was fetched and set an hour ago and the next one is hours away.
     func schedule(
         newest: String = "today", autoChange: Bool = true, checked: String? = "today", applied: String? = "today",
-        publishedAgo: TimeInterval = 12 * 3600, attemptedAgo: TimeInterval = 3600, retryDelay: TimeInterval = 600
+        publishedAgo: TimeInterval = 12 * 3600, attemptedAgo: TimeInterval = 3600
     ) -> FeedSchedule {
         let image = { bingSample($0, published: now.addingTimeInterval(-publishedAgo)) }
         return FeedSchedule(
             now: now, source: .bing, history: [image(newest)], autoChange: autoChange,
-            checkedImageID: checked.map { image($0).id }, autoAppliedID: applied.map { image($0).id },
-            lastCheck: now.addingTimeInterval(-3600), lastAttempt: now.addingTimeInterval(-attemptedAgo),
-            retryDelay: retryDelay)
+            checkedImageID: checked.map { image($0).id }, handledImageID: applied.map { image($0).id },
+            lastCheck: now.addingTimeInterval(-3600), lastAttempt: now.addingTimeInterval(-attemptedAgo))
     }
 
     @Test func nothingIsDueWhileTheNewestImageIsSet() {
@@ -45,9 +44,8 @@ import Testing
         #expect(schedule(newest: "yesterday", applied: "yesterday").step(force: false, automatic: true) == .fetch)
     }
 
-    @Test func withoutARecordedCheckOnlyAnOutstandingImageNeedsAFetch() {
-        #expect(schedule(checked: nil, applied: "yesterday").step(force: false, automatic: true) == .fetch)
-        #expect(schedule(checked: nil).step(force: false, automatic: true) == .nothing)
+    @Test func aFeedThatWasntCheckedYetIsFetched() {
+        #expect(schedule(checked: nil).step(force: false, automatic: true) == .fetch)
     }
 
     @Test func thePauseAfterAnAttemptHoldsBackEverythingButForcedChecks() {
@@ -57,7 +55,7 @@ import Testing
         #expect(schedule(publishedAgo: 25 * 3600).step(force: false, automatic: true) == .fetch)
         #expect(schedule(publishedAgo: 25 * 3600, attemptedAgo: 599).step(force: false, automatic: true) == .nothing)
         #expect(schedule(applied: "yesterday", attemptedAgo: 600).step(force: false, automatic: true) == .setImage)
-        #expect(schedule(applied: "yesterday", attemptedAgo: 600, retryDelay: 1200).step(force: false, automatic: true) == .nothing)
+        #expect(schedule(applied: "yesterday", attemptedAgo: 300).step(force: false, automatic: true) == .nothing)
     }
 
     @Test func anAttemptInTheFutureDoesNotPauseChecks() {
@@ -68,8 +66,8 @@ import Testing
         let today = bingSample("today", published: now.addingTimeInterval(-3600))
         let next = bingSample("next", published: now.addingTimeInterval(3600))
         let schedule = FeedSchedule(
-            now: now, source: .bing, history: [next, today], autoChange: true, checkedImageID: next.id, autoAppliedID: today.id,
-            lastCheck: now, lastAttempt: nil, retryDelay: 600)
+            now: now, source: .bing, history: [next, today], autoChange: true, checkedImageID: next.id, handledImageID: today.id,
+            lastCheck: now, lastAttempt: nil)
         #expect(schedule.published == [today])
         #expect(schedule.step(force: false, automatic: true) == .nothing)
     }

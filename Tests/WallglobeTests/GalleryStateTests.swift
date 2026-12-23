@@ -3,16 +3,17 @@ import Testing
 @testable import Wallglobe
 
 @Suite @MainActor struct GalleryStateTests {
-    @Test func restoringTheDesktopCannotUndoNavigationEvenAfterBrowsingBack() {
+    @Test func restoringTheDesktopCannotUndoNavigation() {
         let history = [sample("a"), sample("b"), sample("c")]
         var state = GalleryState()
-        let start = state.revision
-        state.restore(history[1], in: history, ifUnchangedSince: start)
+        state.restore(history[1], in: history)
         #expect(state.current(in: history) == history[1])
-        state.select(offset: 1, in: history)
-        state.select(offset: -1, in: history)
-        state.restore(history[0], in: history, ifUnchangedSince: start)
-        #expect(state.current(in: history) == history[1])
+        state.restore(history[2], in: history)
+        #expect(state.current(in: history) == history[1], "already browsed")
+        var other = GalleryState()
+        other.focus(sample("archived"), history: history, favorites: [])
+        other.restore(history[1], in: history)
+        #expect(other.current(in: history)?.name == "archived")
     }
 
     @Test func anArchivePickReturnsToTheActiveCollection() {

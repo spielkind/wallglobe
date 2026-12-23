@@ -14,6 +14,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Changed
 - Switching the source or region no longer changes the wallpaper right away. The gallery shows the new
   images; the wallpaper changes with the next new one, or when you set one.
+- Internal: about a dozen flags, counters and guards are gone that newer checks had made unnecessary.
 
 ### Fixed
 - A photo downloaded for several Bing regions appears once when browsing back, in rotation through the
@@ -22,7 +23,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   back, for the wallpaper and the favorites.
 - A drive or network share that stopped responding no longer holds up images in other folders, and no longer
   keeps Wallglobe from quitting.
-- A display connected while an image is being set on another one, or while the Mac was asleep, gets the wallpaper after waking up.
+- A display connected while the Mac was asleep, or while an image is being set on another display, gets the
+  wallpaper.
+- A check interrupted by sleep is made up for on waking up, not up to an hour later. A bad connection no
+  longer delays checks by up to six hours.
 - Switching on *New image of the day* without a network sets the newest image once it can be loaded.
 - After *Random Wallpaper* showed an image from the archive, the gallery follows a switch of the source or
   region, and a check no longer loses the place in the list.

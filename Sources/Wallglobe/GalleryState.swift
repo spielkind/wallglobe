@@ -1,4 +1,4 @@
-/// A cursor over the store's lists. Only explicit navigation invalidates a pending restore or save.
+/// A cursor over the store's lists.
 struct GalleryState {
     enum Collection: String, CaseIterable, Identifiable {
         case recent, favorites
@@ -7,14 +7,13 @@ struct GalleryState {
 
     private(set) var collection: Collection = .recent {
         didSet {
-            if collection != oldValue { index = 0; revision += 1 }
+            if collection != oldValue { index = 0 }
             outside = nil
         }
     }
     private(set) var index = 0
     /// An archive pick leaves the cursor at the image to return to.
     private(set) var outside: Wallpaper?
-    private(set) var revision = 0
 
     func items(history: [Wallpaper], favorites: [Wallpaper]) -> [Wallpaper] {
         collection == .favorites ? favorites : history
@@ -28,7 +27,6 @@ struct GalleryState {
     var canShowNewer: Bool { outside == nil && index > 0 }
 
     mutating func select(offset: Int, in items: [Wallpaper]) {
-        revision += 1
         if outside != nil {
             outside = nil
             return
@@ -37,7 +35,6 @@ struct GalleryState {
     }
 
     mutating func focus(_ wallpaper: Wallpaper, history: [Wallpaper], favorites: [Wallpaper]) {
-        revision += 1
         if let i = Self.index(of: wallpaper, in: items(history: history, favorites: favorites)) {
             outside = nil
             index = i
@@ -56,8 +53,10 @@ struct GalleryState {
         collection = requested == .favorites && !hasFavorites ? .recent : requested
     }
 
-    mutating func restore(_ wallpaper: Wallpaper?, in history: [Wallpaper], ifUnchangedSince start: Int) {
-        guard revision == start, collection == .recent, let wallpaper, let i = Self.index(of: wallpaper, in: history) else { return }
+    mutating func restore(_ wallpaper: Wallpaper?, in history: [Wallpaper]) {
+        guard index == 0, outside == nil, collection == .recent, let wallpaper, let i = Self.index(of: wallpaper, in: history) else {
+            return
+        }
         index = i
     }
 

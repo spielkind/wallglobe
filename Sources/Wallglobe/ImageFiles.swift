@@ -125,13 +125,6 @@ extension Desktop {
         return path
     }
 
-    /// Whether two paths name the same file right now (links are not followed).
-    nonisolated static func isSameFile(_ a: String, _ b: String) -> Bool {
-        var first = stat(), second = stat()
-        return lstat(a, &first) == 0 && lstat(b, &second) == 0 && (first.st_mode & S_IFMT) == S_IFREG && first.st_dev == second.st_dev
-            && first.st_ino == second.st_ino
-    }
-
     /// The hash of the image id in one of our file names (`…-<hash>_uhd.jpg`).
     nonisolated static func nameHash(_ name: String) -> String? {
         (try? /-([0-9a-f]{8})_(?:uhd|hd)(?:\.jpg|_dim\.heic)$/.firstMatch(in: name)).flatMap { $0.map { String($0.output.1) } }

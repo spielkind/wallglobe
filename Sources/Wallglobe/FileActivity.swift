@@ -5,7 +5,6 @@ final class FileActivity {
     private var reservations: [String: Int] = [:]
     private var writers: [String: Task<Bool, Error>] = [:]
     private var deletion: (paths: Set<String>, task: Task<Set<String>, Never>)?
-    private var publishedSinceScan: Set<String> = []
     private var closed = false
 
     var hasPendingWrites: Bool { !writers.isEmpty }
@@ -58,17 +57,8 @@ final class FileActivity {
         while hasPendingWrites, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
-    func beginScan() { publishedSinceScan.removeAll() }
-    func published(_ path: String) { publishedSinceScan.insert(path) }
-
-    func canDropRecord(_ path: String) -> Bool {
-        writers[path] == nil && !publishedSinceScan.contains(path)
-    }
-
-    /// A storage estimate uses its own snapshot, not the last cleanup scan.
-    func canRemove(_ path: String, preview: Bool = false) -> Bool {
-        reservations[path] == nil && (preview ? writers[path] == nil : canDropRecord(path))
-    }
+    func isWriting(_ path: String) -> Bool { writers[path] != nil }
+    func canRemove(_ path: String) -> Bool { reservations[path] == nil && !isWriting(path) }
 
     /// One at a time. Only who needs one of these `paths` waits for it: the drive may stop responding.
     func withDeletion(of paths: Set<String>, _ remove: @escaping @MainActor () async -> Set<String>) async -> Set<String> {

@@ -161,11 +161,11 @@ private struct Gallery: View {
             }
             // Also once a download for the preview ends – it may have been started before the menu was reopened
             .task(id: [
-                wallpaper.id, String(store.menuOpenCount), store.collection.rawValue, "\(store.isLoadingPreviewDownload(wallpaper))",
+                wallpaper.id, store.collection.rawValue, "\(store.isLoadingPreviewDownload(wallpaper))",
             ]) {
                 await store.preview(for: wallpaper)
             }
-            .task(id: [wallpaper.id, store.folder.path, String(store.storageRevision), String(store.menuOpenCount)]) {
+            .task(id: [wallpaper.id, store.folder.path, String(store.storageRevision)]) {
                 checkedID = nil
                 let size = await store.cachedSize(of: wallpaper)
                 guard !Task.isCancelled else { return }

@@ -19,10 +19,10 @@ final class WallpaperStore: ImageRepositoryHost {
     // MARK: Preferences
 
     var source: Source {
-        didSet { prefs.set(source.rawValue, .source); feedChanged(from: Library.historyName(oldValue, market)) }
+        didSet { prefs.set(source.rawValue, .source); feedChanged() }
     }
     var market: String {
-        didSet { prefs.set(market, .market); feedChanged(from: Library.historyName(source, oldValue)) }
+        didSet { prefs.set(market, .market); feedChanged() }
     }
     var uhd: Bool {
         didSet { prefs.set(uhd, .uhd) }
@@ -32,7 +32,7 @@ final class WallpaperStore: ImageRepositoryHost {
             prefs.set(autoChange, .autoChange)
             if autoChange {
                 // The newest image is wanted, whatever happened before – also later if it can't be had right now
-                prefs.remove(.autoAppliedID)
+                prefs.handledImages = [:]
                 prefs.remove(.feedSwitched)
                 refresh(force: true)
             } else {
@@ -44,8 +44,6 @@ final class WallpaperStore: ImageRepositoryHost {
         didSet {
             guard retention != oldValue else { return }
             prefs.set(retention.rawValue, .retention)
-            // Older versions must not interpret a limited duration as "delete everything unprotected".
-            prefs.set(retention != .current, .keepArchive)
             images.storageChanged()
             images.cleanUp()
         }
@@ -81,20 +79,18 @@ final class WallpaperStore: ImageRepositoryHost {
     }
     var launchAtLogin: Bool {
         get {
-            access(keyPath: \.launchAtLogin)
             _ = loginItemCheck
             let status = system.loginItem.status()
             return status != .notRegistered && status != .notFound
         }
         set {
             guard !dryRun else { return }  // never registers a temporary build as login item
-            withMutation(keyPath: \.launchAtLogin) {
-                do {
-                    if newValue { try system.loginItem.register() } else { try system.loginItem.unregister() }
-                    if newValue, system.loginItem.status() == .requiresApproval { system.loginItem.openSettings() }
-                } catch {
-                    report(error, String(localized: "Launch at login"))
-                }
+            defer { loginItemCheck += 1 }
+            do {
+                if newValue { try system.loginItem.register() } else { try system.loginItem.unregister() }
+                if newValue, system.loginItem.status() == .requiresApproval { system.loginItem.openSettings() }
+            } catch {
+                report(error, String(localized: "Launch at login"))
             }
         }
     }
@@ -149,7 +145,6 @@ final class WallpaperStore: ImageRepositoryHost {
     @ObservationIgnored private var startupTask: Task<Void, Never>?
     var refreshing: Bool { refreshQueue.isWorking || historyTask != nil }
     private(set) var lastSuccessfulCheck: Date?
-    @ObservationIgnored private var shareSequence = 0
     @ObservationIgnored private var preparingSave: Task<Void, Never>?
     private var applying = 0
     var isApplying: Bool { applying > 0 }
@@ -193,7 +188,6 @@ final class WallpaperStore: ImageRepositoryHost {
     var sessionActive: Bool { !stopped && events.session == .active }
     @ObservationIgnored private var applyArbiter = ApplyArbiter()
     private var refreshQueue = RefreshQueue()
-    @ObservationIgnored private var backoff = FeedBackoff()
 
     /// Bumped when source or region change, so that work for the old feed is dropped.
     @ObservationIgnored private var generation = 0
@@ -239,16 +233,9 @@ final class WallpaperStore: ImageRepositoryHost {
         perDisplay = preferences.bool(.perDisplay, default: false)
         dimInDarkMode = preferences.bool(.dimInDarkMode, default: false)
         lastSuccessfulCheck = preferences.checked(source, market)
-        if let last = preferences.date(.lastCheck) {
-            if !preferences.has(.feedChecks), preferences.string(.market) == market {
-                lastSuccessfulCheck = last
-                preferences.recordCheck(last, source: source, market: market)
-            } else if preferences.has(.feedChecks), last != lastSuccessfulCheck {
-                // The implicit system region changed while the app was closed.
-                preferences.remove(.lastCheck)
-                preferences.remove(.lastAttempt)
-                preferences.remove(.checkedImageID)
-            }
+        if let handled = preferences.string(.autoAppliedID) {
+            if !preferences.has(.handledImages) { preferences.handledImages = [Library.historyName(source, market): handled] }
+            preferences.remove(.autoAppliedID)
         }
         favorites = library.favorites
         displays = Self.displays(of: desktop.screens)
@@ -290,7 +277,7 @@ final class WallpaperStore: ImageRepositoryHost {
             },
             onChange: { [weak self] in self?.handle($0) })
         scheduleRotation()
-        startupTask = Task { [generation, historyTask, navigation = galleryState.revision] in
+        startupTask = Task { [generation, historyTask] in
             await historyTask?.value
             let stored = await library.allHistories()
             guard !stopped else { return }
@@ -298,9 +285,8 @@ final class WallpaperStore: ImageRepositoryHost {
             library.addToArchive((stored ?? []) + favorites)
             findOlderImages()
             if generation == self.generation {
-                applied = prefs.string(.appliedID).flatMap(wallpaper(withID:))
-                galleryState.restore(applied, in: recent, ifUnchangedSince: navigation)
                 updateShownWallpapers()
+                galleryState.restore(applied, in: recent)
             }
             startupTask = nil
             if !refreshQueue.isRunning { refresh(force: history.isEmpty, automatic: true) }
@@ -411,13 +397,10 @@ final class WallpaperStore: ImageRepositoryHost {
 
     @discardableResult
     private func submit(_ request: RefreshQueue.Request) -> RefreshQueue.Request {
-        let generation = generation
-        return refreshQueue.enqueue(request) {
+        refreshQueue.enqueue(request) {
             Task {
-                await runRefresh(request, generation: generation)
-                let followUp = refreshQueue.finish(request)
-                guard generation == self.generation else { return }
-                switch followUp {
+                await runRefresh(request)
+                switch refreshQueue.finish(request) {
                 case .superseded: return
                 case .refresh(let next):
                     // Even when the first check made the second redundant, it must drain the queue.
@@ -463,17 +446,19 @@ final class WallpaperStore: ImageRepositoryHost {
         }
     }
 
-    private func runRefresh(_ request: RefreshQueue.Request, generation: Int) async {
+    /// Switching the feed, sleep (for automatic checks) and quitting cancel it.
+    private func runRefresh(_ request: RefreshQueue.Request) async {
         await waitForLibrary()
-        guard generation == self.generation, !Task.isCancelled, request.wanted, !request.automatic || sessionActive else { return }
+        guard !Task.isCancelled, request.wanted, !request.automatic || sessionActive else { return }
         let now = Date.now
         let step = schedule(at: now).step(force: request.force, automatic: request.automatic)
         if step == .nothing { return }
-        let previousAttempt = prefs.date(.lastAttempt)
-        prefs.set(now, .lastAttempt)
         refreshQueue.beginWork(request)
+        // Only an attempt that ended counts: one cancelled by sleep is made up for on waking
+        func attempted() { if !Task.isCancelled { prefs.set(now, .lastAttempt) } }
         if step == .setImage {
-            await applyDailyIfNeeded(request, generation: generation)
+            await applyDailyIfNeeded(request)
+            attempted()
             return
         }
         let source = source, market = market
@@ -481,11 +466,9 @@ final class WallpaperStore: ImageRepositoryHost {
             // A daily shortcut can also join an already running manual check. With an offline
             // fallback, no feed request needs to hold that shortcut waiting for connectivity.
             let fetched = try await client.fetch(source, market: market, automatic: request.automatic || !schedule().published.isEmpty)
-            guard generation == self.generation, !Task.isCancelled, request.wanted else { return }
-            backoff = FeedBackoff()
+            guard !Task.isCancelled, request.wanted else { return }
             let archive = source == .spotlight ? library.archive : []
             let checked = Date.now
-            prefs.set(checked, .lastCheck)
             prefs.recordCheck(checked, source: source, market: market)
             lastSuccessfulCheck = checked
             request.result = .success(())
@@ -506,37 +489,33 @@ final class WallpaperStore: ImageRepositoryHost {
             // daily image was ever set (the first launch)
             if let switched = prefs.date(.feedSwitched) {
                 prefs.remove(.feedSwitched)
-                if prefs.string(.autoAppliedID) != nil, let newest = schedule().published.first, newest.wasAvailable(at: switched) {
-                    prefs.set(newest.id, .autoAppliedID)
+                if !prefs.handledImages.isEmpty, let newest = schedule().published.first, newest.wasAvailable(at: switched) {
+                    prefs.handledImages[feed] = newest.id
                 }
             }
-            await applyDailyIfNeeded(request, generation: generation)
-            if !Task.isCancelled, generation == self.generation, changed || retention != .always { images.cleanUp() }
+            await applyDailyIfNeeded(request)
+            attempted()
+            if !Task.isCancelled, changed || retention != .always { images.cleanUp() }
         } catch {
-            // Without a network nothing was asked of the server: no 10-minute pause, the next event may retry
-            if WallpaperClient.isOffline(error), refreshQueue.isCurrent(request),
-                prefs.date(.lastAttempt).map({ abs($0.timeIntervalSince(now)) < 1 }) == true
-            {
-                if let previousAttempt { prefs.set(previousAttempt, .lastAttempt) } else { prefs.remove(.lastAttempt) }
-            }
-            guard !Task.isCancelled, request.wanted, generation == self.generation, (error as? URLError)?.code != .cancelled else { return }
-            if !WallpaperClient.isOffline(error) { backoff.failed() }
+            guard !Task.isCancelled, request.wanted, (error as? URLError)?.code != .cancelled else { return }
+            // Without a network nothing was asked of the server: no pause, the next event may retry
+            if !WallpaperClient.isOffline(error) { attempted() }
             // Offline, slow or Low Data Mode during a background check: try again later, no error message
             if request.automatic, WallpaperClient.isTransient(error) { return }
             request.result = .failure(.message(report(error, String(localized: "Refresh"))))
         }
     }
 
-    private func applyDailyIfNeeded(_ request: RefreshQueue.Request, generation: Int) async {
+    private func applyDailyIfNeeded(_ request: RefreshQueue.Request) async {
         let schedule = schedule(), available = schedule.published
-        guard request.wanted, autoChange, sessionActive, let newest = available.first,
+        guard request.wanted, sessionActive, let newest = available.first,
             schedule.imageIsPending, !applyArbiter.userIsChoosing
         else { return }
         let images = perDisplay ? Plan.daily(available, count: desktop.screens.count) : [newest]
         let change = applyArbiter.begin(.allScreens, reason: .daily, generation: generation)
         defer { applyArbiter.finish(change) }
         let outcome = await apply(images, for: change, unchanged: { request.wanted })
-        guard generation == self.generation, !Task.isCancelled, outcome == .applied else { return }
+        guard !Task.isCancelled, outcome == .applied else { return }
         dailyImageHandled(newest)
         prefs.set(Date.now, .lastRotation)
         galleryState.showList()
@@ -547,34 +526,23 @@ final class WallpaperStore: ImageRepositoryHost {
     private func schedule(at now: Date = .now) -> FeedSchedule {
         FeedSchedule(
             now: now, source: source, history: history, autoChange: autoChange, checkedImageID: prefs.string(.checkedImageID),
-            autoAppliedID: prefs.string(.autoAppliedID), lastCheck: prefs.date(.lastCheck), lastAttempt: prefs.date(.lastAttempt),
-            retryDelay: backoff.delay)
+            handledImageID: prefs.handledImages[feed], lastCheck: prefs.checked(source, market), lastAttempt: prefs.date(.lastAttempt))
     }
 
-    /// The newest image is on the desktop, or the user's choice stands in for it.
-    private func dailyImageHandled(_ newest: Wallpaper) {
-        prefs.set(newest.id, .autoAppliedID)
-        prefs.remove(.pendingFeed)
-    }
+    private var feed: String { Library.historyName(source, market) }
 
-    /// `previous`: the feed until now (`Library.historyName`).
-    private func feedChanged(from previous: String) {
-        // Trying out another feed and coming back doesn't lose an image that was still to be set
-        if prefs.date(.feedSwitched) == nil, schedule().imageIsPending { prefs.set(previous, .pendingFeed) }
-        if prefs.string(.pendingFeed) == Library.historyName(source, market) {
-            prefs.remove(.pendingFeed)
-            prefs.remove(.feedSwitched)
-        } else {
-            prefs.set(Date.now, .feedSwitched)
-        }
+    /// The newest image is on the desktop, or the user's choice stands in for it. Other feeds start afresh.
+    private func dailyImageHandled(_ newest: Wallpaper) { prefs.handledImages = [feed: newest.id] }
+
+    private func feedChanged() {
+        // Back in a feed after a look at others: it goes on where it was, also with an image still to be set
+        if prefs.handledImages[feed] == nil { prefs.set(Date.now, .feedSwitched) } else { prefs.remove(.feedSwitched) }
         prefs.set(Date.now, .lastRotation)  // no due rotation in the middle of trying out
         generation += 1
         applyArbiter.cancelAutomatic()
         refreshQueue.cancel()
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
-        backoff = FeedBackoff()
-        prefs.remove(.lastCheck)
         prefs.remove(.checkedImageID)
         lastSuccessfulCheck = prefs.checked(source, market)
         prefs.remove(.lastAttempt)
@@ -692,7 +660,7 @@ final class WallpaperStore: ImageRepositoryHost {
 
     /// The Wallglobe image a desktop picture belongs to (also its dimmed variant), if any.
     private func wallpaper(showing url: URL?) -> Wallpaper? {
-        guard let url, Desktop.isOwnFileName(url.lastPathComponent, includingLegacy: true) else { return nil }
+        guard let url, Desktop.isOwnFileName(url.lastPathComponent) else { return nil }
         let parent = url.deletingLastPathComponent()
         guard images.ownFolders.contains(where: { ImageRepository.isSameFolder($0, parent) }) else { return nil }
         let name = Desktop.undimmedName(url.lastPathComponent)
@@ -700,11 +668,7 @@ final class WallpaperStore: ImageRepositoryHost {
         return history.first(where: matches) ?? favorites.first(where: matches) ?? library.archive.first(where: matches)
     }
 
-    /// Counts how often the menu was opened, so previews released on closing are loaded again.
-    private(set) var menuOpenCount = 0
-
     func menuOpened() {
-        menuOpenCount += 1
         checkLoginItem()
         updateDisplays()
         updateShownWallpapers()
@@ -717,7 +681,6 @@ final class WallpaperStore: ImageRepositoryHost {
     func openLoginItemSettings() { system.loginItem.openSettings() }
 
     func menuClosed() {
-        shareSequence += 1
         preparingSave?.cancel()
         preparingSave = nil
         previewCache.release(keeping: current?.id)
@@ -927,11 +890,11 @@ final class WallpaperStore: ImageRepositoryHost {
     }
 
     private func rotateIfDue(while wanted: @escaping @MainActor () -> Bool = { true }) async {
-        let checkpoint = applyArbiter.checkpoint, generation = generation
+        let chosenPool = rotationPool
         func mayRotate() -> Bool {
             // Not while the new image of the day is being fetched or set – it has priority
-            wanted() && rotation > 0 && sessionActive && !refreshing && !isApplying && generation == self.generation
-                && applyArbiter.canRotate(since: checkpoint)
+            wanted() && rotation > 0 && sessionActive && !refreshing && !isApplying
+                && !applyArbiter.userIsChoosing && rotationPool == chosenPool
                 && Plan.isRotationDue(last: prefs.date(.lastRotation), interval: TimeInterval(rotation * 60), now: .now)
         }
         guard mayRotate() else { return }
@@ -993,10 +956,8 @@ final class WallpaperStore: ImageRepositoryHost {
     }
 
     func fileToShare(_ wallpaper: Wallpaper) async -> URL? {
-        shareSequence += 1
-        let request = shareSequence
         guard current?.id == wallpaper.id, let file = await images.image(wallpaper),
-            !Task.isCancelled, request == shareSequence, current?.id == wallpaper.id
+            !Task.isCancelled, current?.id == wallpaper.id
         else { return nil }
         return file.url
     }
@@ -1010,9 +971,8 @@ final class WallpaperStore: ImageRepositoryHost {
     }
 
     func saveCopy() async {
-        let revision = galleryState.revision
         guard !Task.isCancelled, let current, let file = await images.image(current),
-            !Task.isCancelled, revision == galleryState.revision, current.id == self.current?.id
+            !Task.isCancelled, current.id == self.current?.id
         else { return }
         // The dialog may stay open for long: the file and access to its folder are kept until it is copied
         defer { withExtendedLifetime(file) {} }
@@ -1085,8 +1045,7 @@ final class WallpaperStore: ImageRepositoryHost {
 
     private func stillWanted(_ request: ApplyArbiter.Request) -> Bool {
         guard !Task.isCancelled, !stopped else { return false }
-        return applyArbiter.isCurrent(
-            request, generation: generation, session: events.session, autoChange: autoChange, rotationEnabled: rotation > 0)
+        return applyArbiter.isCurrent(request, session: events.session)
     }
 
     /// Downloads (if needed) and sets the images: one on every screen, or one per screen in screen order
@@ -1131,7 +1090,7 @@ final class WallpaperStore: ImageRepositoryHost {
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
             let manualPick = applyArbiter.standsInForDaily(request, generation: self.generation, mainSucceeded: mainSucceeded)
-            record(assignment.filter { succeeded.contains($0.key) }, main: mainSucceeded ? first : nil) { intent, files in
+            record(assignment.filter { succeeded.contains($0.key) }) { intent, files in
                 switch target {
                 case .allScreens: intent.showEverywhere(files, on: screens.map(\.key), keepingOthers: perDisplay)
                 case .screen: intent.show(files, on: screens.map(\.key))
@@ -1155,16 +1114,11 @@ final class WallpaperStore: ImageRepositoryHost {
     }
 
     /// Remembers what is where, for new Spaces and displays and to keep the files from being cleaned up.
-    /// `main`: the image of the main display, if that shows one of the files.
-    private func record(_ files: [String: URL], main: Wallpaper?, change: (inout DesktopIntent, [String: String]) -> Void) {
+    private func record(_ files: [String: URL], change: (inout DesktopIntent, [String: String]) -> Void) {
         let paths = files.mapValues(\.path)
         var intent = prefs.desktopIntent
         change(&intent, paths)
         prefs.desktopIntent = intent
-        if let main {
-            applied = main
-            prefs.set(main.id, .appliedID)
-        }
         remember(Array(Set(paths.values)))
     }
 
@@ -1233,11 +1187,10 @@ final class WallpaperStore: ImageRepositoryHost {
         if dryRun { return }
         var done = false
         while !done, !Task.isCancelled, autoChange || rotation > 0, sessionActive {
-            let intent = prefs.desktopIntent, checkpoint = applyArbiter.checkpoint
+            let intent = prefs.desktopIntent
             // An image set meanwhile wins. It may be for another display only, so the rest is looked at again
             done = await reconciler.showOnNewlyVisible(intent, from: images) {
-                !Task.isCancelled && (autoChange || rotation > 0) && sessionActive && applyArbiter.canReapply(since: checkpoint)
-                    && prefs.desktopIntent == intent
+                !Task.isCancelled && (autoChange || rotation > 0) && sessionActive && prefs.desktopIntent == intent
             }
         }
     }
@@ -1271,10 +1224,9 @@ final class WallpaperStore: ImageRepositoryHost {
     /// Favorites whose download failed earlier (offline, quit, a gone image) are fetched again –
     /// quietly, as background work.
     private func downloadMissingFavorites() async {
-        let generation = generation
         let missing = await images.missingImages(of: favorites)
         for favorite in favorites where missing.contains(favorite.id) {
-            guard generation == self.generation, sessionActive, !Task.isCancelled else { return }
+            guard sessionActive, !Task.isCancelled else { return }
             _ = await images.image(favorite, for: .automatic, quiet: true)
         }
     }

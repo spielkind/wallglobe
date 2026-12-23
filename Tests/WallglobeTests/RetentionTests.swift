@@ -7,14 +7,14 @@ import Testing
     @Test func oldSettingsAndUnknownFutureValuesAreSafe() {
         for (values, expected): ([String: Any], Retention) in [
             ([:], .always), (["keepArchive": true], .always), (["keepArchive": false], .current),
-            (["retention": "unknown", "keepArchive": false], .always), (["retention": "month", "keepArchive": false], .month),
+            (["retention": "unknown"], .always), (["retention": "month"], .month),
         ] {
             let sandbox = TestSandbox(defaults: values)
             defer { sandbox.remove() }
             let store = sandbox.store()
             #expect(store.retention == expected)
             store.retention = .quarter
-            #expect(sandbox.store().retention == .quarter && sandbox.defaults.bool(forKey: "keepArchive"))
+            #expect(sandbox.store().retention == .quarter && sandbox.defaults.object(forKey: "keepArchive") == nil)
         }
     }
 

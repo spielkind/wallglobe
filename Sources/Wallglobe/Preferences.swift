@@ -5,11 +5,11 @@ struct Preferences {
     enum Key: String {
         case source, market, uhd, autoChange, keepArchive, retention, showDockIcon, menuBarSymbol, folderBookmark
         case rotation, rotationPool, perDisplay, dimInDarkMode
-        case appliedID, appliedPath, appliedFiles, autoAppliedID, lastCheck, lastAttempt, lastRotation, screenFiles
+        case appliedPath, appliedFiles, autoAppliedID, lastAttempt, lastRotation, screenFiles
         case checkedImageID, feedChecks
-        /// When the source or region was switched, until the first successful check; and the feed that still had an
-        /// image to set then.
-        case feedSwitched, pendingFeed
+        /// When the source or region was switched, until the first successful check; and the daily image that is done
+        /// with, per feed (`handledImages`). Until 0.8.0 that was `autoAppliedID`, for the current feed only.
+        case feedSwitched, handledImages
         /// Until 0.3.2; taken over by `OwnedFiles`.
         case ownedFiles
     }
@@ -47,8 +47,17 @@ struct Preferences {
     func loadRetention() -> Retention {
         if has(.retention) { return string(.retention).flatMap(Retention.init(rawValue:)) ?? .always }
         let policy: Retention = bool(.keepArchive, default: true) ? .always : .current
-        if has(.keepArchive) { set(policy.rawValue, .retention) }
+        if has(.keepArchive) {
+            set(policy.rawValue, .retention)
+            remove(.keepArchive)  // a version before 0.7 would then keep everything
+        }
         return policy
+    }
+
+    /// Feed (`Library.historyName`) → the last daily image that was set, or that the user's choice stood in for.
+    var handledImages: [String: String] {
+        get { defaults.dictionary(forKey: Key.handledImages.rawValue) as? [String: String] ?? [:] }
+        nonmutating set { set(newValue, .handledImages) }
     }
 
     var desktopIntent: DesktopIntent {

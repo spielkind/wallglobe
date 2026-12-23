@@ -184,9 +184,9 @@ final class ImageRepository {
         addSource(previous)
     }
 
-    /// A change to this folder, or from it back, ended before all images were copied from another chosen one.
+    /// Images may still have to come from a folder used before: a change to this one was interrupted, or it was away.
     var hasUnfinishedChange: Bool {
-        folderWarning == nil && sources.contains { !Self.isSameFolder($0.url, defaultFolder.url) && !Self.isSameFolder($0.url, folder) }
+        folderWarning == nil && sources.contains { !Self.isSameFolder($0.url, folder) }
     }
 
     private func addSource(_ folder: ImageFolder) {
@@ -212,8 +212,9 @@ final class ImageRepository {
         guard folderWarning != nil, hasCustomFolder else { return }
         let previous = current
         resolveFolder()
-        recoverFavorites(from: previous)
-        if folderWarning == nil { tidyFolder() }
+        guard folderWarning == nil else { return }
+        addSource(previous)
+        tidyFolder()
     }
 
     func volumeUnmounted(_ volume: URL?) {
@@ -282,17 +283,12 @@ final class ImageRepository {
         [folder, defaultFolder.url] + prefs.strings(.appliedFiles).map { URL(filePath: $0).deletingLastPathComponent() }
     }
 
-    func recoverFavorites() { recoverFavorites(from: defaultFolder) }
-
-    private func recoverFavorites(from previous: ImageFolder) {
-        if !Self.isSameFolder(previous.url, folder) { addSource(previous) }
+    /// Favorites saved in the default folder while the chosen one was away, or read again only now.
+    func recoverFavorites() {
+        if !Self.isSameFolder(defaultFolder.url, folder) { addSource(defaultFolder) }
         guard folderWarning == nil, !sources.isEmpty, let favorites = host?.favorites, !favorites.isEmpty else { return }
         favoriteRecovery?.cancel()
-        let folder = current
-        favoriteRecovery = Task {
-            guard isCurrent(folder) else { return }
-            _ = await copyFromEarlierFolders(favorites, all: false)
-        }
+        favoriteRecovery = Task { _ = await copyFromEarlierFolders(favorites, all: false) }
     }
 
     /// Copies Wallglobe's files of these images (both sizes) from a folder into the current one. The cleanup
@@ -340,6 +336,8 @@ final class ImageRepository {
         // Kept from the cleanup until the images found in the new folder have leases of their own
         var copies: [ImageLease] = []
         defer { withExtendedLifetime(copies) {} }
+        // Kept until they have been copied to a new folder
+        var originals: [ImageLease?] = []
         while true {
             let folder = current
             if let previous {
@@ -347,7 +345,7 @@ final class ImageRepository {
                 guard wanted() else { return nil }
             }
             previous = folder
-            var originals: [ImageLease?] = []
+            originals = []
             for wallpaper in wallpapers {
                 originals.append(
                     await request.waitForFile {
@@ -637,8 +635,7 @@ final class ImageRepository {
                     log.error("Recording the published copy failed: \((error as NSError).code, privacy: .public)")
                 }
             }
-            activity.published(path)
-            storageChanged()
+            storageChanged()  // a cleanup whose scan began before starts again
             return true
         } catch {
             Desktop.unlinkFile(partial)  // gone already if publishing failed
@@ -707,7 +704,7 @@ final class ImageRepository {
         let owned = ownedFiles.files
         let scan = await ImageFileChecks.scan(owned: owned, historiesIn: library.directory, dataIn: library.directory, preview: true)
         let sizes = scan.sizes.filter { ownedFiles.files[$0.key] == owned[$0.key] }
-        let eligible = removableFiles(after: scan, policy: policy, preview: true).filter { sizes[$0.key] != nil }
+        let eligible = removableFiles(after: scan, policy: policy).filter { sizes[$0.key] != nil }
         return StoragePreview(
             policy: policy, count: sizes.count, bytes: sizes.values.reduce(0, +), candidates: eligible,
             removableBytes: eligible.keys.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) },
@@ -720,7 +717,6 @@ final class ImageRepository {
         guard let policy = host?.retention else { return }
         let approved = confirmedRemovals, revision = storageRevision
         confirmedRemovals = nil
-        activity.beginScan()
         func currentScan() -> Bool {
             guard !Task.isCancelled, !stopped, policy == host?.retention else { return false }
             guard revision == storageRevision else {
@@ -758,7 +754,7 @@ final class ImageRepository {
 
     /// The recorded files to delete, rechecked after the scan: files may have been written, applied or
     /// recorded meanwhile.
-    private func removableFiles(after scan: ImageFileChecks.OwnedFilesScan, policy: Retention, preview: Bool = false) -> [String: String] {
+    private func removableFiles(after scan: ImageFileChecks.OwnedFilesScan, policy: Retention) -> [String: String] {
         // Nothing is deleted on an incomplete picture: a history or the favorites that can't be read might
         // name the file, an image being set might be one of them, and the record of what is Wallglobe's may
         // be incomplete. Images that lists only partly read or set aside may name are kept (`protection`)
@@ -767,7 +763,7 @@ final class ImageRepository {
         else { return [:] }
         let keepNames = Set((protection.images + host.history + host.favorites).flatMap(\.allFileNames)).union(library.retainedFileNames)
         let keepPaths = Plan.protectedPaths(host.shownPaths + prefs.strings(.appliedFiles) + prefs.desktopIntent.files)
-        let candidates = ownedFiles.files.filter { activity.canRemove($0.key, preview: preview) }
+        let candidates = ownedFiles.files.filter { activity.canRemove($0.key) }
         var removable: [String: String] = [:]
         for path in Plan.removableFiles(
             owned: candidates, keepNames: keepNames, keepHashes: protection.hashes, keepPaths: keepPaths, policy: policy,
@@ -783,17 +779,11 @@ final class ImageRepository {
         // Forget entries whose file is gone or was replaced by another file – unless it is being written
         // or got its name while the scan ran (entries in a folder that is unavailable are never "gone")
         try? await ownedFiles.update { owned in
-            for (path, identity) in scan.gone where owned[path] == identity && activity.canDropRecord(path) {
+            for (path, identity) in scan.gone where owned[path] == identity && !activity.isWriting(path) {
                 owned[path] = nil
             }
             for (path, upgrade) in scan.upgrades where owned[path] == upgrade.legacy { owned[path] = upgrade.identity }
             for path in removed where owned[path] == removable[path] { owned[path] = nil }
-            // Last: an entry forgotten above (its file deleted or gone) isn't moved to its key
-            for (path, key) in scan.rekeys where owned[key] == nil && !removed.contains(path) {
-                guard let identity = owned[path] else { continue }
-                owned[key] = identity
-                owned[path] = nil
-            }
         }
     }
 }

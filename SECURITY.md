@@ -36,9 +36,7 @@ every 30 minutes until it is. In practice that is one or two feed requests a day
 Spotlight is checked once a day. Retrying a pending image uses the same image without another feed
 request while the feed is current. The check runs when macOS schedules background work (about hourly,
 coalesced with other work), on wake and on unlock – but only uses the network when a check is due,
-and not again for at least 10 minutes after a failed attempt. Repeated feed failures in the same
-session lengthen this pause with some random variation, up to six hours. A successful check or
-feed switch resets it. An attempt without a network connection doesn't count as a failure.
+and not again for at least 10 minutes after an attempt. An attempt without a network connection doesn't count as a failure.
 Background checks and downloads don't wait for a network: they stay quiet and try again on wake,
 at the next scheduled check or when the network returns. A pending image from a current feed can
 be retried immediately. Automatic downloads only use a network that is neither in Low Data Mode nor expensive

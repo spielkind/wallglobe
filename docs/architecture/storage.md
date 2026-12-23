@@ -34,10 +34,11 @@ The real home folder comes from `getpwuid`, because the sandbox redirects `NSHom
 | Keys | Meaning |
 |---|---|
 | `appliedPath`, `screenFiles` | what each display [should show](desktop.md#what-is-remembered) |
-| `appliedID`, `appliedFiles` | the current image and the last 16 files set |
-| `autoAppliedID` | the daily image already handled |
-| `checkedImageID`, `lastCheck`, `lastAttempt` | the schedule of the current feed |
-| `feedChecks` | the last successful check of each feed, for display |
+| `appliedFiles` | the last 16 files set |
+| `handledImages` | the daily image each feed is done with |
+| `feedSwitched` | when the source or region was switched, until the first check |
+| `feedChecks` | the last successful check of each feed |
+| `checkedImageID`, `lastAttempt` | the newest image of the last check, and when it was tried |
 | `lastRotation` | when the image last changed |
 
 ## File names
@@ -188,6 +189,4 @@ touches it.
   deletion. On the startup disk such an entry is upgraded once its file is found unchanged; on other drives those
   images are never deleted automatically.
 - **Records in UserDefaults** (`ownedFiles`) are taken over once.
-- **Records under another spelling** of the path (`/var`, `/private/var`) move to the canonical one once both name the
-  same file.
 - **The old setting `keepArchive`** becomes *Always* or *Only current images*. An unknown duration counts as *Always*.

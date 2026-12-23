@@ -1164,7 +1164,7 @@ extension DownloadTests {
         await store.waitForLibrary()
         #expect(store.history.count == 8 && store.history.first?.name == "CheshireDeer")
         #expect(!store.uhd && store.retention == .current && store.menuBarSymbol == "mountain.2" && store.rotation == 0)
-        #expect(store.favorites.isEmpty && store.prefs.date(.lastCheck) != nil)
+        #expect(store.favorites.isEmpty)
         // What start() does for data from before the archive existed
         store.library.addToArchive((await store.library.allHistories() ?? []) + store.favorites)
         #expect(sandbox.library.archive.count == 8)

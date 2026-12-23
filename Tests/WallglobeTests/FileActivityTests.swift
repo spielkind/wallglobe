@@ -11,7 +11,7 @@ import Testing
         let files = FileActivity(), path = Desktop.canonicalPath(image)
         await files.withReservation([image]) {
             await files.withReservation([alias]) {
-                #expect(!files.canRemove(path, preview: true))
+                #expect(!files.canRemove(path))
             }
             #expect(!files.canRemove(path))
         }
@@ -24,22 +24,18 @@ import Testing
         let first = Task {
             try await files.write(image) { path in
                 await gate.wait()
-                files.published(path)
                 return true
             }
         }
         try #require(await eventually { gate.isWaiting })
         let path = Desktop.canonicalPath(alias)
-        #expect(!files.canDropRecord(path) && !files.canRemove(path, preview: true))
+        #expect(files.isWriting(path) && !files.canRemove(path))
         files.close()
         Task { gate.open() }
         let joined = try await files.write(alias) { _ in false }
         #expect(joined)
         #expect(try await first.value)
-        #expect(!files.canDropRecord(path) && !files.canRemove(path))
-        #expect(files.canRemove(path, preview: true))
-        files.beginScan()
-        #expect(files.canDropRecord(path) && files.canRemove(path))
+        #expect(!files.isWriting(path) && files.canRemove(path))
         await #expect(throws: CancellationError.self) {
             try await files.write(image) { _ in true }
         }
