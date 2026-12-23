@@ -7,6 +7,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Fixed
+- A folder chosen on an external drive is no longer replaced by a folder of the same name on another
+  drive with the same name. Wallglobe uses `~/Pictures/Wallglobe` until the chosen drive is back.
 - Changing the image folder while a wallpaper is being downloaded or dimmed no longer sets a file from
   the previous folder: the choice is kept and set from the new one, also offline. A rotation that had
   already listed the previous folder is skipped.
