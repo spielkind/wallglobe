@@ -291,12 +291,12 @@ final class ImageRepository {
     enum Preparation {
         /// One entry per image; `nil`: it couldn't be loaded. All from the folder in use now.
         case ready([DesktopImage?])
-        case unwanted, failed
+        case unwanted
     }
 
     /// Downloads the images (if needed) and makes their variants. If the folder changes meanwhile they are
     /// found again in the new one, so that a choice isn't lost; what is downloaded already comes along (also
-    /// offline). The first image (main display) is required.
+    /// offline).
     /// `finishing`: whether the downloads are done and only the variants are being made.
     func prepare(
         _ wallpapers: [Wallpaper], for request: ApplyArbiter.Request, anySize: Bool, dimmed: @MainActor () -> Bool,
@@ -319,7 +319,8 @@ final class ImageRepository {
                     })
                 guard wanted() else { return .unwanted }
             }
-            if let first = originals.first, case .none = first { return .failed }
+            // Nothing to find again in another folder
+            if originals.allSatisfy({ $0 == nil }) { return .ready(originals.map { _ in nil }) }
             finishing(true)
             var images: [DesktopImage?] = []
             for original in originals {

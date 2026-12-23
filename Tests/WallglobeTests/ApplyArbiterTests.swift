@@ -94,7 +94,7 @@ import Testing
 
     @Test func aFolderMoveIgnoresAnotherMovesCompletionButNotAUsersChange() {
         var arbiter = ApplyArbiter()
-        let first = arbiter.begin(.screen(1), reason: .folderMove, generation: 1)
+        let first = arbiter.begin(.allScreens, reason: .folderMove, generation: 1)
         let duringMove = arbiter.checkpoint
         let selected = arbiter.recordChange(first, generation: 1, mainSucceeded: true)
         arbiter.finish(first)

@@ -425,10 +425,16 @@ shows, and `DesktopReconciler.Trigger` whether it may be replaced:
 |---|---|---|---|---|
 | Space or display became visible | replace | replace | keep | keep |
 | *Dim in Dark Mode* switched | swap for its variant | swap if it was Wallglobe's | keep | keep |
+| Image folder changed | swap for the same image in the new folder | swap if it was Wallglobe's | keep | keep |
 
 Switching dimming also swaps the files in the intent (`swapVariants`), so that Spaces shown later get the
-right variant. Folder moves, rotation, the daily image and manual choices also set the desktop through the reconciler, but
-still decide in `WallpaperStore` what they replace.
+right variant. A folder change works the same way: the images on screen are looked up before the change,
+prepared together in the new folder, and set only on screens that still show what they showed before
+(`set(where:)`). An image that can't be had doesn't keep the other displays from moving, and a display
+connected meanwhile keeps its picture.
+
+Rotation, the daily image and manual choices also set the desktop through the reconciler, but still decide in
+`WallpaperStore` what they replace.
 
 For a Space or display that became visible:
 
@@ -554,7 +560,7 @@ one of them. Test names are functions in `Tests/WallglobeTests`.
 
 | Rule | Why | Enforced in | Tests |
 |---|---|---|---|
-| **Pictures of others:** a folder move, `reapply()` and dimming leave a picture someone else set alone; a manual choice, the daily image and rotation replace it | Wallglobe doesn't own the desktop: System Settings and other apps change it, too | `folderChanged` (`stillShown`), `DesktopReconciler.Trigger` | `aPictureSetInSystemSettingsDuringAFolderChangeStays`, `aPictureSetInSystemSettingsWhileAMoveDownloadsStays`, `newSpacesAndDisplaysGetTheImageButUserPicturesStay`, `aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse` |
+| **Pictures of others:** a folder move, `reapply()` and dimming leave a picture someone else set alone; a manual choice, the daily image and rotation replace it | Wallglobe doesn't own the desktop: System Settings and other apps change it, too | `DesktopReconciler.set(where:)`, `DesktopReconciler.Trigger` | `aPictureSetInSystemSettingsDuringAFolderChangeStays`, `aPictureSetInSystemSettingsWhileAMoveDownloadsStays`, `newSpacesAndDisplaysGetTheImageButUserPicturesStay`, `aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse` |
 | **Spaces:** a Space that can't be observed is never assumed to show anything in particular | macOS only tells the picture of the active Space | `DesktopReconciler.showOnNewlyVisible`, `Desktop.kind` | `theTriggerDecidesWhatMayBeReplaced`, `aPictureThatChangedDuringTheChecksStays`, `picturesAreOwnVacantOrChosenByTheUser`, `aLinkToADriveThatIsntThereKeepsThePicture` |
 | **Displays:** a change for one display doesn't alter another | per-display choices and folder moves overlap | `ApplyArbiter.Target`, `screenFiles` | `completingAnOlderPickCannotClearItsReplacementOrAnotherDisplay`, `aDisplayConnectedWhileAMoveDownloadsKeepsItsPicture` |
 | **Superseded requests:** a request that was replaced is never applied; its download may still finish for others waiting for it | what the user wants and what is being transferred have separate lifetimes | `ApplyArbiter.begin`, `Request.waitForFile`, `DownloadPool` | `preparingANewChoiceAlreadySupersedesAnOlderDownload`, `aCancelledCallerLeavesImmediatelyWithoutStoppingTheOtherWaiter` |

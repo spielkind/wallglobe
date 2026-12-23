@@ -47,20 +47,22 @@ struct DesktopReconciler {
 
     let desktop: any DesktopEnvironment
 
+    /// The picture on each screen (by display key).
+    var shown: [String: URL] {
+        Dictionary(
+            desktop.screens.compactMap { screen in desktop.imageURL(for: screen).map { (screen.key, $0) } },
+            uniquingKeysWith: { first, _ in first })
+    }
+
     /// Puts the intended images on Spaces and displays that just became visible. `wanted` is asked once
     /// more right before the desktop changes: the checks take time, and a newer state wins.
     func showOnNewlyVisible(_ intent: DesktopIntent, from images: ImageRepository, wanted: () -> Bool) async {
         let screens = desktop.screens
-        let shown = Dictionary(
-            screens.compactMap { screen in desktop.imageURL(for: screen).map { (screen.key, $0) } }, uniquingKeysWith: { first, _ in first }
-        )
+        let shown = shown
         let checks = await images.reapplyChecks(wanted: Set(screens.compactMap(intent.file)), shown: Set(shown.values))
         guard wanted() else { return }
-        set { screen in
-            // Only on a screen that still shows the picture checked here for it
-            guard let current = desktop.imageURL(for: screen), current == shown[screen.key],
-                Trigger.newlyVisible.mayReplace(checks.shown[current] ?? .unknown)
-            else { return nil }
+        set(where: shown) { screen in
+            guard let current = shown[screen.key], Trigger.newlyVisible.mayReplace(checks.shown[current] ?? .unknown) else { return nil }
             // Only Wallglobe's own images in its folders – the stored paths could have been edited
             return intent.file(for: screen).flatMap { checks.managed.contains($0) ? $0 : nil }
         }
@@ -91,6 +93,15 @@ struct DesktopReconciler {
         // variant and stays as it is recorded
         record(intent().replacing { intended[$0]?.url.path }, shown.values.map(\.url.path))
         return set { screen in desktop.imageURL(for: screen).flatMap { shown[$0.standardizedFileURL]?.url } }.error
+    }
+
+    /// Sets images only on screens that still show the picture they had `before`: one set meanwhile stays.
+    @discardableResult
+    func set(where before: [String: URL], _ files: (DesktopScreen) -> URL?) -> (succeeded: Set<String>, error: Error?) {
+        set { screen in
+            guard let current = desktop.imageURL(for: screen), current == before[screen.key] else { return nil }
+            return files(screen)
+        }
     }
 
     /// Sets an image per screen (`nil`: leave the screen alone). Keeps going if one screen fails, and tells

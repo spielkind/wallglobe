@@ -1227,6 +1227,30 @@ extension TestSandbox {
         #expect(await eventually { sandbox.desktop.shown[2] == main.fileName(uhd: true) })
     }
 
+    /// The main display's image is neither in the old folder any more nor to be had from the network.
+    @Test func anImageThatIsGoneDoesntKeepTheOtherDisplaysFromMoving() async throws {
+        let sandbox = TestSandbox(defaults: ["perDisplay": true])
+        defer { sandbox.remove() }
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let a = sample("a", day: "2026-12-10"), b = sample("b")
+        let service = ScriptedService(feed: [a, b])
+        let store = sandbox.store(client: service)
+        store.startWork()
+        #expect(await store.applyNewest())
+        let gone = custom.appending(path: a.fileName(uhd: true))
+        try FileManager.default.removeItem(at: gone)
+        service.failDownload(of: a, with: URLError(.notConnectedToInternet))
+
+        store.resetFolder()
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images["display-0"]?.lastPathComponent == gone.lastPathComponent)
+        #expect(sandbox.desktop.images["display-0"]?.path.hasPrefix(sandbox.folder.path) == false)
+        #expect(sandbox.desktop.images["display-1"]?.path == sandbox.file(b).path)
+        #expect(store.applied?.id == a.id, "the main display still shows it")
+    }
+
     @Test func onlyUnmountingTheSelectedVolumeSwitchesToTheFallback() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
