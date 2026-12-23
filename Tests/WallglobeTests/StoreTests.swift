@@ -1355,6 +1355,90 @@ extension TestSandbox {
         }
     }
 
+    /// With an image per display, the first is ready in the old folder while the second is still downloading.
+    @Test func noScreenGetsAFileFromTheFolderInUseBefore() async throws {
+        let sandbox = TestSandbox(defaults: ["perDisplay": true])
+        defer { sandbox.remove() }
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let a = sample("a", day: "2026-12-10"), b = sample("b")
+        let service = ControlledService(feed: [a, b])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        let applying = Task { await store.applyNewest() }
+        service.release(1)
+        try #require(await eventually { service.started == 2 }, "a is in the old folder, b is held")
+
+        store.resetFolder()
+        service.release(2)
+        #expect(await applying.value)
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images["display-0"]?.path == sandbox.file(a).path)
+        #expect(sandbox.desktop.images["display-1"]?.path == sandbox.file(b).path)
+        #expect(store.prefs.string(.appliedPath) == sandbox.file(a).path)
+        #expect(service.started == 2, "a was copied, not downloaded again")
+    }
+
+    /// The network is gone by then: the choice must not be lost with the old folder.
+    @Test func aChoiceBeingDimmedWhileTheFolderChangesIsSetFromTheNewOne() async throws {
+        let sandbox = TestSandbox(defaults: ["dimInDarkMode": true])
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let a = sample("a")
+        let service = ScriptedService(feed: [a], image: try testJPEG())
+        let store = sandbox.store(client: service)
+        store.startWork()
+        await store.refreshAndWait(force: true)
+        let gate = Gate()
+        defer { gate.open() }
+        let choice = Task {
+            await FileTestSeams.$beforeDimming.withValue({ await gate.wait() }) { await store.applyNewest() }
+        }
+        try #require(await eventually { gate.isWaiting })
+
+        service.failDownload(of: a, with: URLError(.notConnectedToInternet))
+        store.resetFolder()
+        gate.open()
+        #expect(await choice.value)
+        await store.folderWork?.value
+        let dimmed = sandbox.folder.appending(path: Desktop.dimmedName(a.fileName(uhd: true)))
+        #expect(sandbox.desktop.images["display-0"]?.path == dimmed.path)
+        #expect(store.prefs.string(.appliedPath) == dimmed.path && store.errorMessage == nil)
+    }
+
+    @Test func aRotationThatListedTheFolderInUseBeforeIsDropped() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let a = sample("a", day: "2026-12-10"), b = sample("b")
+        let service = ScriptedService(feed: [a, b])
+        let store = sandbox.store(client: service)
+        store.startWork()
+        #expect(await store.applyNewest())
+        #expect(await store.ensureDownloaded(b) != nil)
+        store.prefs.remove(.lastRotation)
+        store.rotation = 60
+        let rotate = try #require(sandbox.system.schedulers["rotate"])
+        let gate = Gate()
+        defer { gate.open() }
+        let run = Task {
+            await FileTestSeams.$afterFolderListing.withValue({ await gate.wait() }) { await rotate.run() }
+        }
+        try #require(await eventually { gate.isWaiting })
+
+        store.resetFolder()
+        gate.open()
+        #expect(await run.value == .finished)
+        await store.folderWork?.value
+        #expect(service.downloads == [a.id, b.id], "b, which isn't in the new folder, isn't downloaded for it")
+        #expect(sandbox.desktop.images["display-0"]?.path == sandbox.file(a).path, "the wallpaper moved along")
+        #expect(sandbox.desktop.changes == 2, "set once and moved once, the rotation changed nothing")
+    }
+
     @Test(arguments: [true, false])
     func anUnavailableFolderFallsBackAndIsTriedAgainOnMount(restart: Bool) async throws {
         let sandbox = TestSandbox()
