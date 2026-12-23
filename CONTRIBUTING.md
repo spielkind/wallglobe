@@ -57,6 +57,10 @@ The app icon is an Icon Composer document (`Resources/AppIcon.icon`, editable in
 Composer); `scripts/build.sh` compiles it with `actool`, `scripts/make-icon.sh` renders
 `docs/images/icon.png` for the README.
 
+The website in `site/` is plain HTML and CSS with one small script for the language; change the English and the German page (`site/de/`) together.
+Preview it with `python3 -m http.server -d site` at `http://localhost:8000`. After changing the icon or
+screenshots in `docs/images`, run `scripts/site-images.sh` (needs `cwebp`). Pushes to `main` publish it.
+
 ## Tests
 
 The tests (Swift Testing, `Tests/WallglobeTests`) cover the app's logic: feed parsing and hostile input,

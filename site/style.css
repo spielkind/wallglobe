@@ -1,0 +1,399 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --text: #1b1d21;
+  --muted: #565c66;
+  --line: #dcdfe5;
+  --link: #0a58c2;
+  --button: #0a5fd0;
+  --button-hover: #084fae;
+  --shadow: 0 18px 40px rgb(20 30 50 / 28%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17181b;
+    --surface: #222327;
+    --text: #eceef1;
+    --muted: #a5abb5;
+    --line: #35373d;
+    --link: #7db5ff;
+    --shadow: 0 18px 40px rgb(0 0 0 / 55%);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 1.0625rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+.wrap {
+  max-width: 70rem;
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: clamp(2.5rem, 6vw, 3.5rem);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+}
+
+h2 {
+  font-size: 1.75rem;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+h3 {
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+
+a {
+  color: var(--link);
+  text-underline-offset: 0.2em;
+}
+
+a:focus-visible {
+  outline: 3px solid var(--link);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+code {
+  font: 0.9em/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+/* A click selects the whole command */
+.command {
+  display: block;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.skip {
+  position: absolute;
+  left: -100vw;
+}
+
+.skip:focus {
+  left: 1.25rem;
+  top: 0.75rem;
+  z-index: 1;
+  padding: 0.25rem 0.75rem;
+  background: var(--surface);
+}
+
+.languages {
+  display: flex;
+  justify-content: flex-end;
+  gap: 1.25rem;
+  padding-top: 1rem;
+  font-size: 0.9375rem;
+}
+
+.languages a {
+  padding: 0.25rem 0;
+}
+
+.languages [aria-current] {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.hero {
+  display: grid;
+  gap: 2.5rem;
+  padding-top: 1.5rem;
+  padding-bottom: 4rem;
+}
+
+.intro > * + * {
+  margin-top: 1.25rem;
+}
+
+.icon {
+  width: 96px;
+  margin-left: -4px;
+  filter: drop-shadow(0 2px 6px rgb(20 30 50 / 25%));
+}
+
+h1 span {
+  display: block;
+  margin-top: 0.35rem;
+  font-size: 1.5rem;
+  letter-spacing: -0.01em;
+}
+
+.lead {
+  max-width: 28rem;
+  font-size: 1.25rem;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.button {
+  padding: 0.55rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 550;
+  text-decoration: none;
+  transition: background-color 0.15s;
+}
+
+.button:hover {
+  background: var(--line);
+}
+
+.button.primary {
+  border-color: transparent;
+  background: var(--button);
+  color: #ffffff;
+}
+
+.button.primary:hover {
+  background: var(--button-hover);
+}
+
+.button:focus-visible {
+  border-radius: 10px;
+}
+
+.note {
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+
+/* The gallery on a desktop that shows its photo */
+.desktop {
+  margin: 0;
+}
+
+.stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: clamp(1.25rem, 5vw, 3.5rem) 1.25rem;
+  border-radius: 18px;
+  overflow: hidden;
+}
+
+.wallpaper {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.panel {
+  position: relative;
+  width: 380px;
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+
+figcaption {
+  margin-top: 0.6rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.section {
+  padding-top: 3.5rem;
+  padding-bottom: 3.5rem;
+  background: linear-gradient(var(--line), var(--line)) top / calc(100% - 2.5rem) 1px no-repeat;
+}
+
+.section h2 {
+  margin-bottom: 1.5rem;
+}
+
+.features,
+.columns {
+  display: grid;
+  gap: 2.5rem;
+}
+
+.features ul,
+.facts,
+.hosts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.features li + li {
+  margin-top: 1.4rem;
+}
+
+.features li p {
+  max-width: 36rem;
+  color: var(--muted);
+}
+
+/* The screenshot is cut off below; let it fade out */
+.settings {
+  width: 400px;
+  margin: 0 auto;
+  -webkit-mask-image: linear-gradient(#000 82%, transparent);
+  mask-image: linear-gradient(#000 82%, transparent);
+}
+
+.columns p + p,
+.columns .command + p,
+.columns p + .command {
+  margin-top: 0.9rem;
+}
+
+.columns h3 {
+  margin-bottom: 0.6rem;
+}
+
+.facts {
+  display: grid;
+  gap: 1.75rem 3rem;
+}
+
+.facts p {
+  color: var(--muted);
+}
+
+.servers {
+  margin-top: 2.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.more {
+  margin-top: 1.25rem;
+}
+
+.hosts li {
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.hosts li:first-child {
+  border-top: 1px solid var(--line);
+}
+
+.hosts code {
+  overflow-wrap: anywhere;
+}
+
+.hosts span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+
+footer {
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+footer .wrap {
+  padding-top: 2rem;
+  padding-bottom: 3rem;
+}
+
+footer ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin: 0 0 1.25rem;
+  padding: 0;
+  list-style: none;
+}
+
+footer p {
+  max-width: 48rem;
+}
+
+footer p + p {
+  margin-top: 0.6rem;
+}
+
+@media (min-width: 56rem) {
+  .hero {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    align-items: center;
+    gap: 4rem;
+    padding-bottom: 5rem;
+  }
+
+  .facts {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .hosts {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0 3rem;
+  }
+
+  .hosts li {
+    border-top: 1px solid var(--line);
+  }
+
+  .features {
+    grid-template-columns: minmax(0, 1fr) 400px;
+    gap: 5rem;
+  }
+
+  .columns {
+    grid-template-columns: 1fr 1fr;
+    gap: 4rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+}
