@@ -353,6 +353,24 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         #expect(Desktop.isMissing(sandbox.file(old)), "deleted once upgraded")
     }
 
+    /// A crash between recording a file and giving it its name (no file), or before the copy made on exFAT and
+    /// FAT was recorded (a file with another identity).
+    @Test(arguments: [true, false])
+    func aRecordWithoutItsFileIsForgottenAndNothingDeleted(copied: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        defer { sandbox.remove() }
+        let old = sample("old", day: "2026-11-01")
+        let file = sandbox.file(old), partial = sandbox.folder.appending(path: "\(UUID().uuidString).partial")
+        try sandbox.download(old)
+        try FileManager.default.copyItem(at: file, to: partial)
+        if !copied { try FileManager.default.removeItem(at: file) }
+        let store = sandbox.store()
+        let identity = try #require(Desktop.fileIdentity(partial))
+        try await store.ownedFiles.update { $0[Desktop.canonicalPath(file)] = identity }
+        for _ in 0..<2 { await store.cleanUpAndWait() }
+        #expect(store.ownedFiles.files.isEmpty && Desktop.isMissing(file) == !copied)
+    }
+
     /// A history the cleanup itself finds damaged (another region's, not read before) and sets aside: the
     /// images it names are kept – that time and, by its set-aside copy, afterwards.
     @Test func aListSetAsideByTheCleanupKeepsItsImages() async throws {

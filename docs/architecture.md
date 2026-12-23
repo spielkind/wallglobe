@@ -482,6 +482,55 @@ downloading makes the variant for the new setting itself) and then swaps the rec
 current. Before each move, and again right before it sets the desktop, the screen has to show the picture it
 showed when the folder changed.
 
+## Invariants
+
+The rules every change has to keep, whatever part of the app it touches. A review finding that matters breaks
+one of them. Test names are functions in `Tests/WallglobeTests`.
+
+| Rule | Why | Enforced in | Tests |
+|---|---|---|---|
+| **Pictures of others:** a folder move, `reapply()` and dimming leave a picture someone else set alone; a manual choice, the daily image and rotation replace it | Wallglobe doesn't own the desktop: System Settings and other apps change it, too | `folderChanged` (`stillShown`), `reapply`, `updateDimming` | `aPictureSetInSystemSettingsDuringAFolderChangeStays`, `aPictureSetInSystemSettingsWhileAMoveDownloadsStays`, `newSpacesAndDisplaysGetTheImageButUserPicturesStay`, `aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse` |
+| **Spaces:** a Space that can't be observed is never assumed to show anything in particular | macOS only tells the picture of the active Space | `reapply`, `ImageFileChecks.reapplyChecks`, `Desktop.isReplaceable` | `onlyDefaultMissingOrOwnWallpapersAreReplacedOnOtherSpaces`, `aLinkToADriveThatIsntThereKeepsThePicture` |
+| **Displays:** a change for one display doesn't alter another | per-display choices and folder moves overlap | `ApplyArbiter.Target`, `screenFiles` | `completingAnOlderPickCannotClearItsReplacementOrAnotherDisplay`, `aDisplayConnectedWhileAMoveDownloadsKeepsItsPicture` |
+| **Superseded requests:** a request that was replaced is never applied; its download may still finish for others waiting for it | what the user wants and what is being transferred have separate lifetimes | `ApplyArbiter.begin`, `Request.waitForFile`, `DownloadPool` | `preparingANewChoiceAlreadySupersedesAnOlderDownload`, `aCancelledCallerLeavesImmediatelyWithoutStoppingTheOtherWaiter` |
+| **User first:** a user's choice wins over automatic work | it is what the user asked for | `ApplyArbiter.userIsChoosing`, `canRotate`, `allowsDaily` | `theUsersChoiceWinsOverASlowImageOfTheDay`, `sleepingDuringAnAutomaticCheckDoesNotUndoAManualPick`, `aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse` |
+| **Automatic changes** need an active session and the settings they started with | sleep, user switching and changed settings end their reason | `ApplyArbiter.isCurrent`, `stillWanted` | `automaticRequestsRequireAnActiveSessionAndCurrentSettings`, `sleepingDuringTheInitialCacheLookupStartsNoRotationDownload`, `aRotationForOldSettingsIsDropped` |
+| **One folder:** what was read from a folder before an `await` is used only while it is still the folder in use | the folder can change or disappear meanwhile | `folderRevision` in `reservedFileStates`, `reservedCachedFile`, `cachedSize`, `rotateIfDue`, `apply` | `aDownloadLandsInTheFolderChosenMeanwhile`, `aLookupWaitingForDeletionDoesNotUseThePreviousFolder`, `noScreenGetsAFileFromTheFolderInUseBefore`, `aChoiceBeingDimmedWhileTheFolderChangesIsSetFromTheNewOne`, `aRotationThatListedTheFolderInUseBeforeIsDropped` |
+| **Dimming:** only the last switch changes the desktop | quick switches overlap | `dimmingRevision` | `onlyTheLastOfSeveralQuickDimmingSwitchesCounts`, `switchingDimmingWhileAnImageIsSetOnOneDisplayRecordsBoth` |
+| **Deletion:** only recorded files that are provably Wallglobe's and not in use are deleted, never through a link or a folder in their place | they lie among the user's own files | `removableFiles`, `FileActivity.withDeletion`, `Desktop.removeOwnFiles` | `RetentionTests`, `cleanupKeepsFavoritesShownAndReplacedFiles`, `onlyTheRecordedFileIsDeletedNeverAFolderInItsPlace`, `aFileOnAnotherDriveWithTheSameNameIsKept` |
+| **No deletion on an incomplete picture:** not while a list is unreadable or an image is being set | either could name the file | `removableFiles`, `runCleanUp` | `aListSetAsideByTheCleanupKeepsItsImages`, `anUnreadableSetAsideCopyStopsTheCleanup`, `cleanupKeepsTheFileOfAnImageThatIsBeingSet` |
+| **Existing data survives a failure:** a failed or interrupted write leaves the file it would have replaced as it was | full disks, crashes and drives that are pulled | `DurableFile`, `Desktop.writePartial`, `Desktop.publish`, lists set aside instead of overwritten | `anOversizedSaveLeavesTheLastReadableFavoritesIntact`, `aDamagedFavoritesFileKeepsTheFavoriteImages`, `aRecordThatCantBeReadIsNeverOverwritten`, `aFileDoesNotGetItsNameIfItsRecordCantBeSaved` |
+| **Folder access:** each security-scoped access that is started is stopped exactly once, never while in use | leaked or lost access | `resolveFolder`, `apply`, `volumeUnmounted` | not covered by a test yet: [#60](https://github.com/spielkind/wallglobe/issues/60) |
+| **Quitting:** whatever writes is stopped before the pending writes are drained | nothing may be written afterwards | `stop`, `FileActivity.close` | `aWriterCanBeJoinedDuringShutdownButNotRestarted`, `quitDrainsTheFinalRecordOfACopy` |
+
+### If the app is interrupted
+
+`publishOwned` records a file's identity first and gives it its final name second. On exFAT and FAT the final
+file is a copy, whose own identity is recorded third. Whatever is cut off in between, a file can stay behind,
+but none is deleted by mistake:
+
+| Interrupted | State at the next launch | Tests |
+|---|---|---|
+| while the `.partial` file is written | it is never used as an image and removed at launch once it is older than 10 minutes | `onlyLeftoverTemporaryFilesAreRemoved`, `temporaryFilesOfInterruptedSavesAreRemovedLater` |
+| recorded, but not yet renamed | a record without a file: the next cleanup forgets it, the `.partial` is removed as above | `aRecordWithoutItsFileIsForgottenAndNothingDeleted` |
+| while copying (exFAT, FAT) | an incomplete file under the final name: neither used nor deleted, the menu names it | `aHalfWrittenFileIsNeitherUsedNorDeleted` |
+| copied, but the copy not yet recorded (exFAT, FAT) | the complete image is used; the record doesn't match, so it is forgotten and the file is never deleted | `aRecordWithoutItsFileIsForgottenAndNothingDeleted` |
+| during the cleanup | what is left in `.wallglobe-trash` is put back, nothing in it is deleted | `leftoversInTheTrashArePutBackNeverDeleted`, `leftoversInTheTrashArePutBackByCopying` |
+| while quitting | writers are stopped and the final records are drained | `quitDrainsTheFinalRecordOfACopy` |
+
+### Refreshing
+
+`RefreshQueue` runs one check at a time:
+
+- Requests made meanwhile join it. They keep their callers and the most recent explicit choice.
+- A cancelled caller leaves right away, without stopping work others still wait for.
+- Cancelling the last caller stops the work, including a rotation that would have followed.
+- Sleep and switching to another user stop an automatic check, not a running one the user asked for. A user's check
+  waiting behind the automatic one starts right away on sleep and is dropped when switching users.
+
+Tests: `RefreshQueueTests`, `cancellingTheLastShortcutReleasesTheMenuBeforeTheTransferReturns`,
+`aCancelledRefreshShortcutCannotStartAnAutomaticApply`, `aRefreshCancelledDuringItsRotationCannotChangeTheDesktop`.
+
 ## Storage
 
 ```mermaid
