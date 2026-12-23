@@ -34,15 +34,15 @@ region.
 reads that time from the feed and checks once shortly after it – and, if the image isn't there yet,
 every 30 minutes until it is. In practice that is one or two feed requests a day plus one image.
 Spotlight is checked once a day. Retrying a pending image uses the same image without another feed
-request while the feed is current. The check runs when macOS schedules background work (about hourly,
-coalesced with other work), on wake and on unlock – but only uses the network when a check is due,
-and not again for at least 10 minutes after an attempt. An attempt without a network connection doesn't count as a failure.
-Background checks and downloads don't wait for a network: they stay quiet and try again on wake,
-at the next scheduled check or when the network returns. A pending image from a current feed can
-be retried immediately. Automatic downloads only use a network that is neither in Low Data Mode nor expensive
-(personal hotspot, cellular). *Refresh now*, changing source or region and browsing images that
-aren't cached yet connect right away. Spotlight has no small previews, so its 4K image is only loaded when you
-click *Show Preview* or use the image.
+request while the feed is current. The check runs when macOS schedules background work (about
+hourly, coalesced with other work), on wake and on unlock – but only uses the network when a check
+is due, and not again for at least 10 minutes after an attempt. An attempt without a network
+connection doesn't count as a failure. Background checks and downloads don't wait for a network:
+they stay quiet and try again on wake, at the next scheduled check or when the network returns. A
+pending image from a current feed can be retried immediately. Automatic downloads only use a network
+that is neither in Low Data Mode nor expensive (personal hotspot, cellular). *Refresh now*, changing
+source or region and browsing images that aren't cached yet connect right away. Spotlight has no
+small previews, so its 4K image is only loaded when you click *Show Preview* or use the image.
 
 **Sleep.** Wallglobe never keeps the Mac awake or wakes it: it takes no power assertion and uses no
 timers. Background checks are scheduled by macOS and deferred when macOS asks for it; when the Mac
