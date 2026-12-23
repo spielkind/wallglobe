@@ -151,7 +151,7 @@ Besides the pre-commit checks:
   the title becomes the commit message.
 
 CI must pass before merging: secret scan, lint (pre-commit, swift-format) and the build and
-tests on macOS.
+tests on macOS. Pull requests that only change documentation (`*.md`) or the website skip the macOS build.
 
 ## Dependency updates
 
