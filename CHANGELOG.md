@@ -6,6 +6,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+- Changing the image folder while a wallpaper is being downloaded or dimmed no longer sets a file from
+  the previous folder: the choice is kept and set from the new one, also offline. A rotation that had
+  already listed the previous folder is skipped.
+
 ## [0.7.1] - 2026-12-22
 
 ### Changed

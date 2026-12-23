@@ -934,11 +934,12 @@ final class WallpaperStore {
         // Not while the new image of the day is being fetched or set – it has priority
         guard !refreshing, !isApplying, !applyArbiter.userIsChoosing else { return }
         let checkpoint = applyArbiter.checkpoint, last = prefs.date(.lastRotation), generation = generation
+        let revision = folderRevision
         // Downloaded images first: rotation then works offline and right after wake, before the network is back
         let (pool, downloadedIDs) = await listedPool(rotationPool)
-        // Settings changed, an image was set or rotation ran while the folder was being listed: that wins
-        guard wanted(), rotation > 0, sessionActive, !refreshing, !isApplying, applyArbiter.canRotate(since: checkpoint),
-            generation == self.generation, prefs.date(.lastRotation) == last,
+        // The folder or settings changed, an image was set or rotation ran while it was being listed: that wins
+        guard revision == folderRevision, wanted(), rotation > 0, sessionActive, !refreshing, !isApplying,
+            applyArbiter.canRotate(since: checkpoint), generation == self.generation, prefs.date(.lastRotation) == last,
             Plan.isRotationDue(last: last, interval: TimeInterval(rotation * 60), now: .now)
         else { return }
         let count = perDisplay ? desktop.screens.count : 1
@@ -973,6 +974,7 @@ final class WallpaperStore {
     /// thread instead of a file check per image (the folder may be on a network drive).
     private func listedPool(_ pool: RotationPool) async -> (images: [Wallpaper], downloaded: Set<String>) {
         let names = await Desktop.fileNames(in: folder)
+        await FileTestSeams.afterFolderListing?()
         let isDownloaded = { (wallpaper: Wallpaper) in wallpaper.fileNames.contains(where: names.contains) }
         let images =
             switch pool {
@@ -1115,24 +1117,48 @@ final class WallpaperStore {
         applying += 1
         defer { applying -= 1 }
         if dryRun { return .applied }  // no download, no desktop change
-        // The first image (main display) is required; one for another display that fails to load just
-        // leaves that display as it is
-        var files: [URL?] = []
-        for wallpaper in wallpapers {
-            let file = await request.waitForFile {
-                await self.ensureDownloaded(wallpaper, for: reason.automatic ? .automatic : .user, anySize: anySize)
+        var files: [URL?] = [], shown: [URL?] = []
+        var isSetting = false
+        defer { if isSetting { settingDesktop -= 1 } }
+        // Accesses of its own: an old folder has to stay readable until its files were copied
+        var accessed: [URL] = []
+        defer { accessed.forEach { $0.stopAccessingSecurityScopedResource() } }
+        var previous: URL?
+        var revision: Int
+        repeat {
+            // The folder changed while the files were being prepared: they are found again in the new one, so
+            // a choice isn't lost. What is downloaded already comes along (also offline)
+            if isSetting {
+                settingDesktop -= 1
+                isSetting = false
             }
-            files.append(file)
+            revision = folderRevision
+            let current = folder
+            if current.startAccessingSecurityScopedResource() { accessed.append(current) }
+            if let previous {
+                await copyImages(of: wallpapers, from: previous)
+                guard stillWanted(request) else { return .invalidated }
+            }
+            previous = current
+            // The first image (main display) is required; one for another display that fails to load just
+            // leaves that display as it is
+            files = []
+            for wallpaper in wallpapers {
+                let file = await request.waitForFile {
+                    await self.ensureDownloaded(wallpaper, for: reason.automatic ? .automatic : .user, anySize: anySize)
+                }
+                files.append(file)
+                guard stillWanted(request) else { return .invalidated }
+            }
+            guard files[0] != nil else { return .failed }
+            settingDesktop += 1
+            isSetting = true
+            shown = []
+            for file in files {
+                if let file { shown.append(await desktopFile(for: file)) } else { shown.append(nil) }
+            }
             guard stillWanted(request) else { return .invalidated }
-        }
-        guard files.first != nil, files[0] != nil else { return .failed }
-        settingDesktop += 1
-        defer { settingDesktop -= 1 }
-        var shown: [URL?] = []
-        for file in files {
-            if let file { shown.append(await desktopFile(for: file)) } else { shown.append(nil) }
-        }
-        guard stillWanted(request) else { return .invalidated }
+        } while revision != folderRevision
         // Checked right before the desktop changes (the download and the variants take time)
         if let unchanged, !unchanged() { return .invalidated }
         if !dimInDarkMode { shown = files }  // switched off while the variants were being made

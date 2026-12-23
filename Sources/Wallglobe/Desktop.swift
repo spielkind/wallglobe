@@ -19,6 +19,10 @@ nonisolated enum FileTestSeams {
     @TaskLocal static var duringCachedImageCheck: (@Sendable () -> Void)?
     @TaskLocal static var afterCachedImageCheck: (@Sendable () async -> Void)?
     @TaskLocal static var beforePublicationCheck: (@Sendable () async -> Void)?
+    /// Tests hold the folder listing for rotation and random picks after it was read, and a dimmed variant
+    /// before it is made.
+    @TaskLocal static var afterFolderListing: (@Sendable () async -> Void)?
+    @TaskLocal static var beforeDimming: (@Sendable () async -> Void)?
     @TaskLocal static var waitingForDeletion: (@Sendable () -> Void)?
     @TaskLocal static var afterCleanupScan: (@Sendable () async -> Void)?
     /// Tests hold the cleanup's deletion here (`Desktop.removeOwnFiles`), before anything is deleted.

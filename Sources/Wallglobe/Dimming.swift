@@ -13,6 +13,7 @@ nonisolated enum Dimming {
     @concurrent
     static func makeAppearancePartial(from source: URL, for target: URL) async throws -> (partial: URL, identity: String)? {
         if !Desktop.isMissing(target) { return nil }
+        await FileTestSeams.beforeDimming?()
         guard let input = CGImageSourceCreateWithURL(source as CFURL, nil),
             let properties = CGImageSourceCopyPropertiesAtIndex(input, 0, nil) as? [CFString: Any],
             let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
