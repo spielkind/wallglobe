@@ -1073,7 +1073,7 @@ final class WallpaperStore: ImageRepositoryHost {
         _ wallpapers: [Wallpaper], for request: ApplyArbiter.Request,
         anySize: Bool = false, unchanged: (@MainActor () -> Bool)? = nil
     ) async -> ApplyResult {
-        guard stillWanted(request), let first = wallpapers.first else { return .invalidated }
+        guard stillWanted(request), !wallpapers.isEmpty else { return .invalidated }
         if dryRun { return .applied }  // no download, no desktop change
         applying += 1
         defer { applying -= 1 }
@@ -1088,10 +1088,10 @@ final class WallpaperStore: ImageRepositoryHost {
         guard case .some(.some) = shown.first else { return .failed }
         // Checked right before the desktop changes (the download and the variants take time)
         if let unchanged, !unchanged() { return .invalidated }
-        return set(shown, for: request, main: first)
+        return set(shown, for: request)
     }
 
-    private func set(_ shown: [URL?], for request: ApplyArbiter.Request, main first: Wallpaper) -> ApplyResult {
+    private func set(_ shown: [URL?], for request: ApplyArbiter.Request) -> ApplyResult {
         let target = request.target, reason = request.reason
         let screens = desktop.screens
         var assignment: [String: URL] = [:]
