@@ -1062,6 +1062,44 @@ extension TestSandbox {
         #expect(sandbox.desktop.shown == [a.fileName(uhd: true)] && store.prefs.date(.lastRotation) == nil)
     }
 
+    /// While a due rotation downloads its image: a choice wins, but a picture set in System Settings is
+    /// replaced like by any automatic change (`docs/architecture.md`).
+    @Test(arguments: [true, false])
+    func aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse(choosing: Bool) async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let gate = Gate()
+        defer { gate.open() }
+        let feed = [sample("a", day: "2026-12-10"), sample("b"), sample("c", day: "2026-12-08")]
+        let service = ScriptedService(feed: feed, backgroundGate: gate)
+        let store = sandbox.store(client: service)
+        #expect(await store.applyNewest())
+        store.prefs.remove(.lastRotation)
+        store.rotation = 60
+        let rotate = try #require(sandbox.system.schedulers["rotate"])
+        let run = Task { await rotate.run() }
+        try #require(await eventually { service.downloads.count == 2 }, "the rotation's image is loading")
+        let rotating = try #require(feed.first { $0.id == service.downloads.last })
+
+        if choosing {
+            let offset = rotating.id == feed[1].id ? 2 : 1
+            store.select(offset: offset)
+            store.applyCurrent()
+            let chosen = [feed[offset].fileName(uhd: true)]
+            try #require(await eventually { sandbox.desktop.shown == chosen && !store.isApplying })
+            let last = store.prefs.date(.lastRotation), changes = sandbox.desktop.changes
+            gate.open()
+            #expect(await run.value == .finished)
+            #expect(sandbox.desktop.shown == chosen && sandbox.desktop.changes == changes)
+            #expect(last != nil && store.prefs.date(.lastRotation) == last, "the interval starts with the choice")
+        } else {
+            sandbox.desktop.images["display-0"] = URL(filePath: "/Users/Shared/Holiday.jpg")
+            gate.open()
+            #expect(await run.value == .finished)
+            #expect(sandbox.desktop.shown == [rotating.fileName(uhd: true)] && store.prefs.date(.lastRotation) != nil)
+        }
+    }
+
     @Test func aPoolOfOneImageOnScreenLeavesEverythingAlone() async throws {
         let sandbox = TestSandbox(defaults: ["rotationPool": "favorites"])
         defer { sandbox.remove() }
@@ -1499,6 +1537,36 @@ extension TestSandbox {
         #expect(store.prefs.string(.appliedPath) == sandbox.file(a).path)
         store.dimInDarkMode = true
         #expect(await eventually { sandbox.desktop.shown == [heic] })
+    }
+
+    /// Off, held once it has found the undimmed files, then on again: the late one must not undo the last switch.
+    @Test func onlyTheLastOfSeveralQuickDimmingSwitchesCounts() async throws {
+        let sandbox = TestSandbox(defaults: ["dimInDarkMode": true])
+        defer { sandbox.remove() }
+        let a = sample("a")
+        let store = sandbox.store(feed: [a], image: try testJPEG())
+        #expect(await store.applyNewest())
+        let dimmed = sandbox.folder.appending(path: Desktop.dimmedName(a.fileName(uhd: true)))
+        final class Count { var started = 0, resumed = false }
+        let count = Count(), gate = Gate()
+        defer { gate.open() }
+        store.beforeDimmingBookkeeping = {
+            count.started += 1
+            guard count.started == 1 else { return }
+            await gate.wait()
+            count.resumed = true
+        }
+        defer { store.beforeDimmingBookkeeping = nil }
+        store.dimInDarkMode = false
+        try #require(await eventually { gate.isWaiting })
+        store.dimInDarkMode = true
+        try #require(await eventually { count.started == 2 })
+        let changes = sandbox.desktop.changes
+
+        gate.open()
+        try #require(await eventually { count.resumed })
+        #expect(sandbox.desktop.shown == [dimmed.lastPathComponent] && sandbox.desktop.changes == changes)
+        #expect(store.prefs.string(.appliedPath) == dimmed.path && store.prefs.screenFiles.isEmpty)
     }
 
     /// Dimming switched while an image is being set: whether that image gets onto the desktop or not, what
