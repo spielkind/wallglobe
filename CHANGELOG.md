@@ -6,17 +6,19 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-### Fixed
-- Changing the image folder while a wallpaper is being downloaded or dimmed no longer sets a file from
-  the previous folder: the choice is kept and set from the new one, also offline. A rotation that had
-  already listed the previous folder is skipped.
-- A folder chosen on an external drive is no longer replaced by a folder of the same name on another
-  drive with the same name. Wallglobe uses `~/Pictures/Wallglobe` until the chosen drive is back.
-
 ### Changed
 - Internal: the image folder, downloads, dimmed variants and the cleanup now have a single owner
   (`ImageRepository`). A file in use keeps its folder accessible and is safe from the cleanup. No changes
   to the interface, settings or stored file formats.
+
+## [0.7.2] - 2026-12-23
+
+### Fixed
+- A folder chosen on an external drive is no longer replaced by a folder of the same name on another
+  drive with the same name. Wallglobe uses `~/Pictures/Wallglobe` until the chosen drive is back.
+- Changing the image folder while a wallpaper is being downloaded or dimmed no longer sets a file from
+  the previous folder: the choice is kept and set from the new one, also offline. A rotation that had
+  already listed the previous folder is skipped.
 
 ## [0.7.1] - 2026-12-22
 
@@ -390,7 +392,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/spielkind/wallglobe/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/spielkind/wallglobe/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/spielkind/wallglobe/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/spielkind/wallglobe/compare/v0.6.1...v0.6.2
