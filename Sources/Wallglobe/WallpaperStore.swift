@@ -64,9 +64,7 @@ final class WallpaperStore: ImageRepositoryHost {
     var dimInDarkMode: Bool {
         didSet {
             prefs.set(dimInDarkMode, .dimInDarkMode)
-            dimmingRevision += 1
-            let revision = dimmingRevision
-            Task { await updateDimming(revision: revision) }
+            Task { await updateDimming() }
         }
     }
     /// The login item waits for approval in System Settings → General → Login Items & Extensions.
@@ -138,15 +136,7 @@ final class WallpaperStore: ImageRepositoryHost {
     private(set) var lastSuccessfulCheck: Date?
     @ObservationIgnored private var shareSequence = 0
     @ObservationIgnored private var preparingSave: Task<Void, Never>?
-    private var applying = 0 {
-        didSet { if applying == 0 { resumeApplyWaiters() } }
-    }
-    /// The applies past their downloads (making variants, setting, recording).
-    @ObservationIgnored private var settingDesktop = 0 {
-        didSet { if settingDesktop == 0 { resumeApplyWaiters() } }
-    }
-    /// Waiting in `noApplyRunning` until the running applies have ended; they check again when resumed.
-    @ObservationIgnored private var applyWaiters: [CheckedContinuation<Void, Never>] = []
+    private var applying = 0
     var isApplying: Bool { applying > 0 }
     var busy: Bool { refreshing || applying > 0 }
 
@@ -195,8 +185,6 @@ final class WallpaperStore: ImageRepositoryHost {
     /// The last folder change's moving of the wallpapers (tests wait for it).
     @ObservationIgnored private(set) var folderWork: Task<Void, Never>?
     @ObservationIgnored private var favoriteDownloads: Task<Void, Never>?
-    /// Bumped when dimming is switched, so that a slow switch can't undo a later one.
-    @ObservationIgnored private var dimmingRevision = 0
     /// Tests: runs once a dimming switch has made its variants, before it records them.
     @ObservationIgnored var beforeDimmingBookkeeping: (() async -> Void)?
     /// Reading the favorites again after a failed read (see `setFavorite`).
@@ -321,8 +309,6 @@ final class WallpaperStore: ImageRepositoryHost {
         stopped = true
         generation += 1
         applyArbiter.invalidateAll()
-        resumeApplyWaiters()
-        dimmingRevision += 1
         events.stop()
         historyTask?.cancel()
         historyTask = nil
@@ -770,14 +756,9 @@ final class WallpaperStore: ImageRepositoryHost {
         guard !stopped, let current else { return }
         let request = applyArbiter.begin(target, reason: .user, generation: generation)
         Task {
-            defer { finishUserChoice(request) }
+            defer { applyArbiter.finish(request) }
             await apply([current], for: request)
         }
-    }
-
-    private func finishUserChoice(_ request: ApplyArbiter.Request) {
-        applyArbiter.finish(request)
-        if !applyArbiter.userIsChoosing { resumeApplyWaiters() }
     }
 
     /// A connected display: its stable key (see `Desktop.key`), its current number and a name for the menu.
@@ -811,7 +792,7 @@ final class WallpaperStore: ImageRepositoryHost {
         guard !stopped, !Task.isCancelled else { return false }
         let generation = generation
         let request = applyArbiter.begin(.allScreens, reason: .user, generation: generation)
-        defer { finishUserChoice(request) }
+        defer { applyArbiter.finish(request) }
         await waitForLibrary()
         guard generation == self.generation, stillWanted(request) else { return false }
         if refreshQueue.isRunning {
@@ -834,7 +815,7 @@ final class WallpaperStore: ImageRepositoryHost {
     func applyRandom() async -> Bool {
         guard !stopped, !Task.isCancelled else { return false }
         let request = applyArbiter.begin(.allScreens, reason: .user, generation: generation)
-        defer { finishUserChoice(request) }
+        defer { applyArbiter.finish(request) }
         await waitForLibrary()
         guard stillWanted(request) else { return false }
         let downloaded = await pool(.downloaded)
@@ -866,19 +847,18 @@ final class WallpaperStore: ImageRepositoryHost {
     }
 
     private func rotateIfDue(while wanted: @escaping @MainActor () -> Bool = { true }) async {
-        guard wanted(), rotation > 0, sessionActive,
-            Plan.isRotationDue(last: prefs.date(.lastRotation), interval: TimeInterval(rotation * 60), now: .now)
-        else { return }
-        // Not while the new image of the day is being fetched or set – it has priority
-        guard !refreshing, !isApplying, !applyArbiter.userIsChoosing else { return }
-        let checkpoint = applyArbiter.checkpoint, last = prefs.date(.lastRotation), generation = generation
+        let checkpoint = applyArbiter.checkpoint, generation = generation
+        func mayRotate() -> Bool {
+            // Not while the new image of the day is being fetched or set – it has priority
+            wanted() && rotation > 0 && sessionActive && !refreshing && !isApplying && generation == self.generation
+                && applyArbiter.canRotate(since: checkpoint)
+                && Plan.isRotationDue(last: prefs.date(.lastRotation), interval: TimeInterval(rotation * 60), now: .now)
+        }
+        guard mayRotate() else { return }
         // Downloaded images first: rotation then works offline and right after wake, before the network is back
         let (pool, downloadedIDs, folder) = await listedPool(rotationPool)
         // The folder or settings changed, an image was set or rotation ran while it was being listed: that wins
-        guard images.isCurrent(folder), wanted(), rotation > 0, sessionActive, !refreshing, !isApplying,
-            applyArbiter.canRotate(since: checkpoint), generation == self.generation, prefs.date(.lastRotation) == last,
-            Plan.isRotationDue(last: last, interval: TimeInterval(rotation * 60), now: .now)
-        else { return }
+        guard images.isCurrent(folder), mayRotate() else { return }
         let count = perDisplay ? desktop.screens.count : 1
         let onScreen = Set(pool.filter(isShown).map(\.id))
         let downloaded = pool.filter { downloadedIDs.contains($0.id) }
@@ -1032,36 +1012,20 @@ final class WallpaperStore: ImageRepositoryHost {
     ) async -> ApplyResult {
         guard stillWanted(request), let first = wallpapers.first else { return .invalidated }
         if dryRun { return .applied }  // no download, no desktop change
-        return await withFiles(of: wallpapers, for: request, anySize: anySize) { shown in
-            // The main display's image is required
-            guard case .some(.some) = shown.first else { return .failed }
-            // Checked right before the desktop changes (the download and the variants take time)
-            if let unchanged, !unchanged() { return .invalidated }
-            return set(shown, for: request, main: first)
-        }
-    }
-
-    /// Gets the images' files, in the variant for the current dimming, and hands them to `set` without another
-    /// suspension. They stay readable and safe from the cleanup until it returns.
-    private func withFiles(
-        of wallpapers: [Wallpaper], for request: ApplyArbiter.Request, anySize: Bool, set: ([URL?]) -> ApplyResult
-    ) async -> ApplyResult {
         applying += 1
         defer { applying -= 1 }
-        var isSetting = false {
-            didSet { if isSetting != oldValue { settingDesktop += isSetting ? 1 : -1 } }
-        }
-        defer { isSetting = false }
-        let preparation = await images.prepare(
-            wallpapers, for: request, anySize: anySize, dimmed: { dimInDarkMode }, wanted: { stillWanted(request) },
-            finishing: { isSetting = $0 })
-        switch preparation {
-        case .unwanted: return .invalidated
-        case .ready(let prepared):
-            defer { withExtendedLifetime(prepared) {} }
-            // Dimming may have been switched off while the variants were being made
-            return set(prepared.map { dimInDarkMode ? $0?.shown.url : $0?.original.url })
-        }
+        let prepared = await images.prepare(
+            wallpapers, for: request, anySize: anySize, dimmed: { dimInDarkMode }, wanted: { stillWanted(request) })
+        guard let prepared else { return .invalidated }
+        // From here on without another suspension. The files stay readable and safe from the cleanup until then
+        defer { withExtendedLifetime(prepared) {} }
+        // Dimming may have been switched off while the variants were being made
+        let shown = prepared.map { dimInDarkMode ? $0?.shown.url : $0?.original.url }
+        // The main display's image is required
+        guard case .some(.some) = shown.first else { return .failed }
+        // Checked right before the desktop changes (the download and the variants take time)
+        if let unchanged, !unchanged() { return .invalidated }
+        return set(shown, for: request, main: first)
     }
 
     private func set(_ shown: [URL?], for request: ApplyArbiter.Request, main first: Wallpaper) -> ApplyResult {
@@ -1093,7 +1057,11 @@ final class WallpaperStore: ImageRepositoryHost {
             updateShownWallpapers()
             images.cleanUp()
         }
-        if let error { report(error, String(localized: "Set wallpaper")) } else { errorMessage = nil }
+        if let error {
+            report(error, String(localized: "Set wallpaper"))
+        } else if !shown.contains(nil) {
+            errorMessage = nil  // otherwise it says why an image couldn't be loaded
+        }
         log.notice("Applied \(shown.count) image(s) for \(String(describing: reason), privacy: .public)")
         // The main display decides: done once it shows the image, even if another display failed (no
         // endless retries of the daily image for one display that keeps failing)
@@ -1121,19 +1089,6 @@ final class WallpaperStore: ImageRepositoryHost {
         prefs.set(Array(recent.prefix(16)), .appliedFiles)
     }
 
-    private func resumeApplyWaiters() {
-        let waiters = applyWaiters
-        applyWaiters = []
-        waiters.forEach { $0.resume() }
-    }
-
-    /// A folder move waits for a choice still being prepared; dimming only needs completed downloads.
-    private func noApplyRunning(pastDownload: Bool = false) async {
-        while !stopped && (pastDownload ? settingDesktop > 0 : isApplying || applyArbiter.userIsChoosing) {
-            await withCheckedContinuation { applyWaiters.append($0) }
-        }
-    }
-
     /// Lists that couldn't be saved are written again with each check (due or not, online or not) – the cause
     /// (a full disk, say) may be gone, and an unchanged list isn't written otherwise. Only those in memory.
     private func saveUnsavedLists() {
@@ -1152,24 +1107,37 @@ final class WallpaperStore: ImageRepositoryHost {
         images.saveRecordAgain()
     }
 
-    /// After switching dimming: swaps Wallglobe's images on the desktop for their (un)dimmed variant.
-    private func updateDimming(revision: Int) async {
-        if dryRun { return }
-        // An image being set right now is set first – with its variant for the new setting, or the switch
-        // below swaps it – whether it succeeds or not. One still downloading makes its variant for the new
-        // setting itself
-        await noApplyRunning(pastDownload: true)
-        let error = await reconciler.swapVariants(of: { prefs.desktopIntent }, from: images, dimmed: { dimInDarkMode }) {
-            await beforeDimmingBookkeeping?()
-            // Switched again while the variants were being made: the newer switch does the job
-            return revision == dimmingRevision
-        } record: { intent, files in
-            prefs.desktopIntent = intent
-            remember(files)
-        }
-        guard revision == dimmingRevision else { return }
+    /// Wallglobe's files on the displays, the main one first, and those remembered for other Spaces and displays.
+    private var filesInUse: [URL] {
+        Desktop.shownWallpapers(on: desktop).compactMap { $0 } + prefs.desktopIntent.files.map { URL(filePath: $0) }
+    }
+
+    /// Swaps files for others with the same image (canonical path → new file). An image set or chosen
+    /// meanwhile isn't among them and stays.
+    private func replaceFiles(_ files: [String: URL]) {
+        guard !files.isEmpty else { return }
+        var intent = prefs.desktopIntent
+        let error = reconciler.replace(files, in: &intent)
+        prefs.desktopIntent = intent
+        remember(Array(Set(files.values.map(\.path))))
         if let error { report(error, String(localized: "Set wallpaper")) }
         updateShownWallpapers()
+    }
+
+    /// After switching dimming: Wallglobe's images get their (un)dimmed variant.
+    private func updateDimming() async {
+        if dryRun { return }
+        let dimmed = dimInDarkMode
+        var variants: [String: ImageLease]
+        repeat {
+            variants = [:]
+            for file in filesInUse { variants[Desktop.canonicalPath(file)] = await images.counterpart(of: file, dimmed: dimmed) }
+            await beforeDimmingBookkeeping?()
+            // Switched again while the variants were being made: the newer switch does the job
+            guard !stopped, dimmed == dimInDarkMode else { return }
+            // Another folder is in use by now: looked at again there
+        } while !variants.values.allSatisfy(images.isCurrent)
+        replaceFiles(variants.mapValues(\.url))
         images.cleanUp()
     }
 
@@ -1259,53 +1227,43 @@ final class WallpaperStore: ImageRepositoryHost {
     // MARK: Folder
 
     /// `bookmark`: the folder the user chose; `nil`: the default one.
+    /// Wallglobe's images on the desktop and in the memory for it move along, each once its file is there. One
+    /// that can't be had stays where it is.
     private func changeFolder(to bookmark: Data?) {
-        // What each screen shows now, if it is a Wallglobe image (resolved while the old folder is still in use)
-        let before = reconciler.shown
-        let wallpapers = before.compactMapValues(wallpaper(showing:))
-        let previous = images.useFolder(bookmark)
-        let folder = images.current, checkpoint = applyArbiter.checkpoint
-        folderWork = Task {
-            // Images already downloaded move along without the network: the wallpapers on screen and the
-            // favorites are copied while the old folder is still accessible
-            await images.copyImages(of: wallpapers.values + favorites, from: previous)
-            // A choice still being prepared may fail, leaving the current wallpaper to move.
-            await noApplyRunning()
-            // Another folder chosen meanwhile moves the images itself, and a choice of the user wins
-            guard images.isCurrent(folder), applyArbiter.canMoveWallpapers(since: checkpoint) else { return }
-            await move(wallpapers, shownAs: before)
-        }
-    }
-
-    /// Each screen keeps its image, now from the new folder.
-    private func move(_ wallpapers: [String: Wallpaper], shownAs before: [String: URL]) async {
-        if dryRun || wallpapers.isEmpty { return }
-        let request = applyArbiter.begin(.allScreens, reason: .folderMove, generation: generation)
-        defer { applyArbiter.finish(request) }
-        let keys = wallpapers.keys.sorted()
-        _ = await withFiles(of: keys.compactMap { wallpapers[$0] }, for: request, anySize: true) { files in
-            let moved = Dictionary(uniqueKeysWithValues: zip(keys, files)).compactMapValues { $0 }
-            // A picture set in System Settings meanwhile stays
-            let (succeeded, error) = reconciler.set(where: before) { moved[$0.key] }
-            let screens = desktop.screens
-            let assignment = moved.filter { succeeded.contains($0.key) }
-            if let error { report(error, String(localized: "Set wallpaper")) }
-            guard !assignment.isEmpty else { return .failed }
-            _ = applyArbiter.recordChange(request, generation: generation, mainSucceeded: false)
-            let main = screens.first.flatMap { assignment[$0.key] == nil ? nil : wallpapers[$0.key] }
-            let everywhere = assignment.count == screens.count && Set(assignment.values).count == 1
-            record(assignment, main: main) { intent, files in
-                if everywhere {
-                    intent.showEverywhere(files, on: screens.map(\.key), keepingOthers: perDisplay)
-                } else {
-                    intent.show(files, on: screens.map(\.key), movingFallback: true)
-                }
+        // Looked up while the old folder is still in use. An image's files are all its names in its folder:
+        // dimming may be switched before it moves
+        var moving: [(image: Wallpaper, files: Set<String>)] = []
+        for file in filesInUse {
+            guard let image = wallpaper(showing: file) else { continue }
+            let folder = file.deletingLastPathComponent()
+            let files = image.allFileNames.map { Desktop.canonicalPath(folder.appending(path: $0)) }
+            if let known = moving.firstIndex(where: { $0.image.id == image.id }) {
+                moving[known].files.formUnion(files)
+            } else {
+                moving.append((image, Set(files)))
             }
-            prefs.set(Date.now, .lastRotation)
-            updateShownWallpapers()
+        }
+        let previous = images.useFolder(bookmark)
+        let folder = images.current
+        folderWork = Task {
+            // Images already downloaded move along without the network, while the old folder is still accessible
+            await images.copyImages(of: moving.map(\.image) + favorites, from: previous)
+            if dryRun { return }
+            for (image, files) in moving {
+                // Another folder chosen meanwhile moves the images itself
+                guard images.isCurrent(folder) else { return }
+                guard let file = await images.imageToMove(image, dimmed: { dimInDarkMode }) else {
+                    if images.isCurrent(folder), errorMessage == nil,
+                        filesInUse.contains(where: { files.contains(Desktop.canonicalPath($0)) })
+                    {
+                        errorMessage = String(localized: "An image in use couldn't be moved to the new folder.")
+                    }
+                    continue
+                }
+                guard images.isCurrent(file) else { return }
+                replaceFiles(Dictionary(uniqueKeysWithValues: files.map { ($0, file.url) }))
+            }
             images.cleanUp()
-            if error == nil { errorMessage = nil }
-            return .applied
         }
     }
 

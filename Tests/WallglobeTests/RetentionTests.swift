@@ -222,4 +222,14 @@ import Testing
         let keep = Plan.protectedPaths([a, b])
         #expect(keep == ["/private" + a, "/private" + Desktop.dimmedName(a), "/private" + b, "/private" + Desktop.undimmedName(b)])
     }
+
+    /// A new source must not be forgotten in one of these patterns: its images would lose their protection.
+    @Test(arguments: Source.allCases)
+    func theFilesOfEverySourceAreRecognized(_ source: Source) {
+        let name = "2026-12-09_\(source.rawValue)_a-1a2b3c4d_uhd.jpg"
+        #expect(Desktop.isOwnFileName(name) && Desktop.isOwnFileName("2026-12-09_\(source.rawValue)_a.jpg", includingLegacy: true))
+        #expect(!Desktop.isOwnFileName(name.replacing(source.rawValue, with: "holiday")))
+        #expect(Library.isHistoryFile("\(source.rawValue)-de-DE.json") && !Library.isHistoryFile("holiday-de-DE.json"))
+        #expect(Library.protectedHashes(in: Data(name.utf8)) == ["1a2b3c4d"])
+    }
 }

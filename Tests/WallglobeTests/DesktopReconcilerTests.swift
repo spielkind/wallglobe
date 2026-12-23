@@ -4,20 +4,6 @@ import Testing
 @testable import Wallglobe
 
 @Suite @MainActor struct DesktopReconcilerTests {
-    @Test(arguments: [
-        (DesktopReconciler.Trigger.newlyVisible, ShownPicture.own, true),
-        (.newlyVisible, .vacant, true),
-        (.newlyVisible, .foreign, false),
-        (.newlyVisible, .unknown, false),
-        (.dimming, .own, true),
-        (.dimming, .vacant, true),
-        (.dimming, .foreign, false),
-        (.dimming, .unknown, false),
-    ])
-    func theTriggerDecidesWhatMayBeReplaced(_ trigger: DesktopReconciler.Trigger, _ shown: ShownPicture, _ replaced: Bool) {
-        #expect(trigger.mayReplace(shown) == replaced)
-    }
-
     @Test func aDisplayWithoutAnEntryGetsTheFallback() {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -43,17 +29,11 @@ import Testing
         #expect(intent == expected)
     }
 
-    @Test(
-        arguments: [
-            ("/f", ["m": "/n"], false, "/f"),
-            ("/f", ["m": "/n"], true, "/n"),
-            ("/f", ["s": "/n"], true, "/f"),
-            (nil, ["s": "/n"], false, "/n"),
-        ] as [(String?, [String: String], Bool, String)])
-    func aChoiceForSomeDisplaysLeavesTheOthers(_ old: String?, _ files: [String: String], _ moving: Bool, _ fallback: String) {
+    @Test(arguments: [("/f", "/f"), (nil, "/n")] as [(String?, String)])
+    func aChoiceForSomeDisplaysLeavesTheOthers(_ old: String?, _ fallback: String) {
         var intent = DesktopIntent(fallback: old, displays: ["m": "/m", "s": "/s"])
-        intent.show(files, on: ["m", "s"], movingFallback: moving)
-        #expect(intent == DesktopIntent(fallback: fallback, displays: ["m": "/m", "s": "/s"].merging(files) { $1 }))
+        intent.show(["s": "/n"], on: ["m", "s"])
+        #expect(intent == DesktopIntent(fallback: fallback, displays: ["m": "/m", "s": "/n"]))
     }
 
     /// Two screens showing the macOS default, and an image of Wallglobe's meant for both.
@@ -104,26 +84,16 @@ import Testing
         #expect(sandbox.desktop.images == ["display-0": image, "display-1": vacant])
     }
 
-    /// The user picks a picture in System Settings, and another image is recorded, while the variant is made.
-    @Test func swappingVariantsKeepsWhatChangedMeanwhile() async throws {
+    /// Also for a display that is unplugged right now, and never for a picture or image chosen meanwhile.
+    @Test func replacingFilesTouchesNothingElse() {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
-        let (store, image, _) = try await newSpace(sandbox, image: try testJPEG())
-        let mine = sandbox.directory.appending(path: "holiday.jpg")
-        try Data("mine".utf8).write(to: mine)
-        sandbox.desktop.images = ["display-0": image, "display-1": image]
-        var intent = DesktopIntent(fallback: image.path, displays: ["display-1": image.path])
-        let error = await DesktopReconciler(desktop: sandbox.desktop)
-            .swapVariants(of: { intent }, from: store.images, dimmed: { true }) {
-                sandbox.desktop.images["display-1"] = mine
-                intent.displays["display-1"] = "/newer.jpg"
-                return true
-            } record: { new, _ in
-                intent = new
-            }
-        let dimmed = image.deletingLastPathComponent().appending(path: Desktop.dimmedName(image.lastPathComponent))
-        #expect(error == nil)
-        #expect(sandbox.desktop.images == ["display-0": dimmed, "display-1": mine])
-        #expect(intent == DesktopIntent(fallback: dimmed.path, displays: ["display-1": "/newer.jpg"]))
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let mine = URL(filePath: "/holiday.jpg"), new = URL(filePath: "/new/a.jpg")
+        sandbox.desktop.images = ["display-0": URL(filePath: "/old/a.jpg"), "display-1": mine]
+        var intent = DesktopIntent(fallback: "/old/a.jpg", displays: ["display-1": "/newer.jpg", "unplugged": "/old/a.jpg"])
+        #expect(DesktopReconciler(desktop: sandbox.desktop).replace(["/old/a.jpg": new], in: &intent) == nil)
+        #expect(sandbox.desktop.images == ["display-0": new, "display-1": mine])
+        #expect(intent == DesktopIntent(fallback: new.path, displays: ["display-1": "/newer.jpg", "unplugged": new.path]))
     }
 }

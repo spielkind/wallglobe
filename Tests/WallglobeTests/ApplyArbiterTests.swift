@@ -65,14 +65,14 @@ import Testing
     }
 
     @Test func automaticRequestsRequireAnActiveSessionAndCurrentSettings() {
-        for reason: ApplyArbiter.Reason in [.user, .folderMove, .daily, .rotation] {
+        for reason: ApplyArbiter.Reason in [.user, .daily, .rotation] {
             var arbiter = ApplyArbiter()
             let request = arbiter.begin(.allScreens, reason: reason, generation: 1)
             func allowed(_ session: DesktopSession, generation: Int = 1, daily: Bool = true, rotation: Bool = true) -> Bool {
                 arbiter.isCurrent(request, generation: generation, session: session, autoChange: daily, rotationEnabled: rotation)
             }
             #expect(allowed(.active) && !allowed(.inactive))
-            let manual = reason == .user || reason == .folderMove
+            let manual = reason == .user
             #expect(allowed(.asleep) == manual && allowed(.active, generation: 2) == manual)
             #expect(allowed(.active, daily: false) == (reason != .daily))
             #expect(allowed(.active, rotation: false) == (reason != .rotation))
@@ -90,20 +90,5 @@ import Testing
         let choice = arbiter.begin(.screen(1), reason: .user, generation: 1)
         arbiter.finish(choice)
         #expect(!arbiter.canRotate(since: current) && !arbiter.canReapply(since: current))
-    }
-
-    @Test func aFolderMoveIgnoresAnotherMovesCompletionButNotAUsersChange() {
-        var arbiter = ApplyArbiter()
-        let first = arbiter.begin(.allScreens, reason: .folderMove, generation: 1)
-        let duringMove = arbiter.checkpoint
-        let selected = arbiter.recordChange(first, generation: 1, mainSucceeded: true)
-        arbiter.finish(first)
-        #expect(!selected && arbiter.canMoveWallpapers(since: duringMove))
-        let pick = arbiter.begin(.screen(2), reason: .user, generation: 1)
-        let duringPick = arbiter.checkpoint
-        #expect(!arbiter.canMoveWallpapers(since: duringPick))
-        let allScreens = arbiter.recordChange(pick, generation: 1, mainSucceeded: true)
-        arbiter.finish(pick)
-        #expect(!allScreens && !arbiter.canMoveWallpapers(since: duringPick))
     }
 }
