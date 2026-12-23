@@ -25,7 +25,7 @@ This list is enforced in code ([WallpaperClient.swift](Sources/Wallglobe/Wallpap
 every request and every redirect is checked against it (exact host, `https`, standard port, no user
 name or password in the URL), image URLs from the Spotlight feed included. Responses are limited in
 size while they are received (feeds 2 MB, images 30 MB), and images are only kept if they are
-complete JPEGs of at most 10,000 × 10,000 pixels. Requests carry no cookies and no cache; the only
+complete JPEGs of at most 10,000 pixels per side and 40 megapixels. Requests carry no cookies and no cache; the only
 headers Wallglobe sets are a generic `User-Agent: Wallglobe` (no version, no OS) and `Accept-Language: en`;
 besides the feeds' fixed parameters and the image's own identifier, the only value from you is the chosen
 region.
@@ -57,17 +57,16 @@ user takes over).
 loads web pages. There is no analytics, crash reporting, update check or account.
 
 **Your wallpaper.** Wallglobe only sets the wallpaper when you ask for it (*Set as Wallpaper*, *Random
-Wallpaper*, the Shortcuts actions), for a setting you turned on (*Change wallpaper automatically*: once when
-a new image is published; rotation; *Dim in Dark Mode* swaps its own images for their variant), and when you
-change the image folder (its images on screen move along – not where you set another picture meanwhile).
-macOS lets apps change only the active Space of each display, so with automatic changes on Wallglobe also
-puts the image on other Spaces and newly connected displays when they become visible, but only where the
-macOS default desktop, an earlier Wallglobe image (in its folder) or a picture that no longer exists is
-shown – a missing picture on an external drive or share (anything under /Volumes, automounted shares, also
-through a link) still counts as yours, as the drive may just not be mounted right now or another one of the
-same name may be, and so does one whose folder can't be looked at.
-Anything else – your own pictures, pictures from other folders and Apple pictures you picked – is
-left alone.
+Wallpaper*, the Shortcuts actions), for *New image of the day* (on by default: once when a new image is
+published), for a setting you turned on (rotation; *Dim in Dark Mode* swaps its own images for their
+variant), and when you change the image folder (its images on screen move along – not where you set another
+picture meanwhile). macOS lets apps change only the active Space of each display, so with automatic changes
+on Wallglobe also puts the image on other Spaces and newly connected displays when they become visible, but
+only where the macOS default desktop, an earlier Wallglobe image (in its folder) or a picture that no longer
+exists is shown – a missing picture on an external drive or share (anything under /Volumes, automounted
+shares, also through a link) still counts as yours, as the drive may just not be mounted right now or
+another one of the same name may be, and so does one whose folder can't be looked at. Anything else – your
+own pictures, pictures from other folders and Apple pictures you picked – is left alone.
 
 **Sandbox.** The app runs in the macOS App Sandbox with these entitlements only
 ([Wallglobe.entitlements](Resources/Wallglobe.entitlements)):

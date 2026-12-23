@@ -23,8 +23,8 @@ and the history stays. Texts become one line without control characters or direc
 500 characters *and* 2,000 bytes, since one character can carry any number of combining marks.
 
 **Transfers.** `LimitedCollector` checks host and status before the body arrives and stops as soon as a limit is
-exceeded: 2 MB for feeds, 30 MB for images. Images must be complete JPEGs of at most 10,000 px per side. The
-end of a transfer and the caller's wait can come in either order; the caller is resumed exactly once.
+exceeded: 2 MB for feeds, 30 MB for images. Images must be complete JPEGs of at most 10,000 px per side and 40
+megapixels. The end of a transfer and the caller's wait can come in either order; the caller is resumed exactly once.
 
 ## The image model
 
@@ -40,9 +40,9 @@ end of a transfer and the caller's wait can come in either order; the caller is 
 
 | Trigger | Kind |
 |---|---|
-| Launch, hourly schedule, wake, unlock, network back | automatic; forced only if a launch finds no history |
+| Launch, hourly schedule, wake, unlock, network back | automatic; forced if there is no history at launch, or an image is outstanding when the network is back |
 | *Refresh now*, *Retry*, *Check for New Images* | forced by the user |
-| Source or region changed | forced; replaces the running check and sets the newest image |
+| Source or region changed | forced; replaces the running check and sets the newest image, if *New image of the day* is on |
 | *New image of the day* switched on | forced; sets the newest image |
 
 *Set Image of the Day* waits for a running check and asks for one only if the feed is overdue. It picks from
@@ -106,7 +106,7 @@ stateDiagram-v2
 - **Waiting requests** are merged into one follow-up check. It is automatic only if all of them were, and forced if
   one of them was. It runs even if the first check made another fetch unnecessary, because rotation, favorites
   and network events may be waiting for it.
-- **Cancelling:** a caller that gives up leaves right away. Only when the last one leaves does the work stop,
+- **Cancelling:** a caller that gives up no longer counts. Only when the last one leaves does the work stop,
   including a rotation that would have followed. A new request never revives an abandoned one.
 - **Joining and leaving use a lock**, because Shortcuts cancel from outside the main actor.
 - **Each request gets its own result.** *Check for New Images* doesn't read the shared error text, which a later
@@ -138,4 +138,5 @@ which runs when it suits macOS and not while the Mac sleeps.
 - **When the network is back** and allows background downloads, missing favorites are fetched and an outstanding
   image skips the pause. If a check is still running, this happens right after it.
 - **Requests by the user** may wait up to 5 minutes for a connection. Checks do so only without a history to show.
-- **HD instead of 4K** is used only if the 4K file is missing or unusable, never because of a network error.
+- **HD instead of 4K** is downloaded only if the 4K file is missing or unusable, never because of a network error. An HD
+  copy that is already there is used, though.

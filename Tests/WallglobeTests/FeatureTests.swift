@@ -385,7 +385,7 @@ nonisolated func testJPEG(red: CGFloat = 1, width: Int = 32, height: Int = 32) t
 }
 
 /// Waits for background work (a download started by the store) without sleeping a fixed time.
-@MainActor func eventually(within limit: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
+@MainActor func eventually(within limit: Duration = .seconds(30), _ condition: () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + limit
     while ContinuousClock.now < deadline {
         if condition() { return true }

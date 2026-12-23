@@ -3,7 +3,8 @@
 [Architecture](../architecture.md) › Files and storage
 
 **In short:** images lie in a folder the user can see, everything else in the app's container. Wallglobe keeps a
-record of every file it writes. Only files in that record are ever deleted, and only if nothing needs them.
+record of every image it writes. Only images in that record are ever deleted, and only if nothing needs them. Besides
+them it removes only its own temporary files and old set-aside lists.
 
 ## What is stored where
 
@@ -74,7 +75,7 @@ flowchart LR
 
 - **Nothing is overwritten.** The rename uses `RENAME_EXCL`, the copy `O_EXCL`. Both fail if the name is taken.
 - **Flushing** uses `F_FULLFSYNC`, or `fsync` where that isn't supported. An atomic write alone can leave an empty file
-  after a power loss.
+  after a power loss, and with empty favorites the cleanup would delete their images.
 - **If the record can't be written**, the file doesn't get its name.
 - **Two writers of the same file** share the first one's result.
 - **A failed copy** is removed only if it provably is that copy. Otherwise it stays, unrecorded.
@@ -126,8 +127,8 @@ pending writes, and up to 5 s for changes to favorites that couldn't be read yet
 
 ## Cleanup
 
-Unless images are kept *Always*, the cleanup runs after an image was set and after a change to the history or the
-setting. It deletes a file only if **all** of this is true:
+The cleanup runs after an image was set and after a change to the history, the favorites, dimming or the setting. If
+images are kept *Always*, it only tidies the record. Otherwise it deletes a file if **all** of this is true:
 
 - it is in the record, and the file at that path still has the recorded identity,
 - it is a regular file with a Wallglobe name,
@@ -165,7 +166,7 @@ moved first and checked where nobody else changes it.
 - **Nothing is removed recursively**, so a folder or link put there meanwhile is safe.
 - **exFAT and FAT** can't rename without replacing. A file goes into the trash under a fresh name that was checked to
   be free, and comes back as a copy with its dates, attributes and permissions. The trash entry goes only once the
-  copy is proven complete, and a copy that is already there isn't made again.
+  copy is proven complete and has all of these, and a copy that is already there isn't made again.
 
 ### Confirming a new setting
 
@@ -187,4 +188,6 @@ touches it.
   deletion. On the startup disk such an entry is upgraded once its file is found unchanged; on other drives those
   images are never deleted automatically.
 - **Records in UserDefaults** (`ownedFiles`) are taken over once.
+- **Records under another spelling** of the path (`/var`, `/private/var`) move to the canonical one once both name the
+  same file.
 - **The old setting `keepArchive`** becomes *Always* or *Only current images*. An unknown duration counts as *Always*.
