@@ -14,6 +14,8 @@ struct GalleryState {
     private(set) var index = 0
     /// An archive pick leaves the cursor at the image to return to.
     private(set) var outside: Wallpaper?
+    /// The user looked around. The place in the list doesn't tell: they may be back at the first image.
+    private var browsed = false
 
     func items(history: [Wallpaper], favorites: [Wallpaper]) -> [Wallpaper] {
         collection == .favorites ? favorites : history
@@ -27,6 +29,7 @@ struct GalleryState {
     var canShowNewer: Bool { outside == nil && index > 0 }
 
     mutating func select(offset: Int, in items: [Wallpaper]) {
+        browsed = true
         if outside != nil {
             outside = nil
             return
@@ -35,6 +38,7 @@ struct GalleryState {
     }
 
     mutating func focus(_ wallpaper: Wallpaper, history: [Wallpaper], favorites: [Wallpaper]) {
+        browsed = true
         if let i = Self.index(of: wallpaper, in: items(history: history, favorites: favorites)) {
             outside = nil
             index = i
@@ -50,13 +54,13 @@ struct GalleryState {
     }
 
     mutating func show(_ requested: Collection, hasFavorites: Bool) {
+        browsed = true
         collection = requested == .favorites && !hasFavorites ? .recent : requested
     }
 
+    /// Opens the gallery at the image on screen, unless the user was faster.
     mutating func restore(_ wallpaper: Wallpaper?, in history: [Wallpaper]) {
-        guard index == 0, outside == nil, collection == .recent, let wallpaper, let i = Self.index(of: wallpaper, in: history) else {
-            return
-        }
+        guard !browsed, let wallpaper, let i = Self.index(of: wallpaper, in: history) else { return }
         index = i
     }
 

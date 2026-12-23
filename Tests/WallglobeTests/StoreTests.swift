@@ -1010,6 +1010,25 @@ extension TestSandbox {
         #expect(sandbox.system.schedulers["check"] != nil && sandbox.system.schedulers["rotate"] == nil)
     }
 
+    /// Starting takes a moment: the user browses and returns to the first image before the gallery is restored.
+    @Test(arguments: [false, true])
+    func startingDoesntUndoBrowsing(browses: Bool) async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let a = sample("a", day: "2026-12-10"), b = sample("b")
+        let store = sandbox.store(feed: [a, b])
+        await store.refreshAndWait()
+        sandbox.desktop.images["display-0"] = sandbox.file(b)
+        store.startWork()  // goes on only once this test waits
+        if browses {
+            store.select(offset: 1)
+            store.select(offset: -1)
+        }
+        try #require(store.current?.id == a.id)
+        await store.waitForLibrary()
+        #expect(store.applied?.id == b.id && store.current?.id == (browses ? a.id : b.id))
+    }
+
     @Test func aManualCheckDoesNotApplyACachedImageAfterSessionSwitch() async throws {
         let sandbox = TestSandbox(defaults: ["autoChange": true])
         defer { sandbox.remove() }
