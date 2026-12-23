@@ -612,13 +612,12 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
         sandbox.defaults.set(try custom.bookmarkData(options: .withSecurityScope), forKey: "folderBookmark")
-        let image = sample("selected")
+        let image = sample("old")
         try sandbox.download(image)
-        try testJPEG().write(to: custom.appending(path: image.fileName(uhd: true)))
-        let store = sandbox.store(feed: [image])
+        let store = sandbox.store(feed: [sample("new")])
         store.startWork()
         await store.refreshAndWait()
-        _ = try #require(await store.ensureDownloaded(sample("old")))
+        _ = try #require(await store.ensureDownloaded(image))
         let deleting = Gate(), waiting = Flag()
         defer { deleting.open() }
         let cleanup = Task {
@@ -1047,7 +1046,10 @@ private final class Volume {
         let base = try #require(volumeTests)
         image = base.appending(path: "volume-\(UUID().uuidString).dmg")
         mount = base.appending(path: "mount-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try Self.hdiutil(["create", "-quiet", "-size", "20m", "-fs", format, "-volname", name, image.path])
+        // Below about 33 MB there is no FAT32, only FAT12 or FAT16
+        try Self.hdiutil([
+            "create", "-quiet", "-size", format.hasSuffix("FAT32") ? "64m" : "20m", "-fs", format, "-volname", name, image.path,
+        ])
         try attach()
     }
 
@@ -1089,7 +1091,7 @@ struct VolumeTests {
     }
 
     /// exFAT and FAT (the usual USB stick formats) have no `RENAME_EXCL`: nothing could be saved there.
-    @Test(arguments: ["ExFAT", "MS-DOS"])
+    @Test(arguments: ["ExFAT", "MS-DOS", "MS-DOS FAT32"])
     func aFolderOnAnExFATOrFATDriveWorks(format: String) async throws {
         let volume = try Volume(format)
         defer { volume.destroy() }
@@ -1108,6 +1110,11 @@ struct VolumeTests {
         let store = try store(sandbox, folder: folder, feed: [a])
         try await SetImageOfTheDayIntent.run(store)
         #expect(sandbox.desktop.shown == [a.fileName(uhd: true)] && store.errorMessage == nil)
+        // The same file is recognized after the drive was unplugged
+        let saved = folder.appending(path: a.fileName(uhd: true)), before = try #require(Desktop.fileIdentity(saved))
+        volume.detach()
+        try volume.attach()
+        #expect(Desktop.fileIdentity(saved) == before)
         let image = folder.appending(path: a.fileName(uhd: true))
         let recorded = try #require(store.ownedFiles.files[Desktop.canonicalPath(image)])
         #expect(Desktop.fileIdentity(image) == recorded && Desktop.allowsDeletion(recorded), "recorded as the copy it is")

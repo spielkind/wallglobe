@@ -136,6 +136,26 @@ import Testing
         #expect(Desktop.isMissing(unused), "the cleanup after it did run")
     }
 
+    /// Like a network share: images work, and nothing there is ever deleted.
+    @Test func withoutAVolumeUUIDImagesAreUsedButNeverDeleted() async throws {
+        try await FileTestSeams.$withoutVolumeUUID.withValue(true) {
+            try await FileTestSeams.$withoutExclusiveRename.withValue(true) {
+                let sandbox = TestSandbox(defaults: ["dimInDarkMode": true])
+                defer { sandbox.remove() }
+                let a = sample("a")
+                let store = sandbox.store(feed: [a], image: try testJPEG())
+                #expect(await store.applyNewest())
+                #expect(sandbox.desktop.shown == [Desktop.dimmedName(a.fileName(uhd: true))])
+                let old = try #require(await store.ensureDownloaded(sample("old", day: "2001-01-01")))
+                let record = store.ownedFiles.files
+                store.retention = .current
+                await store.cleanUpAndWait()
+                #expect(!Desktop.isMissing(old) && store.ownedFiles.files == record)
+                #expect(await eventually { store.images.isIdle })
+            }
+        }
+    }
+
     @Test func aHistoryUpdatedAndSwitchedAwayDuringAScanStillProtectsItsImages() async throws {
         let sandbox = TestSandbox(defaults: ["market": "de-DE"])
         defer { sandbox.remove() }

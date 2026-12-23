@@ -103,8 +103,9 @@ result still counts:
 `FileActivity` keeps the three apart:
 
 - Whoever reads or writes a file reserves its path. The cleanup skips reserved paths.
-- Readers and writers wait for a deletion that is running; writers register before they wait. Only previews and the
-  search for missing favorites don't wait.
+- Readers and writers wait for a deletion that is running, if it concerns their files; writers register before they
+  wait. Only previews and the search for missing favorites don't wait. A drive that stopped responding therefore
+  only holds up its own files, and quitting waits for writers at most 10 s.
 - A file that got its name after a cleanup started scanning is left out of that cleanup.
 - After `close` no new write or deletion starts. Running writers are still awaited.
 

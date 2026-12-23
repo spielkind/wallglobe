@@ -20,7 +20,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   downloaded images and in *Random Wallpaper*.
 - A change of the image folder that was interrupted because a drive was pulled goes on when the drive is
   back, for the wallpaper and the favorites.
-- A display connected while the Mac was asleep gets the wallpaper after waking up.
+- A drive or network share that stopped responding no longer holds up images in other folders, and no longer
+  keeps Wallglobe from quitting.
+- A display connected while an image is being set on another one, or while the Mac was asleep, gets the wallpaper after waking up.
 - Switching on *New image of the day* without a network sets the newest image once it can be loaded.
 - After *Random Wallpaper* showed an image from the archive, the gallery follows a switch of the source or
   region, and a check no longer loses the place in the list.

@@ -55,7 +55,8 @@ flowchart LR
 | one decision | the suite named after the type, such as `FeedScheduleTests` or `ApplyArbiterTests` |
 | several parts together | `StoreTests`, `FeatureTests` |
 | hostile feeds and damaged files | `RobustnessTests` |
-| another drive in the same place | `VolumeTests`, with real disk images on the CI runner |
+| other drives: APFS, exFAT, FAT16, FAT32 | `VolumeTests`, with real disk images on the CI runner |
+| network shares | only what differs, through `FileTestSeams` (no volume UUID, no exclusive rename); not a real share |
 
 CI fails if the coverage of the logic drops below a [minimum](../../CONTRIBUTING.md#tests).
 

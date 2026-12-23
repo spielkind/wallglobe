@@ -841,7 +841,7 @@ final class WallpaperStore: ImageRepositoryHost {
         }
     }
 
-    /// A connected display: its stable key (see `Desktop.key`), its current number and a name for the menu.
+    /// A connected display: its stable key (see `Desktop.keys`), its current number and a name for the menu.
     /// Identical monitors can swap keys when they are rearranged; the number tells them apart while connected.
     struct Display: Identifiable, Equatable {
         let id: String
@@ -1231,12 +1231,14 @@ final class WallpaperStore: ImageRepositoryHost {
     /// the wallpaper, and only where the macOS default or an earlier Wallglobe image is shown.
     private func reapply() async {
         if dryRun { return }
-        guard autoChange || rotation > 0, sessionActive else { return }
-        let intent = prefs.desktopIntent, checkpoint = applyArbiter.checkpoint
-        await reconciler.showOnNewlyVisible(intent, from: images) {
-            // Meanwhile an image may have been set, or the settings changed: that newer state wins
-            !Task.isCancelled && (autoChange || rotation > 0) && sessionActive && applyArbiter.canReapply(since: checkpoint)
-                && prefs.desktopIntent == intent
+        var done = false
+        while !done, !Task.isCancelled, autoChange || rotation > 0, sessionActive {
+            let intent = prefs.desktopIntent, checkpoint = applyArbiter.checkpoint
+            // An image set meanwhile wins. It may be for another display only, so the rest is looked at again
+            done = await reconciler.showOnNewlyVisible(intent, from: images) {
+                !Task.isCancelled && (autoChange || rotation > 0) && sessionActive && applyArbiter.canReapply(since: checkpoint)
+                    && prefs.desktopIntent == intent
+            }
         }
     }
 
@@ -1352,13 +1354,13 @@ final class WallpaperStore: ImageRepositoryHost {
         folderWork = Task {
             // Images already downloaded move along without the network. The copies are kept from the cleanup until
             // all are in use
-            let copies = await images.copyFromEarlierFolders(moving.map(\.image) + favorites)
+            let copies = await images.copyFromEarlierFolders(moving.map(\.image) + favorites, all: true)
             defer { withExtendedLifetime(copies) {} }
             if dryRun { return }
             for (image, files) in moving {
                 // Another folder chosen meanwhile moves the images itself
                 guard images.isCurrent(folder) else { return }
-                guard let file = await images.imageToMove(image, dimmed: { dimInDarkMode }) else {
+                guard let file = await images.imageToMove(image, quiet: !byUser, dimmed: { dimInDarkMode }) else {
                     if byUser, images.isCurrent(folder), errorMessage == nil,
                         filesInUse.contains(where: { files.contains(Desktop.canonicalPath($0)) })
                     {

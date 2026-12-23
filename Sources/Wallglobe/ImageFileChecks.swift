@@ -10,7 +10,8 @@ nonisolated enum ImageFileChecks {
     static func reapplyChecks(wanted: Set<URL>, shown: Set<URL>, folders: [URL], ownFolders: [URL]) async -> (
         managed: Set<URL>, shown: [URL: ShownPicture]
     ) {
-        (
+        await FileTestSeams.beforeReapplyChecks?()
+        return (
             wanted.filter { isManaged($0, folders: folders) },
             Dictionary(uniqueKeysWithValues: shown.map { ($0, Desktop.kind(of: $0, ownFolders: ownFolders)) })
         )

@@ -43,7 +43,7 @@ import Testing
         await #expect(throws: CancellationError.self) {
             try await files.write(image) { _ in true }
         }
-        let removed = await files.withDeletion { [path] }
+        let removed = await files.withDeletion(of: [path]) { [path] }
         #expect(removed.isEmpty)
     }
 
@@ -51,7 +51,7 @@ import Testing
         let files = FileActivity(), gate = Gate()
         defer { gate.open() }
         let deletion = Task {
-            await files.withDeletion {
+            await files.withDeletion(of: [Desktop.canonicalPath(image)]) {
                 await gate.wait()
                 return Task.isCancelled ? [] : ["removed"]
             }
@@ -81,6 +81,40 @@ import Testing
         await reader.value
         #expect(try await writer.value)
         #expect(await deletion.value.isEmpty)
-        #expect(read && !files.isDeleting && !files.hasPendingWrites)
+        #expect(read && !files.isDeleting && !files.hasPendingWrites && files.isIdle)
+    }
+
+    /// A deletion on a drive that stopped responding: other files are still read and written.
+    @Test func aHangingDeletionOnlyHoldsItsOwnFiles() async throws {
+        let files = FileActivity(), gate = Gate()
+        defer { gate.open() }
+        let deletion = Task {
+            await files.withDeletion(of: ["/Volumes/Share/old.jpg"]) {
+                await gate.wait()
+                return []
+            }
+        }
+        try #require(await eventually { gate.isWaiting })
+        #expect(await files.withReservation([image]) { true })
+        #expect(try await files.write(image) { _ in true })
+        #expect(files.isDeleting)
+        gate.open()
+        _ = await deletion.value
+    }
+
+    @Test func aHangingWriterDoesntKeepTheAppFromQuitting() async throws {
+        let files = FileActivity(), gate = Gate()
+        defer { gate.open() }
+        let writer = Task {
+            try await files.write(image) { _ in
+                await gate.wait()
+                return true
+            }
+        }
+        try #require(await eventually { gate.isWaiting })
+        await files.finishWrites(within: .milliseconds(50))
+        #expect(files.hasPendingWrites, "given up on")
+        gate.open()
+        #expect(try await writer.value)
     }
 }

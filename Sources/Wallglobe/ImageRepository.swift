@@ -123,14 +123,24 @@ final class ImageRepository {
     func start() {
         resolveFolder()
         recoverFavorites()
+        tidyFolder()
+    }
+
+    /// Puts back or removes what an interrupted deletion or download left. Not while files are being deleted there.
+    private func tidyFolder() {
         let folder = folder
         Task {
-            await Desktop.recoverTrash(in: folder)
-            await Desktop.removeStalePartials(in: folder)
+            _ = await activity.withDeletion(of: []) {
+                await Desktop.recoverTrash(in: folder)
+                await Desktop.removeStalePartials(in: folder)
+                return []
+            }
         }
     }
 
     var hasPendingWrites: Bool { activity.hasPendingWrites }
+
+    var isIdle: Bool { activity.isIdle }
 
     func finishWrites() async { await activity.finishWrites() }
 
@@ -186,12 +196,12 @@ final class ImageRepository {
 
     /// Copies these images from every folder used before that may still have some of them. A change may have been
     /// interrupted (another folder chosen, the drive pulled or full): the folders are only let go once all the
-    /// images are there.
-    func copyFromEarlierFolders(_ wallpapers: [Wallpaper]) async -> [ImageLease] {
+    /// images are there – if these are `all` that have to move.
+    func copyFromEarlierFolders(_ wallpapers: [Wallpaper], all: Bool) async -> [ImageLease] {
         let folder = current, sources = sources
         var copies: [ImageLease] = []
         for source in sources.reversed() { copies += await copyImages(of: wallpapers, from: source) }
-        if isCurrent(folder), !Task.isCancelled, await missingImages(of: wallpapers).isEmpty, isCurrent(folder) {
+        if all, isCurrent(folder), !Task.isCancelled, await missingImages(of: wallpapers).isEmpty, isCurrent(folder) {
             self.sources.removeAll { source in sources.contains { $0 === source } }
         }
         return copies
@@ -203,6 +213,7 @@ final class ImageRepository {
         let previous = current
         resolveFolder()
         recoverFavorites(from: previous)
+        if folderWarning == nil { tidyFolder() }
     }
 
     func volumeUnmounted(_ volume: URL?) {
@@ -280,7 +291,7 @@ final class ImageRepository {
         let folder = current
         favoriteRecovery = Task {
             guard isCurrent(folder) else { return }
-            _ = await copyFromEarlierFolders(favorites)
+            _ = await copyFromEarlierFolders(favorites, all: false)
         }
     }
 
@@ -361,8 +372,8 @@ final class ImageRepository {
 
     /// The file for an image that moves to the folder in use, in the variant for the current dimming. Only
     /// downloaded if that is possible right away: the picture is on the desktop already.
-    func imageToMove(_ wallpaper: Wallpaper, dimmed: @MainActor () -> Bool) async -> ImageLease? {
-        guard let original = await image(wallpaper, for: .automatic, anySize: true) else { return nil }
+    func imageToMove(_ wallpaper: Wallpaper, quiet: Bool, dimmed: @MainActor () -> Bool) async -> ImageLease? {
+        guard let original = await image(wallpaper, for: .automatic, anySize: true, quiet: quiet) else { return nil }
         let variant = dimmed() ? await self.dimmed(original) : original
         return dimmed() ? variant : original
     }
@@ -731,7 +742,7 @@ final class ImageRepository {
         // Downloads and writes wait until it is done.
         var removed: Set<String> = []
         if !removable.isEmpty {
-            removed = await activity.withDeletion { [self] in
+            removed = await activity.withDeletion(of: Set(removable.keys)) { [self] in
                 await Desktop.removeOwnFiles(removable) { [self] path in
                     guard !stopped, let host, !host.isApplying, storageRevision == revision, !library.hasUnreadableLists,
                         activity.canRemove(path), ownedFiles.files[path] == removable[path]

@@ -10,6 +10,8 @@ nonisolated let log = Logger(subsystem: "io.github.spielkind.wallglobe", categor
 nonisolated enum FileTestSeams {
     /// Tests take the path of drives without `RENAME_EXCL` (exFAT, FAT) with this set.
     @TaskLocal static var withoutExclusiveRename = false
+    /// Tests take the path of network shares, whose volumes have no UUID, with this set.
+    @TaskLocal static var withoutVolumeUUID = false
     /// Tests make copying a file's metadata fail with this set.
     @TaskLocal static var failMetadataCopy = false
     /// Tests act here: right after a file was put back by copying (`putBack`), before its original goes.
@@ -22,6 +24,7 @@ nonisolated enum FileTestSeams {
     @TaskLocal static var beforePublicationCheck: (@Sendable () async -> Void)?
     /// Tests hold the folder listing for rotation and random picks after it was read, and a dimmed variant
     /// before it is made.
+    @TaskLocal static var beforeReapplyChecks: (@Sendable () async -> Void)?
     @TaskLocal static var afterFolderListing: (@Sendable () async -> Void)?
     @TaskLocal static var beforeDimming: (@Sendable () async -> Void)?
     @TaskLocal static var waitingForDeletion: (@Sendable () -> Void)?
@@ -202,6 +205,7 @@ extension Desktop {
     /// can't be read). Asked of the file's own descriptor: the volume's root folder is usually out of the
     /// App Sandbox's reach on an external drive (only the chosen folder is).
     nonisolated static func volumeUUID(_ descriptor: Int32) -> String? {
+        if FileTestSeams.withoutVolumeUUID { return nil }
         var request = attrlist()
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_UUID)

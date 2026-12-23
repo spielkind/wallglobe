@@ -4,6 +4,11 @@ import Testing
 @testable import Wallglobe
 
 @Suite @MainActor struct DesktopReconcilerTests {
+    @Test func identicalMonitorsGetTheirPositionAppended() {
+        #expect(Desktop.keys(for: ["U", "V", "U", "U"]) == ["U", "V", "U#2", "U#3"])
+        #expect(Desktop.keys(for: ["U", "V"]) == ["U", "V"], "one of them was unplugged")
+    }
+
     @Test func aDisplayWithoutAnEntryGetsTheFallback() {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }

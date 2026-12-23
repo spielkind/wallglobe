@@ -1048,6 +1048,31 @@ extension TestSandbox {
         #expect(await eventually { store.loginItemCheck == checks + 1 })
     }
 
+    /// While what the displays show is being looked at, the user sets an image on one of them.
+    @Test func aChoiceForOneDisplayDoesntKeepTheOtherFromItsImage() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let a = sample("a"), b = sample("b", day: "2026-12-08")
+        let store = sandbox.store(feed: [a, b])
+        store.startWork()
+        await store.refreshAndWait()
+        try #require(sandbox.desktop.shown == [a.fileName(uhd: true), a.fileName(uhd: true)])
+        let gate = Gate()
+        defer { gate.open() }
+        sandbox.desktop.images["display-1"] = URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic")
+        FileTestSeams.$beforeReapplyChecks.withValue({ await gate.wait() }) {
+            sandbox.system.post(NSWorkspace.activeSpaceDidChangeNotification)
+        }
+        try #require(await eventually { gate.isWaiting })
+        store.select(offset: 1)
+        store.applyCurrent(onDisplay: store.displays[0])
+        try #require(await eventually { sandbox.desktop.shown[0] == b.fileName(uhd: true) && !store.isApplying })
+        gate.open()
+        #expect(await eventually { sandbox.desktop.shown == [b.fileName(uhd: true), a.fileName(uhd: true)] })
+        #expect(await eventually { store.images.isIdle }, "no file is held any longer")
+    }
+
     @Test func newSpacesAndDisplaysGetTheImageButUserPicturesStay() async throws {
         let sandbox = TestSandbox(defaults: ["autoChange": true])
         defer { sandbox.remove() }
@@ -1436,6 +1461,7 @@ extension TestSandbox {
         let moved = Desktop.canonicalPath(new.appending(path: shown.fileName(uhd: true)))
         #expect(await eventually { sandbox.desktop.images["display-0"].map(Desktop.canonicalPath) == moved }, "the wallpaper follows, too")
         #expect(await eventually { sandbox.system.folderAccess.open(old) == 0 }, "let go once everything is there")
+        #expect(await eventually { store.images.isIdle } && store.errorMessage == nil)
     }
 
     @Test func whyAnImageCouldntMoveStaysVisible() async throws {
