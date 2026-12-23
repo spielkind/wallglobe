@@ -1155,6 +1155,41 @@ struct VolumeTests {
         #expect(!Desktop.isMissing(file) && store.ownedFiles.files.values.contains(legacy))
     }
 
+    /// The folder was chosen on one drive; at launch another one of the same name is mounted in its place, with
+    /// a folder of the same name on it.
+    @Test(arguments: ["APFS", "ExFAT"])
+    func aChosenFolderIsNotReplacedByOneOnAnotherDriveOfTheSameName(format: String) async throws {
+        let driveA = try Volume(format, name: "STICK")
+        defer { driveA.destroy() }
+        let driveB = try Volume(format, name: "STICK")
+        defer { driveB.destroy() }
+        let folder = driveA.mount.appending(path: "Wallglobe", directoryHint: .isDirectory)
+        for drive in [driveA, driveB] {
+            try FileManager.default.createDirectory(at: drive.mount.appending(path: "Wallglobe"), withIntermediateDirectories: true)
+        }
+        try #require(Desktop.volumeUUID(of: driveA.mount) != Desktop.volumeUUID(of: driveB.mount))
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        sandbox.defaults.set(try folder.bookmarkData(options: .withSecurityScope), forKey: "folderBookmark")
+        driveB.detach()
+        driveA.detach()
+        try driveB.attach(at: driveA.mount)
+
+        let store = sandbox.store()
+        defer { store.stop() }
+        store.startWork()
+        #expect(WallpaperStore.isSameFolder(store.folder, sandbox.folder), "not the folder on the other drive")
+        #expect(store.folderWarning != nil && store.hasCustomFolder, "the choice is kept for when its drive is back")
+
+        driveB.detach()
+        try driveA.attach()
+        sandbox.system.post(NSWorkspace.didMountNotification)
+        #expect(await eventually { store.folderWarning == nil })
+        #expect(Desktop.canonicalPath(store.folder) == Desktop.canonicalPath(folder))
+        store.stop()
+        driveA.detach()
+    }
+
     /// Two drives mounted at the same path, with the same file name and file number but different volume UUIDs.
     @Test func aFileOnAnotherDriveWithTheSameNameIsKept() async throws {
         func number(_ url: URL) throws -> ino_t {
