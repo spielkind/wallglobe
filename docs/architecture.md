@@ -56,6 +56,7 @@ flowchart LR
 | [`DesktopReconciler.swift`](../Sources/Wallglobe/DesktopReconciler.swift) | The only place that changes the desktop: what each display should show (`DesktopIntent`) and which pictures a trigger may replace, see [Spaces and displays](#spaces-and-displays) |
 | [`GalleryState.swift`](../Sources/Wallglobe/GalleryState.swift) | Collection, cursor, selection outside the lists and restoration after loading |
 | [`PreviewCache.swift`](../Sources/Wallglobe/PreviewCache.swift) | Decoded thumbnails, which to keep, failures and Spotlight preview download status |
+| [`FeedSchedule.swift`](../Sources/Wallglobe/FeedSchedule.swift) | What a check has to do now: nothing, set the outstanding image or fetch the feed; the pause after failed attempts |
 | [`RefreshQueue.swift`](../Sources/Wallglobe/RefreshQueue.swift) | One active check, merging waiting requests, cancellation and deferred network returns |
 | [`ApplyArbiter.swift`](../Sources/Wallglobe/ApplyArbiter.swift) | Which wallpaper requests can still change the desktop and which manual choices count in place of the daily image |
 | [`DownloadPool.swift`](../Sources/Wallglobe/DownloadPool.swift) | Shared transfers by image and size, foreground replacements, preview waiters and cancellation |
@@ -121,6 +122,7 @@ classDiagram
     WallpaperStore "1" o-- "0..12" Wallpaper : history
     WallpaperStore *-- GalleryState
     WallpaperStore *-- PreviewCache
+    WallpaperStore ..> FeedSchedule : asks what is due
     WallpaperStore *-- RefreshQueue
     WallpaperStore *-- ApplyArbiter
     WallpaperStore *-- SystemEvents
@@ -242,9 +244,22 @@ that a later rotation may clear.
 
 ### When to check
 
+`FeedSchedule` is a value made from the history, the settings, the recorded checks and the current
+time. Launch, scheduler, wake, network return and the user's checks all ask it for one step (tested in
+`FeedScheduleTests`):
+
+| | Newest image set, or not wanted | Newest image outstanding |
+|---|---|---|
+| **Feed not due** | nothing | set the image; a check by the user fetches |
+| **Feed due** | fetch | fetch |
+
+A forced check fetches where the table says *nothing* and ignores the pause after an attempt; any
+other check does nothing during that pause. The feed is also due when the loaded history isn't the
+one last checked, or when an image is outstanding and no check was recorded.
+
 `Plan.nextPublication` and `Plan.isFeedDue` use the same instant (tested in `SchedulingTests`).
 For Bing the next publication is the earlier of the last published start plus 24 hours and the
-next plausible future start. The store also checks for an outstanding image or a missing history.
+next plausible future start.
 
 | Source | Due when |
 |---|---|
@@ -894,7 +909,7 @@ duplicate entries, implausible dates and rejected hosts), validation of stored h
 market's calendar day, file names and their uniqueness, the host allowlist (ports, user info, look-alike
 hosts) and link filter, JPEG validation (truncated files, other formats, oversized images), file
 ownership and identity (folders and symlinks are never "own files"), exclusive writes, the replace
-rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks and the market detection.
+rules for Spaces, the check schedule (`SchedulingTests`, `FeedScheduleTests`), preference fallbacks and the market detection.
 `GalleryStateTests`, `PreviewCacheTests`, `RefreshQueueTests` and `ApplyArbiterTests` exercise the
 selection, thumbnail lifetime, queue transitions and competing wallpaper requests without a store.
 `ImageRepositoryTests` covers leases across folder changes and cleanup, `FolderAccessTests` that access to a

@@ -364,7 +364,7 @@ final class WallpaperStore: ImageRepositoryHost {
     private func networkCameBack(usable: Bool) {
         guard sessionActive, !refreshQueue.deferNetworkReturn(usable: usable) else { return }
         // A new image that couldn't be set yet doesn't wait for the 10-minute pause after a failed attempt
-        refresh(force: usable && pendingApply && !feedDue(now: .now), automatic: true)
+        refresh(force: usable && schedule().step(force: true, automatic: true) == .setImage, automatic: true)
         // Without a check (none due), favorites that couldn't be downloaded are still fetched
         if usable, !refreshQueue.isRunning { scheduleMissingFavorites() }
     }
@@ -403,7 +403,10 @@ final class WallpaperStore: ImageRepositoryHost {
         guard !stopped else { return request }
         saveUnsavedLists()  // also when not due (no network needed)
         // Until the history is loaded, only runRefresh can decide whether an image needs a retry.
-        if request.automatic && (!sessionActive || (!request.force && historyTask == nil && !isDue(now: .now))) { return request }
+        if request.automatic {
+            guard sessionActive else { return request }
+            if historyTask == nil, schedule().step(force: request.force, automatic: true) == .nothing { return request }
+        }
         return submit(request)
     }
 
@@ -465,13 +468,13 @@ final class WallpaperStore: ImageRepositoryHost {
         await waitForLibrary()
         guard generation == self.generation, !Task.isCancelled, request.wanted, !request.automatic || sessionActive else { return }
         let now = Date.now
-        if !request.force, !isDue(now: now) { return }
+        let step = schedule(at: now).step(force: request.force, automatic: request.automatic)
+        if step == .nothing { return }
         let previousAttempt = prefs.date(.lastAttempt)
         prefs.set(now, .lastAttempt)
         fetching = true
         defer { if refreshQueue.isCurrent(request) { fetching = false } }
-        // A second Spotlight fetch would pick different images instead of retrying the outstanding one.
-        if request.automatic, pendingApply, !feedDue(now: now) {
+        if step == .setImage {
             await applyDailyIfNeeded(request, generation: generation)
             return
         }
@@ -479,7 +482,7 @@ final class WallpaperStore: ImageRepositoryHost {
         do {
             // A daily shortcut can also join an already running manual check. With an offline
             // fallback, no feed request needs to hold that shortcut waiting for connectivity.
-            let fetched = try await client.fetch(source, market: market, automatic: request.automatic || !publishedHistory.isEmpty)
+            let fetched = try await client.fetch(source, market: market, automatic: request.automatic || !schedule().published.isEmpty)
             guard generation == self.generation, !Task.isCancelled, request.wanted else { return }
             backoff = FeedBackoff()
             let archive = source == .spotlight ? library.archive : []
@@ -519,9 +522,9 @@ final class WallpaperStore: ImageRepositoryHost {
     }
 
     private func applyDailyIfNeeded(_ request: RefreshQueue.Request, generation: Int) async {
-        let available = publishedHistory
+        let schedule = schedule(), available = schedule.published
         guard request.wanted, autoChange, sessionActive, let newest = available.first,
-            applyArbiter.allowsDaily(applyNewestAfter: request.applyNewestAfter, pending: pendingApply)
+            applyArbiter.allowsDaily(applyNewestAfter: request.applyNewestAfter, pending: schedule.imageIsPending)
         else { return }
         let images = perDisplay ? Plan.daily(available, count: desktop.screens.count) : [newest]
         let change = applyArbiter.begin(.allScreens, reason: .daily, generation: generation)
@@ -533,42 +536,12 @@ final class WallpaperStore: ImageRepositoryHost {
         galleryState.selectRecent(newest.id, in: history)
     }
 
-    /// A minimum interval for the existing scheduler and wake events, not an extra timer.
-    nonisolated struct FeedBackoff {
-        private var minutes: TimeInterval = 0
-        private(set) var delay: TimeInterval = 10 * 60
-
-        mutating func failed() {
-            minutes = min(max(10, minutes * 2), 300)
-            if minutes > 10 { delay = minutes * 60 * .random(in: 1...1.2) }
-        }
-    }
-
-    private func isDue(now: Date) -> Bool {
-        if let attempt = prefs.date(.lastAttempt), (0..<backoff.delay).contains(now.timeIntervalSince(attempt)) { return false }
-        return pendingApply || feedDue(now: now)
-    }
-
-    private func feedDue(now: Date) -> Bool {
-        // The check may have succeeded but its history failed to reach disk before quitting.
-        if let expected = prefs.string(.checkedImageID) {
-            if expected != history.first?.id { return true }
-        } else if pendingApply {
-            // Older versions didn't record the ID of a successful check. Validate once before retrying.
-            return true
-        }
-        let next = Plan.nextPublication(in: history, source: source, now: now)
-        return Plan.isFeedDue(source: source, lastCheck: prefs.date(.lastCheck), nextPublication: next, now: now)
-    }
-
-    private var publishedHistory: [Wallpaper] {
-        let now = Date.now
-        return history.filter { $0.isPublished(at: now) }
-    }
-
-    /// A new image that couldn't be applied yet (download failed or was cancelled by sleep): it is retried.
-    private var pendingApply: Bool {
-        autoChange && publishedHistory.first.map { $0.id != prefs.string(.autoAppliedID) } == true
+    /// What is due at `now`, with the settings and records of this moment.
+    private func schedule(at now: Date = .now) -> FeedSchedule {
+        FeedSchedule(
+            now: now, source: source, history: history, autoChange: autoChange, checkedImageID: prefs.string(.checkedImageID),
+            autoAppliedID: prefs.string(.autoAppliedID), lastCheck: prefs.date(.lastCheck), lastAttempt: prefs.date(.lastAttempt),
+            retryDelay: backoff.delay)
     }
 
     private func feedChanged() {
@@ -848,14 +821,15 @@ final class WallpaperStore: ImageRepositoryHost {
         guard generation == self.generation, stillWanted(request) else { return false }
         if refreshQueue.isRunning {
             await waitForRefresh()
-        } else if publishedHistory.isEmpty || feedDue(now: .now) {
+        } else {
+            let schedule = schedule(), hasFallback = !schedule.published.isEmpty
             // With a fallback, don't wait for connectivity before using it.
-            await refreshAndWait(force: true, automatic: !publishedHistory.isEmpty)
+            if !hasFallback || schedule.feedIsDue { await refreshAndWait(force: true, automatic: hasFallback) }
         }
-        let available = publishedHistory
+        let available = schedule().published
         guard generation == self.generation, stillWanted(request), let newest = available.first else { return false }
         let images = perDisplay ? Plan.daily(available, count: desktop.screens.count) : [newest]
-        guard await apply(images, for: request, anySize: feedDue(now: .now)) == .applied else { return false }
+        guard await apply(images, for: request, anySize: schedule().feedIsDue) == .applied else { return false }
         focus(newest)
         return true
     }
@@ -1120,7 +1094,7 @@ final class WallpaperStore: ImageRepositoryHost {
             }
             // A picked image stays for a full rotation interval
             if !reason.automatic { prefs.set(Date.now, .lastRotation) }
-            if manualPick, autoChange, let newest = publishedHistory.first { prefs.set(newest.id, .autoAppliedID) }
+            if manualPick, autoChange, let newest = schedule().published.first { prefs.set(newest.id, .autoAppliedID) }
             updateShownWallpapers()
             images.cleanUp()
         }

@@ -435,7 +435,7 @@ extension TestSandbox {
     }
 
     @Test func repeatedFailuresCannotSuppressChecksForMoreThanSixHours() {
-        var retry = WallpaperStore.FeedBackoff()
+        var retry = FeedBackoff()
         for minimum: TimeInterval in [10, 20, 40, 80, 160, 300, 300] {
             retry.failed()
             #expect((minimum * 60...minimum * 72).contains(retry.delay))
