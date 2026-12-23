@@ -143,7 +143,7 @@ import Testing
         #expect(Desktop.isGone(dir.appending(path: "Photos/holiday.jpg")), "a real folder: deleted with its folder")
     }
 
-    @Test func onlyDefaultMissingOrOwnWallpapersAreReplacedOnOtherSpaces() throws {
+    @Test func picturesAreOwnVacantOrChosenByTheUser() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -151,22 +151,25 @@ import Testing
         let exported = FileManager.default.temporaryDirectory.appending(path: "2026-12-09_bing_A-0a1b2c3d_uhd.jpg")
         try Data("x".utf8).write(to: mine)
         let own = [dir]
-        #expect(!Desktop.isReplaceable(nil, ownFolders: own), "unreadable: may be anything, left alone")
-        #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic"), ownFolders: own))
-        #expect(Desktop.isReplaceable(URL(filePath: "/System/Library/Wallpapers/.default/DefaultAerial.heic"), ownFolders: own))
-        #expect(Desktop.isReplaceable(dir.appending(path: "gone.jpg"), ownFolders: own), "really missing")
+        #expect(Desktop.kind(of: nil, ownFolders: own) == .unknown, "unreadable: may be anything, left alone")
+        #expect(Desktop.kind(of: URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic"), ownFolders: own) == .vacant)
+        #expect(Desktop.kind(of: URL(filePath: "/System/Library/Wallpapers/.default/DefaultAerial.heic"), ownFolders: own) == .vacant)
+        #expect(Desktop.kind(of: dir.appending(path: "gone.jpg"), ownFolders: own) == .vacant, "really missing")
         let unmounted = URL(filePath: "/Volumes/\(UUID().uuidString)/Photos/holiday.jpg")
-        #expect(!Desktop.isReplaceable(unmounted, ownFolders: own), "on a drive that isn't mounted: still the user's picture")
-        #expect(Desktop.isReplaceable(dir.appending(path: "Gone/holiday.jpg"), ownFolders: own), "deleted with its folder")
-        #expect(Desktop.isReplaceable(dir.appending(path: "2026-12-09_bing_TempleApollo.jpg"), ownFolders: own), "own, legacy name")
-        #expect(!Desktop.isReplaceable(mine, ownFolders: own), "the user's picture")
+        #expect(Desktop.kind(of: unmounted, ownFolders: own) == .foreign, "on a drive that isn't mounted: still the user's picture")
+        #expect(Desktop.kind(of: dir.appending(path: "Gone/holiday.jpg"), ownFolders: own) == .vacant, "deleted with its folder")
+        let legacy = dir.appending(path: "2026-12-09_bing_TempleApollo.jpg")
+        try Data("x".utf8).write(to: legacy)
+        #expect(Desktop.kind(of: legacy, ownFolders: own) == .own, "legacy name")
+        #expect(Desktop.kind(of: mine, ownFolders: own) == .foreign, "the user's picture")
         #expect(
-            !Desktop.isReplaceable(URL(filePath: "/System/Library/Desktop Pictures/Mac Blue.heic"), ownFolders: own), "chosen Apple picture"
+            Desktop.kind(of: URL(filePath: "/System/Library/Desktop Pictures/Mac Blue.heic"), ownFolders: own) == .foreign,
+            "chosen Apple picture"
         )
         // Our naming outside our folders (e.g. a saved copy the user picked) stays
         try Data("x".utf8).write(to: exported)
         defer { try? FileManager.default.removeItem(at: exported) }
-        #expect(!Desktop.isReplaceable(exported, ownFolders: own))
+        #expect(Desktop.kind(of: exported, ownFolders: own) == .foreign)
     }
 
     @Test func slugIsFilesystemSafe() {

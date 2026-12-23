@@ -182,6 +182,7 @@ final class WallpaperStore: ImageRepositoryHost {
     @ObservationIgnored private let client: any WallpaperService
     /// The screens and their wallpapers (a stand-in in tests).
     @ObservationIgnored let desktop: any DesktopEnvironment
+    private var reconciler: DesktopReconciler { DesktopReconciler(desktop: desktop) }
     @ObservationIgnored private let system: SystemHooks
 
     private let events: SystemEvents
@@ -1095,7 +1096,7 @@ final class WallpaperStore: ImageRepositoryHost {
             for (i, screen) in screens.enumerated() { assignment[screen.key] = shown[i % shown.count] }
         }
         let mainFile = shown[0]!
-        let (succeeded, error) = Desktop.applyEach({ assignment[$0.key] }, on: desktop)
+        let (succeeded, error) = reconciler.set { assignment[$0.key] }
         let mainSucceeded = screens.first.map { succeeded.contains($0.key) } == true
         // What did change is remembered even if another screen failed
         if !succeeded.isEmpty {
@@ -1193,7 +1194,8 @@ final class WallpaperStore: ImageRepositoryHost {
             (replacements, counterparts) = ([:], [:])
             let ownFolders = images.ownFolders
             // What the screens show now – the Space may have changed since the menu was opened
-            for case let shown? in Desktop.shownWallpapers(on: desktop) where Desktop.isReplaceable(shown, ownFolders: ownFolders) {
+            for case let shown? in Desktop.shownWallpapers(on: desktop) {
+                guard DesktopReconciler.Trigger.dimming.mayReplace(Desktop.kind(of: shown, ownFolders: ownFolders)) else { continue }
                 replacements[shown] = await images.counterpart(of: shown) { dimInDarkMode }
             }
             for path in Set(prefs.screenFiles.values).union([prefs.string(.appliedPath)].compactMap { $0 }) {
@@ -1208,10 +1210,10 @@ final class WallpaperStore: ImageRepositoryHost {
         // right variant and stays as it is recorded
         if let path = prefs.string(.appliedPath), let new = counterparts[path] { prefs.set(new.url.path, .appliedPath) }
         prefs.screenFiles = prefs.screenFiles.mapValues { counterparts[$0]?.url.path ?? $0 }
-        do {
-            try Desktop.apply(
-                { [desktop] screen in desktop.imageURL(for: screen).flatMap { replacements[$0.standardizedFileURL]?.url } }, on: desktop)
-        } catch { report(error, String(localized: "Set wallpaper")) }
+        let result = reconciler.set { [desktop] screen in
+            desktop.imageURL(for: screen).flatMap { replacements[$0.standardizedFileURL]?.url }
+        }
+        if let error = result.error { report(error, String(localized: "Set wallpaper")) }
         // Remembered like any other applied image (inactive Spaces may keep showing them)
         let recent = replacements.values.map(\.url.path) + prefs.strings(.appliedFiles)
         var seen = Set<String>()
@@ -1225,27 +1227,12 @@ final class WallpaperStore: ImageRepositoryHost {
     private func reapply() async {
         if dryRun { return }
         guard autoChange || rotation > 0, sessionActive else { return }
-        let screenFiles = prefs.screenFiles, fallback = prefs.string(.appliedPath), checkpoint = applyArbiter.checkpoint
-        let wanted = Dictionary(
-            desktop.screens.compactMap { screen in (screenFiles[screen.key] ?? fallback).map { (screen.key, URL(filePath: $0)) } },
-            uniquingKeysWith: { first, _ in first })
-        let shown = Dictionary(
-            desktop.screens.compactMap { screen in desktop.imageURL(for: screen).map { (screen.key, $0) } },
-            uniquingKeysWith: { first, _ in first })
-        let (managed, replaceable) = await images.reapplyChecks(wanted: Set(wanted.values), shown: Set(shown.values))
-        // Meanwhile an image may have been set, or the screens changed: that newer state wins
-        guard !Task.isCancelled, autoChange || rotation > 0, sessionActive, applyArbiter.canReapply(since: checkpoint),
-            prefs.screenFiles == screenFiles, prefs.string(.appliedPath) == fallback
-        else { return }
-        // Only Wallglobe's own images in its folders – the stored paths could have been edited – and only on
-        // a screen that still shows the picture checked here for it
-        try? Desktop.apply(
-            { [desktop] screen in
-                guard let current = desktop.imageURL(for: screen), current == shown[screen.key], replaceable.contains(current) else {
-                    return nil
-                }
-                return wanted[screen.key].flatMap { managed.contains($0) ? $0 : nil }
-            }, on: desktop)
+        let intent = prefs.desktopIntent, checkpoint = applyArbiter.checkpoint
+        await reconciler.showOnNewlyVisible(intent, from: images) {
+            // Meanwhile an image may have been set, or the settings changed: that newer state wins
+            !Task.isCancelled && (autoChange || rotation > 0) && sessionActive && applyArbiter.canReapply(since: checkpoint)
+                && prefs.desktopIntent == intent
+        }
     }
 
     // MARK: Files

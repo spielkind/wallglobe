@@ -68,40 +68,6 @@ enum Desktop {
         screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? kCGNullDirectDisplay
     }
 
-    /// Sets an image per screen (`nil`: leave the screen alone). Keeps going if one screen fails and
-    /// reports the first error.
-    static func apply(
-        _ files: (DesktopScreen) -> URL?, on desktop: any DesktopEnvironment, onlyReplacing replaceable: ((URL?) -> Bool)? = nil
-    ) throws {
-        if let error = applyEach(files, on: desktop, onlyReplacing: replaceable).error { throw error }
-    }
-
-    /// Like `apply`, but reports which screens (display keys) show their image afterwards, so that a
-    /// failure on one screen doesn't hide the success on the others.
-    @discardableResult
-    static func applyEach(
-        _ files: (DesktopScreen) -> URL?, on desktop: any DesktopEnvironment, onlyReplacing replaceable: ((URL?) -> Bool)? = nil
-    ) -> (succeeded: Set<String>, error: Error?) {
-        var firstError: Error?
-        var succeeded: Set<String> = []
-        for screen in desktop.screens {
-            guard let file = files(screen) else { continue }
-            let current = desktop.imageURL(for: screen)
-            if current == file {
-                succeeded.insert(screen.key)
-                continue
-            }
-            guard replaceable?(current) ?? true else { continue }
-            do {
-                try desktop.setImageURL(file, for: screen)
-                succeeded.insert(screen.key)
-            } catch {
-                firstError = firstError ?? error
-            }
-        }
-        return (succeeded, firstError)
-    }
-
     /// What the screens show right now (`nil` where it can't be read).
     static func shownWallpapers(on desktop: any DesktopEnvironment) -> [URL?] {
         desktop.screens.map { desktop.imageURL(for: $0)?.standardizedFileURL }
@@ -115,16 +81,15 @@ enum Desktop {
             || path.hasPrefix("/System/Library/Wallpapers/.default/")
     }
 
-    /// Wallpapers Wallglobe may replace when re-applying on other Spaces and displays: the macOS default,
-    /// pictures that definitely no longer exist (`isGone`) and Wallglobe's own images in its folder(s). Everything
-    /// else – including Apple pictures and pictures the sandbox can't see – was chosen by the user.
-    /// A screen whose wallpaper can't be read (`nil`) is left alone: it may show anything.
-    nonisolated static func isReplaceable(_ url: URL?, ownFolders: [URL]) -> Bool {
-        guard let url else { return false }
-        if isDefaultWallpaper(url) || isGone(url) { return true }
+    /// Whose picture it is: the macOS default and pictures that definitely no longer exist (`isGone`) are
+    /// nobody's, images with Wallglobe's naming scheme in its folder(s) its own. Everything else was chosen by
+    /// the user.
+    nonisolated static func kind(of url: URL?, ownFolders: [URL]) -> ShownPicture {
+        guard let url else { return .unknown }
+        if isDefaultWallpaper(url) || isGone(url) { return .vacant }
         let folder = url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
         let inOwnFolder = ownFolders.contains { $0.standardizedFileURL.path(percentEncoded: false) == folder }
-        return inOwnFolder && isOwnFileName(url.lastPathComponent, includingLegacy: true)
+        return inOwnFolder && isOwnFileName(url.lastPathComponent, includingLegacy: true) ? .own : .foreign
     }
 
     /// Only "no such file" counts – inside the sandbox, files the app may not read also look absent.
