@@ -192,8 +192,6 @@ final class WallpaperStore: ImageRepositoryHost {
     @ObservationIgnored private var generation = 0
     /// The last folder change's moving of the wallpapers (tests wait for it).
     @ObservationIgnored private(set) var folderWork: Task<Void, Never>?
-    /// The folders its images come from; they stay readable until it has ended.
-    @ObservationIgnored private var moveSources: [ImageFolder] = []
     @ObservationIgnored private var favoriteDownloads: Task<Void, Never>?
     /// Tests: runs once a dimming switch has made its variants, before it records them.
     @ObservationIgnored var beforeDimmingBookkeeping: (() async -> Void)?
@@ -613,10 +611,20 @@ final class WallpaperStore: ImageRepositoryHost {
         }
     }
 
+    /// Bing has the same photo under another id in each region. The version on screen counts first, so that it isn't
+    /// picked again, then one that needs no download, the current region's and a favorite.
+    private func onePerPhoto(_ images: [Wallpaper], downloaded: Set<String> = []) -> [Wallpaper] {
+        Plan.onePerPhoto(images) { image in
+            [isShown(image), downloaded.contains(image.id), image.isFrom(market: market), isFavorite(image)].reduce(0) {
+                $0 * 2 + ($1 ? 1 : 0)
+            }
+        }
+    }
+
     private func updateRecent() {
-        let known = Set(history.map(\.id))
+        let known = Set(history.map(\.photo))
         // Not before the history: after a switch of the feed the gallery starts with its newest image
-        recent = history.isEmpty ? [] : history + older.filter { !known.contains($0.id) }
+        recent = history.isEmpty ? [] : history + onePerPhoto(older).filter { !known.contains($0.photo) }
     }
 
     func select(offset: Int) {
@@ -882,8 +890,8 @@ final class WallpaperStore: ImageRepositoryHost {
     func randomPool(downloaded: [Wallpaper]) -> [Wallpaper] {
         let since = Wallpaper.dayFormat.string(from: Date.now.addingTimeInterval(-30 * 24 * 60 * 60))
         let now = Date.now
-        return Plan.randomPool(downloaded: downloaded, archive: library.archive, source: source, since: since)
-            .filter { $0.isPublished(at: now) }
+        let pool = Plan.randomPool(downloaded: downloaded, archive: library.archive, source: source, since: since)
+        return onePerPhoto(pool.filter { $0.isPublished(at: now) }, downloaded: Set(downloaded.map(\.id)))
     }
 
     private func rotateIfDue(while wanted: @escaping @MainActor () -> Bool = { true }) async {
@@ -934,7 +942,7 @@ final class WallpaperStore: ImageRepositoryHost {
             switch pool {
             case .recent: history
             case .favorites: favorites
-            case .downloaded: library.archive.filter(listing.contains)
+            case .downloaded: onePerPhoto(library.archive.filter(listing.contains))
             }
         let now = Date.now
         let available = pooled.filter { $0.isPublished(at: now) }
@@ -1284,19 +1292,12 @@ final class WallpaperStore: ImageRepositoryHost {
             }
         }
         errorMessage = nil  // it may be about an earlier move
-        let previous = images.useFolder(bookmark)
+        images.useFolder(bookmark)
         let folder = images.current
-        // After several changes in a row some images may not have left an earlier folder yet
-        moveSources.append(previous)
-        let sources = moveSources
         folderWork = Task {
-            defer { if moveSources.last === previous { moveSources = [] } }
-            // Images already downloaded move along without the network, while the old folder is still accessible.
-            // The copies are kept from the cleanup until all are in use
-            var copies: [ImageLease] = []
-            for source in sources.reversed() {
-                copies += await images.copyImages(of: moving.map(\.image) + favorites, from: source)
-            }
+            // Images already downloaded move along without the network. The copies are kept from the cleanup until
+            // all are in use
+            let copies = await images.copyFromEarlierFolders(moving.map(\.image) + favorites)
             defer { withExtendedLifetime(copies) {} }
             if dryRun { return }
             for (image, files) in moving {

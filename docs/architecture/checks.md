@@ -42,7 +42,7 @@ megapixels. The end of a transfer and the caller's wait can come in either order
 |---|---|
 | Launch, hourly schedule, wake, unlock, network back | automatic; forced if there is no history at launch, or an image is outstanding when the network is back |
 | *Refresh now*, *Retry*, *Check for New Images* | forced by the user |
-| Source or region changed | forced; replaces the running check and sets the newest image, if *New image of the day* is on |
+| Source or region changed | forced; replaces the running check. The desktop stays, see below |
 | *New image of the day* switched on | forced; sets the newest image |
 
 *Set Image of the Day* waits for a running check and asks for one only if the feed is overdue. It picks from
@@ -84,6 +84,10 @@ Every check, due or not, also retries lists that couldn't be saved.
 
 **Pauses.** After an attempt, automatic checks wait 10 minutes. Each further failure doubles that, up to
 300 minutes, plus up to 20 % at random. A success, a feed change or a restart resets it. Forced checks ignore it.
+
+**Switching source or region is for trying out.** The first successful check of the new feed marks its newest image as
+handled, so the desktop only changes with the next one. If no daily image was ever set, as on the first launch, it is
+set nevertheless.
 
 **The daily image is handled once.** `autoAppliedID` remembers it, also when a successful choice for all displays
 took its place. A failed attempt leaves it outstanding; retrying doesn't fetch other Spotlight images.

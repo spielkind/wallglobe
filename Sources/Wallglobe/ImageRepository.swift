@@ -99,6 +99,8 @@ final class ImageRepository {
     @ObservationIgnored private let downloads = DownloadPool<ImageLease>()
     @ObservationIgnored private let activity = FileActivity()
     @ObservationIgnored private var stopped = false
+    /// Folders used before that may still have images missing in the current one.
+    @ObservationIgnored private var sources: [ImageFolder] = []
     @ObservationIgnored private var favoriteRecovery: Task<Void, Never>?
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var cleanupAgain = false
@@ -160,16 +162,34 @@ final class ImageRepository {
         return bookmark
     }
 
-    /// Switches to the folder of the bookmark, or to the default one. Returns the previous folder, which
-    /// stays readable while the caller keeps it.
-    func useFolder(_ bookmark: Data?) -> ImageFolder {
+    /// Switches to the folder of the bookmark, or to the default one. The previous one stays readable until its
+    /// images have been copied (`copyFromEarlierFolders`).
+    func useFolder(_ bookmark: Data?) {
         favoriteRecovery?.cancel()
         if let bookmark { prefs.set(bookmark, .folderBookmark) } else { prefs.remove(.folderBookmark) }
         let previous = current
         resolveFolder()
         // Also the same folder chosen again is a change: moving images to an earlier choice stops
         if isCurrent(previous) { current = ImageFolder(folder, access: current.access) }
-        return previous
+        addSource(previous)
+    }
+
+    private func addSource(_ folder: ImageFolder) {
+        sources.removeAll { Self.isSameFolder($0.url, folder.url) }
+        sources.append(folder)
+    }
+
+    /// Copies these images from every folder used before that may still have some of them. A change may have been
+    /// interrupted (another folder chosen, the drive pulled or full): the folders are only let go once all the
+    /// images are there.
+    func copyFromEarlierFolders(_ wallpapers: [Wallpaper]) async -> [ImageLease] {
+        let folder = current, sources = sources
+        var copies: [ImageLease] = []
+        for source in sources.reversed() { copies += await copyImages(of: wallpapers, from: source) }
+        if isCurrent(folder), !Task.isCancelled, await missingImages(of: wallpapers).isEmpty, isCurrent(folder) {
+            self.sources.removeAll { source in sources.contains { $0 === source } }
+        }
+        return copies
     }
 
     /// The custom folder couldn't be opened earlier: tries again (a volume was mounted, the Mac woke up).
@@ -249,14 +269,13 @@ final class ImageRepository {
     func recoverFavorites() { recoverFavorites(from: defaultFolder) }
 
     private func recoverFavorites(from previous: ImageFolder) {
-        guard folderWarning == nil, !Self.isSameFolder(previous.url, folder), let favorites = host?.favorites, !favorites.isEmpty else {
-            return
-        }
+        if !Self.isSameFolder(previous.url, folder) { addSource(previous) }
+        guard folderWarning == nil, !sources.isEmpty, let favorites = host?.favorites, !favorites.isEmpty else { return }
         favoriteRecovery?.cancel()
         let folder = current
         favoriteRecovery = Task {
             guard isCurrent(folder) else { return }
-            await copyImages(of: favorites, from: previous)
+            _ = await copyFromEarlierFolders(favorites)
         }
     }
 

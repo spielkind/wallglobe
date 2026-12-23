@@ -6,6 +6,21 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-23
+
+### Added
+- Source and region can be switched in the gallery, on the picture next to the date.
+
+### Changed
+- Switching the source or region no longer changes the wallpaper right away. The gallery shows the new
+  images; the wallpaper changes with the next new one, or when you set one.
+
+### Fixed
+- A photo downloaded for several Bing regions appears once when browsing back, in rotation through the
+  downloaded images and in *Random Wallpaper*.
+- Favorites follow to the new image folder even if the change was interrupted because the drive was
+  pulled or full.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added
@@ -403,7 +418,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/spielkind/wallglobe/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/spielkind/wallglobe/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/spielkind/wallglobe/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/spielkind/wallglobe/compare/v0.7.0...v0.7.1

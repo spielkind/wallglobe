@@ -437,6 +437,8 @@ struct SettingsView: View {
                     Text(verbatim: Self.marketName($0))
                 }
                 .explained("Bing shows different images, titles and descriptions per country.")
+                Text("Applies from the next new image. To see the images and set one now, open the gallery.")
+                    .font(.caption).foregroundStyle(.secondary)
                 if store.source == .bing {
                     Toggle("Download in 4K (UHD)", isOn: $store.uhd)
                         .toggleStyle(.switch)

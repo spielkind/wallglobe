@@ -631,6 +631,17 @@ nonisolated enum Plan {
         return downloaded + archive.filter { $0.source == source && $0.day >= day && !known.contains($0.id) }
     }
 
+    /// Every photo once, at the place of its first version; the version is the one with the highest `rank`.
+    static func onePerPhoto(_ images: [Wallpaper], rank: (Wallpaper) -> Int) -> [Wallpaper] {
+        var photos: [String] = [], best: [String: (image: Wallpaper, rank: Int)] = [:]
+        for image in images {
+            let rank = rank(image)
+            if best[image.photo] == nil { photos.append(image.photo) }
+            if best[image.photo].map({ rank > $0.rank }) ?? true { best[image.photo] = (image, rank) }
+        }
+        return photos.compactMap { best[$0]?.image }
+    }
+
     /// The daily image on the main display, the days before on the others.
     static func daily(_ history: [Wallpaper], count: Int) -> [Wallpaper] {
         guard !history.isEmpty else { return [] }

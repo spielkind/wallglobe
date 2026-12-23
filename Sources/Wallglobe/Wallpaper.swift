@@ -135,6 +135,13 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
         return f
     }()
 
+    /// What two images have in common if they are the same photo. Only Bing's names tell: a Spotlight image without a
+    /// title shares its name with others.
+    var photo: String { source == .bing ? "\(source.rawValue) \(day) \(name)" : id }
+
+    /// Bing's ids name the region: `bing-OHR.TempleApollo_DE-DE5931597426`.
+    func isFrom(market: String) -> Bool { id.contains("_\(market.uppercased())") }
+
     static func slug(_ text: String) -> String {
         let s = String(text.unicodeScalars.filter { $0.isASCII && CharacterSet.alphanumerics.contains($0) })
         return s.isEmpty ? "image" : String(s.prefix(60))

@@ -1327,6 +1327,38 @@ extension TestSandbox {
         #expect(store.prefs.string(.appliedPath) == sandbox.file(a).path)
     }
 
+    /// From one chosen folder to another, whose drive is pulled while the favorites are copied, and is back later.
+    @Test func favoritesFollowAfterAnInterruptedFolderChange() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let old = sandbox.directory.appending(path: "Old", directoryHint: .isDirectory)
+        let disk = sandbox.directory.appending(path: "Disk", directoryHint: .isDirectory)
+        let new = disk.appending(path: "New", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: new, withIntermediateDirectories: true)
+        sandbox.defaults.set(try bookmark(old), forKey: "folderBookmark")
+        let favorite = sample("favorite"), service = ScriptedService(feed: [])
+        let store = sandbox.store(client: service)
+        store.startWork()
+        try #require(await store.addFavorite(favorite))
+        service.failDownload(of: favorite, with: URLError(.notConnectedToInternet))
+        let gate = Gate()
+        defer { gate.open() }
+        sandbox.system.panelAnswer = new
+        await FileTestSeams.$beforeCachedImageCheck.withValue({ await gate.wait() }) { await store.chooseFolder() }
+        try #require(await eventually { gate.isWaiting })
+        sandbox.system.workspace.post(
+            name: NSWorkspace.didUnmountNotification, object: nil, userInfo: [NSWorkspace.volumeURLUserInfoKey: disk])
+        gate.open()
+        await store.folderWork?.value
+        let copy = new.appending(path: favorite.fileName(uhd: true))
+        try #require(store.folderWarning != nil && Desktop.isMissing(copy))
+        #expect(sandbox.system.folderAccess.open(old) == 1, "still readable")
+
+        sandbox.system.post(NSWorkspace.didMountNotification)
+        #expect(await eventually { !Desktop.isMissing(copy) })
+        #expect(await eventually { sandbox.system.folderAccess.open(old) == 0 }, "let go once everything is there")
+    }
+
     @Test func whyAnImageCouldntMoveStaysVisible() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -1892,6 +1924,39 @@ extension TestSandbox {
         await store.olderTask?.value
         #expect(store.gallery.map(\.id) == [next.id, new.id, older.id, oldest.id] && store.current?.id == older.id)
         #expect(service.downloads.count - downloads <= 1, "at most the image of the day")
+    }
+
+    /// Bing's ids differ per region for the same photo; its Spotlight counterpart is another image.
+    @Test func aPhotoOfSeveralRegionsIsShownOnce() async throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        func image(_ name: String, _ market: String, day: String = "2026-11-01", source: Source = .bing) -> Wallpaper {
+            let url = URL(string: "https://www.bing.com/th?id=OHR.\(name)_\(market)1_UHD.jpg")!
+            return Wallpaper(
+                source: source, id: "\(source.rawValue)-OHR.\(name)_\(market)1", name: name, title: market, caption: "", credit: nil,
+                infoURL: nil, day: day, uhdURL: url, hdURL: url, thumbnailURL: nil)
+        }
+        let new = image("New", "DE-DE", day: "2026-12-10")
+        let older = [
+            image("New", "EN-US", day: "2026-12-10"), image("Temple", "EN-US"), image("Temple", "DE-DE"), image("Temple", "FR-FR"),
+            image("Temple", "EN-US", day: "2026-10-01"), image("Deer", "FR-FR", day: "2026-09-02"),
+            image("Deer", "EN-US", day: "2026-09-02"),
+        ]
+        let store = sandbox.store(feed: [new])
+        await store.refreshAndWait(force: true)
+        for image in [new] + older { try #require(await store.ensureDownloaded(image) != nil) }
+        #expect(await store.setFavorite(older[6], true))
+        store.library.archive = [new] + older
+        store.menuOpened()
+        await store.olderTask?.value
+        let expected = [new.id, older[2].id, older[4].id, older[6].id]
+        #expect(store.gallery.map(\.id) == expected, "the current region's version, else the favorite")
+        #expect(await store.pool(.downloaded).map(\.id) == expected)
+        #expect(store.randomPool(downloaded: older).filter { $0.name == "Temple" && $0.day == "2026-11-01" }.map(\.id) == [older[2].id])
+        #expect(store.favorites.map(\.id) == [older[6].id])
+
+        let lakes = ["1", "2"].map { image("image", $0, source: .spotlight) }
+        #expect(Plan.onePerPhoto(lakes) { _ in 0 } == lakes, "Spotlight images without a title share their name")
     }
 
     @Test func anotherFolderHasItsOwnOlderImages() async throws {
