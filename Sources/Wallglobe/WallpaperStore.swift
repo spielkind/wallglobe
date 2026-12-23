@@ -132,10 +132,9 @@ final class WallpaperStore: ImageRepositoryHost {
     /// Bumped when the login item may have changed in System Settings.
     private(set) var loginItemCheck = 0
     var storageRevision: Int { images.storageRevision }
-    private var fetching = false
     private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var startupTask: Task<Void, Never>?
-    var refreshing: Bool { fetching || historyTask != nil }
+    var refreshing: Bool { refreshQueue.isWorking || historyTask != nil }
     private(set) var lastSuccessfulCheck: Date?
     @ObservationIgnored private var shareSequence = 0
     @ObservationIgnored private var preparingSave: Task<Void, Never>?
@@ -188,7 +187,7 @@ final class WallpaperStore: ImageRepositoryHost {
     private let events: SystemEvents
     var sessionActive: Bool { !stopped && events.session == .active }
     @ObservationIgnored private var applyArbiter = ApplyArbiter()
-    @ObservationIgnored private var refreshQueue = RefreshQueue()
+    private var refreshQueue = RefreshQueue()
     @ObservationIgnored private var backoff = FeedBackoff()
 
     /// Bumped when source or region change, so that work for the old feed is dropped.
@@ -330,7 +329,6 @@ final class WallpaperStore: ImageRepositoryHost {
         startupTask?.cancel()
         preparingSave?.cancel()
         refreshQueue.cancel()
-        fetching = false
         favoriteDownloads?.cancel()
         folderWork?.cancel()
         images.stop()
@@ -384,9 +382,8 @@ final class WallpaperStore: ImageRepositoryHost {
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
         images.cancelAutomaticDownloads()
-        if case .cancelled(let userRequest) = refreshQueue.pause(sessionInactive: events.session == .inactive) {
-            fetching = false
-            if let userRequest { enqueue(userRequest) }
+        if case .cancelled(let userRequest) = refreshQueue.pause(sessionInactive: events.session == .inactive), let userRequest {
+            enqueue(userRequest)
         }
     }
 
@@ -472,8 +469,7 @@ final class WallpaperStore: ImageRepositoryHost {
         if step == .nothing { return }
         let previousAttempt = prefs.date(.lastAttempt)
         prefs.set(now, .lastAttempt)
-        fetching = true
-        defer { if refreshQueue.isCurrent(request) { fetching = false } }
+        refreshQueue.beginWork(request)
         if step == .setImage {
             await applyDailyIfNeeded(request, generation: generation)
             return
@@ -550,7 +546,6 @@ final class WallpaperStore: ImageRepositoryHost {
         refreshQueue.cancel()
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
-        fetching = false
         backoff = FeedBackoff()
         prefs.remove(.lastCheck)
         prefs.remove(.checkedImageID)

@@ -62,24 +62,44 @@ struct RefreshQueue {
         case cancelled(resume: Request?)
     }
 
-    private var active: Request?
+    private enum Phase {
+        case idle
+        /// The check waits for the stored lists and decides whether anything is due.
+        case deciding(Request)
+        /// It fetches the feed or sets the image.
+        case working(Request)
+    }
+
+    private var phase = Phase.idle
+    private var active: Request? {
+        switch phase {
+        case .idle: nil
+        case .deciding(let request), .working(let request): request
+        }
+    }
     private var pending: Request?
     private var networkReturned: Bool?
     var currentTask: Task<Void, Never>? { active?.task }
     var isRunning: Bool { active != nil }
+    var isWorking: Bool { if case .working = phase { true } else { false } }
     func isCurrent(_ request: Request) -> Bool { active === request }
 
     /// Only the first request starts work. Subsequent requests get the handle they actually joined.
     @discardableResult
     mutating func enqueue(_ request: Request, start: () -> Task<Void, Never>) -> Request {
         if active == nil {
-            active = request
+            phase = .deciding(request)
             request.attach(start())
             return request
         }
         if let pending, pending.join(request) { return pending }
         pending = request
         return request
+    }
+
+    /// Something is due. A check replaced meanwhile can't mark its successor.
+    mutating func beginWork(_ request: Request) {
+        if isCurrent(request) { phase = .working(request) }
     }
 
     /// The check in flight may still fail for lack of network. Keep the most usable return event.
@@ -91,7 +111,7 @@ struct RefreshQueue {
 
     mutating func finish(_ request: Request) -> FollowUp {
         guard isCurrent(request) else { return .superseded }
-        active = nil
+        phase = .idle
         let next = pending
         pending = nil
         if let next, next.wanted { return .refresh(next) }
@@ -113,7 +133,7 @@ struct RefreshQueue {
 
     mutating func cancel() {
         active?.task?.cancel()
-        active = nil
+        phase = .idle
         pending = nil
         networkReturned = nil
     }
