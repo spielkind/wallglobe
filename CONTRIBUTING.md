@@ -122,8 +122,11 @@ xcrun llvm-cov report "$(find .build -path '*.xctest/Contents/MacOS/*' -type f -
 
 ## Static analysis
 
-Besides the pre-commit checks and CodeQL:
+Besides the pre-commit checks:
 
+- **CodeQL** (`.github/workflows/codeql.yml`) analyzes the workflows on every pull request. The Swift analysis
+  needs a macOS runner for about 20 minutes, so it runs weekly and by hand, not on pull requests:
+  `gh workflow run codeql.yml` (add `--ref <branch>` for a branch).
 - **Periphery** (unused code) runs in CI on the index the test build wrote, configured in `.periphery.yml`; a
   declaration only the system uses (e.g. an App Intent's `description`) gets a `// periphery:ignore - <why>`.
   Locally, with the [release binary](https://github.com/peripheryapp/periphery/releases) after `swift test`:
@@ -188,6 +191,9 @@ an exFAT or FAT USB stick – in an isolated test account. With *Always* selecte
 that was never set and is no longer in any feed history. Remove its star and preview *Only current images*.
 Check that applying that rule removes the candidate, not a favorite, a file on screen, one of the last
 16 applied paths, or a file of your own with a Wallglobe name. Don't use personal files as test data.
+
+Also analyze the Swift code of the release: run `gh workflow run codeql.yml` once the release pull request is
+merged and look at the code scanning alerts when it is done. The release workflow doesn't check this.
 
 The tag must be signed (`git tag -s`) and point to the merged commit on `main`; GitHub has to show
 it as *Verified*. Release tags are protected by a ruleset: only the maintainer can create them, and

@@ -154,7 +154,7 @@ Wallglobe yourself from source (see the README).
   (a pinned, checksum-verified release, whole history); workflows are checked with
   [zizmor](https://github.com/zizmorcore/zizmor) and actionlint.
 - GitHub secret scanning with push protection, Dependabot alerts and security updates and CodeQL
-  code scanning (Swift and GitHub Actions) are enabled.
+  code scanning are enabled: GitHub Actions on every change, Swift weekly and before a release.
 - `main` changes through pull requests with passing checks and signed commits; release tags must be
   signed, can only be created by the maintainer and can't be moved or deleted. As repository admin,
   the maintainer can bypass these rules.
