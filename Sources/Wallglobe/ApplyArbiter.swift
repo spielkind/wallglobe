@@ -27,9 +27,6 @@ struct ApplyArbiter {
             self.generation = generation
         }
 
-        /// Folder moves are serialized, even when they have to move screens individually.
-        fileprivate var scope: Target { reason == .folderMove ? .allScreens : target }
-
         /// Cancel this request's wait, not the underlying transfer shared with other callers.
         func waitForFile<File: Sendable>(_ load: @escaping @MainActor () async -> File?) async -> File? {
             let task = Task { await load() }
@@ -87,18 +84,18 @@ struct ApplyArbiter {
     mutating func begin(_ target: Target, reason: Reason, generation: Int) -> Request {
         checkpoint.sequence += 1
         let request = Request(target: target, reason: reason, sequence: checkpoint.sequence, generation: generation)
-        if request.scope == .allScreens {
+        if request.target == .allScreens {
             discardAll()
         } else {
             discard(.allScreens)
-            discard(request.scope)
+            discard(request.target)
         }
-        active[request.scope] = request
+        active[request.target] = request
         return request
     }
 
     func isCurrent(_ request: Request, generation: Int, session: DesktopSession, autoChange: Bool, rotationEnabled: Bool) -> Bool {
-        guard session != .inactive, active[request.scope] === request else { return false }
+        guard session != .inactive, active[request.target] === request else { return false }
         switch request.reason {
         case .user, .folderMove: return true
         case .daily: return session == .active && autoChange && request.generation == generation
@@ -116,7 +113,7 @@ struct ApplyArbiter {
     }
 
     mutating func finish(_ request: Request) {
-        if active[request.scope] === request { active[request.scope] = nil }
+        if active[request.target] === request { active[request.target] = nil }
     }
 
     mutating func invalidateAll() {
@@ -124,8 +121,8 @@ struct ApplyArbiter {
         discardAll()
     }
 
-    private mutating func discard(_ scope: Target) {
-        active.removeValue(forKey: scope)?.cancelWait?()
+    private mutating func discard(_ target: Target) {
+        active.removeValue(forKey: target)?.cancelWait?()
     }
 
     private mutating func discardAll() {
