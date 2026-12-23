@@ -1526,7 +1526,6 @@ extension WallpaperStore {
         try await images.writeOwned(file, make)
     }
 
-    func cleanUp() { images.cleanUp() }
     func cleanUpAndWait() async { await images.cleanUpAndWait() }
 }
 
