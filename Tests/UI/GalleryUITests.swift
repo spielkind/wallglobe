@@ -23,6 +23,25 @@ final class GalleryUITests: XCTestCase {
         XCTAssertTrue(older.waitForExistence(timeout: 5))
         app.typeKey(.rightArrow, modifierFlags: [])
         XCTAssertTrue(recent.waitForExistence(timeout: 5))
+
+        // Back past the end of the feed (2 images), through the 10 downloaded ones, and on to the newest again.
+        XCTAssertTrue(app.staticTexts["1 of 12"].waitForExistence(timeout: 5))
+        app.typeKey(.leftArrow, modifierFlags: [])
+        XCTAssertTrue(older.waitForExistence(timeout: 5))
+        for i in 1...10 {
+            if i.isMultiple(of: 2) { app.buttons["Older image"].click() } else { app.typeKey(.leftArrow, modifierFlags: []) }
+            XCTAssertTrue(app.staticTexts["Archived \(i)"].waitForExistence(timeout: 5))
+        }
+        XCTAssertTrue(app.staticTexts["12 of 12"].exists)
+        XCTAssertFalse(app.buttons["Older image"].isEnabled)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["12 of 12"].waitForNonExistence(timeout: 5))
+        icon.click()
+        XCTAssertTrue(app.staticTexts["Archived 10"].waitForExistence(timeout: 5), "the place is kept")
+        for _ in 1...11 { app.typeKey(.rightArrow, modifierFlags: []) }
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Newer image"].isEnabled)
+
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
 
