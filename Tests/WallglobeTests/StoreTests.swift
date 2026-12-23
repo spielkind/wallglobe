@@ -1297,6 +1297,38 @@ extension TestSandbox {
         #expect(store.errorMessage != nil)
     }
 
+    /// The main display's variant is being made; the side display's image, in no list, waits in the new folder.
+    @Test func theCleanupLeavesCopiesOfAMoveAlone() async throws {
+        let sandbox = TestSandbox(defaults: ["retention": "current", "dimInDarkMode": true])
+        defer { sandbox.remove() }
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        let a = sample("a"), old = sample("old", day: "2026-01-02")
+        let service = ScriptedService(feed: [a], image: try testJPEG())
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        #expect(await store.applyNewest())
+        store.focus(old)
+        store.applyCurrent(onDisplay: try #require(store.displays.last))
+        try #require(await eventually { sandbox.desktop.shown.last == Desktop.dimmedName(old.fileName(uhd: true)) && !store.isApplying })
+        store.library.archive = [a, old]
+        for image in [a, old] { service.failDownload(of: image, with: URLError(.notConnectedToInternet)) }
+        let gate = Gate()
+        defer { gate.open() }
+        sandbox.system.panelAnswer = custom
+        await FileTestSeams.$beforeDimming.withValue({ await gate.wait() }) { await store.chooseFolder() }
+        try #require(await eventually { gate.isWaiting })
+        let copy = custom.appending(path: old.fileName(uhd: true))
+        try #require(!Desktop.isMissing(copy))
+        await store.cleanUpAndWait()
+        #expect(!Desktop.isMissing(copy))
+        gate.open()
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images.values.allSatisfy { ImageRepository.isSameFolder($0.deletingLastPathComponent(), custom) })
+        #expect(store.errorMessage == nil)
+    }
+
     /// From the default folder, whose images count as Wallglobe's also after the change.
     @Test func aDimmingSwitchDuringAMoveDoesntStopIt() async throws {
         let sandbox = TestSandbox()
@@ -1593,7 +1625,8 @@ extension TestSandbox {
 
     @Test(arguments: [true, false])
     func anUnavailableFolderFallsBackAndIsTriedAgainOnMount(restart: Bool) async throws {
-        let sandbox = TestSandbox()
+        // HD: a small test image stored as 4K would count as an old HD copy to replace
+        let sandbox = TestSandbox(defaults: ["uhd": false])
         defer { sandbox.remove() }
         let custom = sandbox.directory.appending(path: "Volume", directoryHint: .isDirectory)
         let data = try bookmark(custom)

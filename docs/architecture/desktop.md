@@ -118,7 +118,8 @@ Dimming and a folder change don't bring a new image, only another file for the s
 (`WallpaperStore.replaceFiles`): wherever the old file is on a display or remembered, the new one takes its place.
 
 That needs no waiting and no order. A picture or image chosen meanwhile is another file, so it stays; a choice that
-fails leaves the old file to be swapped. Displays that are unplugged get the right file when they are back.
+fails leaves the old file to be swapped. For displays that are unplugged the right file is
+remembered; when they are back they get it like any [display that becomes visible](#spaces-and-displays).
 
 ## Dimming in Dark Mode
 
@@ -131,7 +132,8 @@ Switching the option [swaps the files](#swapping-files). Only the last of severa
 
 ## Changing the folder
 
-1. The images in use and the favorites are copied while the old folder is still accessible.
+1. The images in use and the favorites are copied while the old folder is still accessible. The cleanup leaves the copies
+   alone until all are in use.
 2. One image after the other [is swapped](#swapping-files) for its copy.
 3. One that can't be copied is downloaded if that is possible right away. Otherwise it stays where it is, and the menu
    says so.

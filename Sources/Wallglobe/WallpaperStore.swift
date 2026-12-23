@@ -192,6 +192,8 @@ final class WallpaperStore: ImageRepositoryHost {
     @ObservationIgnored private var generation = 0
     /// The last folder change's moving of the wallpapers (tests wait for it).
     @ObservationIgnored private(set) var folderWork: Task<Void, Never>?
+    /// The folders its images come from; they stay readable until it has ended.
+    @ObservationIgnored private var moveSources: [ImageFolder] = []
     @ObservationIgnored private var favoriteDownloads: Task<Void, Never>?
     /// Tests: runs once a dimming switch has made its variants, before it records them.
     @ObservationIgnored var beforeDimmingBookkeeping: (() async -> Void)?
@@ -1277,11 +1279,21 @@ final class WallpaperStore: ImageRepositoryHost {
                 moving.append((image, Set(files)))
             }
         }
+        errorMessage = nil  // it may be about an earlier move
         let previous = images.useFolder(bookmark)
         let folder = images.current
+        // After several changes in a row some images may not have left an earlier folder yet
+        moveSources.append(previous)
+        let sources = moveSources
         folderWork = Task {
-            // Images already downloaded move along without the network, while the old folder is still accessible
-            await images.copyImages(of: moving.map(\.image) + favorites, from: previous)
+            defer { if moveSources.last === previous { moveSources = [] } }
+            // Images already downloaded move along without the network, while the old folder is still accessible.
+            // The copies are kept from the cleanup until all are in use
+            var copies: [ImageLease] = []
+            for source in sources.reversed() {
+                copies += await images.copyImages(of: moving.map(\.image) + favorites, from: source)
+            }
+            defer { withExtendedLifetime(copies) {} }
             if dryRun { return }
             for (image, files) in moving {
                 // Another folder chosen meanwhile moves the images itself

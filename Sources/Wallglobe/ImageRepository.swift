@@ -260,14 +260,18 @@ final class ImageRepository {
         }
     }
 
-    /// Copies Wallglobe's files of these images (both sizes) from a folder into the current one.
-    func copyImages(of wallpapers: [Wallpaper], from old: ImageFolder) async {
+    /// Copies Wallglobe's files of these images (both sizes) from a folder into the current one. The cleanup
+    /// leaves the copies alone while the caller keeps what is returned.
+    @discardableResult
+    func copyImages(of wallpapers: [Wallpaper], from old: ImageFolder) async -> [ImageLease] {
         let folder = current
-        guard old.url.standardizedFileURL != folder.url.standardizedFileURL else { return }
+        guard old.url.standardizedFileURL != folder.url.standardizedFileURL else { return [] }
+        var copies: [ImageLease] = []
         defer { withExtendedLifetime((old, folder)) {} }
         for name in Set(wallpapers.flatMap(\.fileNames)) {
-            guard !Task.isCancelled, !stopped, Self.isSameFolder(folder.url, self.folder) else { return }
+            guard !Task.isCancelled, !stopped, Self.isSameFolder(folder.url, self.folder) else { break }
             let source = old.url.appending(path: name), target = folder.url.appending(path: name)
+            copies.append(lease(target, in: folder))
             // Checked and read off the main actor (either folder may be on a network drive), reserved meanwhile
             let data = await activity.withReservation([source, target]) {
                 await ImageFileChecks.fileStates([source, target], owned: ownedFiles.files) == [.usable, .missing]
@@ -278,6 +282,7 @@ final class ImageRepository {
                 _ = try await writeOwned(target) { try await Desktop.writePartial(data, for: target) }
             } catch { log.error("Copying to the new folder failed: \((error as NSError).code, privacy: .public)") }
         }
+        return copies
     }
 
     // MARK: Images for the desktop
@@ -297,10 +302,13 @@ final class ImageRepository {
         wanted: @MainActor () -> Bool
     ) async -> [DesktopImage?]? {
         var previous: ImageFolder?
+        // Kept from the cleanup until the images found in the new folder have leases of their own
+        var copies: [ImageLease] = []
+        defer { withExtendedLifetime(copies) {} }
         while true {
             let folder = current
             if let previous {
-                await copyImages(of: wallpapers, from: previous)
+                copies = await copyImages(of: wallpapers, from: previous)
                 guard wanted() else { return nil }
             }
             previous = folder
