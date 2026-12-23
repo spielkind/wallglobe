@@ -6,11 +6,14 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- Browsing back in *Recent* no longer ends with the feed: the images of the chosen source that are
+  already in the image folder follow, newest first, also offline.
+
 ### Changed
 - Internal: the image folder, downloads, dimmed variants and the cleanup now have a single owner
   (`ImageRepository`), and the desktop is changed in one place only (`DesktopReconciler`). A file in use
-  keeps its folder accessible and is safe from the cleanup. No changes to the interface, settings or
-  stored file formats.
+  keeps its folder accessible and is safe from the cleanup. No changes to settings or stored file formats.
 
 ### Fixed
 - Changing the image folder: setting an image on one display, unplugging a display or switching *Dim in

@@ -98,8 +98,16 @@ final class WallpaperStore: ImageRepositoryHost {
     // MARK: State
 
     private(set) var history: [Wallpaper] = [] {
-        didSet { images.storageChanged() }
+        didSet {
+            images.storageChanged()
+            updateRecent()
+            findOlderImages()
+        }
     }
+    /// The history and, further back, the downloaded images of this source that the feed no longer has.
+    private(set) var recent: [Wallpaper] = []
+    @ObservationIgnored private var older: [Wallpaper] = []
+    @ObservationIgnored private(set) var olderTask: Task<Void, Never>?
     private(set) var favorites: [Wallpaper] = [] {
         didSet { images.storageChanged() }
     }
@@ -150,7 +158,7 @@ final class WallpaperStore: ImageRepositoryHost {
     }
     var index: Int { galleryState.index }
     var outside: Wallpaper? { galleryState.outside }
-    var gallery: [Wallpaper] { galleryState.items(history: history, favorites: favorites) }
+    var gallery: [Wallpaper] { galleryState.items(history: recent, favorites: favorites) }
     var current: Wallpaper? { galleryState.current(in: gallery) }
     var canShowOlder: Bool { galleryState.canShowOlder(in: gallery) }
     var canShowNewer: Bool { galleryState.canShowNewer }
@@ -281,9 +289,10 @@ final class WallpaperStore: ImageRepositoryHost {
             guard !stopped else { return }
             // Images seen before the archive existed keep their titles.
             library.addToArchive((stored ?? []) + favorites)
+            findOlderImages()
             if generation == self.generation {
                 applied = prefs.string(.appliedID).flatMap(wallpaper(withID:))
-                galleryState.restore(applied?.id, in: history, ifUnchangedSince: navigation)
+                galleryState.restore(applied?.id, in: recent, ifUnchangedSince: navigation)
                 updateShownWallpapers()
             }
             startupTask = nil
@@ -312,6 +321,7 @@ final class WallpaperStore: ImageRepositoryHost {
         events.stop()
         historyTask?.cancel()
         historyTask = nil
+        olderTask?.cancel()
         startupTask?.cancel()
         preparingSave?.cancel()
         refreshQueue.cancel()
@@ -482,10 +492,10 @@ final class WallpaperStore: ImageRepositoryHost {
                 library.saveHistory(history, source: source, market: market)
                 library.addToArchive(history)
             }
-            previewCache.prune(history: history, favorites: favorites)
+            previewCache.prune(history: recent, favorites: favorites)
             errorMessage = nil
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
-            galleryState.selectRecent(selectedID, in: history)
+            galleryState.selectRecent(selectedID, in: recent)
             await applyDailyIfNeeded(request, generation: generation)
             if !Task.isCancelled, generation == self.generation, changed || retention != .always { images.cleanUp() }
         } catch {
@@ -515,7 +525,7 @@ final class WallpaperStore: ImageRepositoryHost {
         guard generation == self.generation, !Task.isCancelled, outcome == .applied else { return }
         prefs.set(newest.id, .autoAppliedID)
         prefs.set(Date.now, .lastRotation)
-        galleryState.selectRecent(newest.id, in: history)
+        galleryState.selectRecent(newest.id, in: recent)
     }
 
     /// What is due at `now`, with the settings and records of this moment.
@@ -537,14 +547,15 @@ final class WallpaperStore: ImageRepositoryHost {
         prefs.remove(.checkedImageID)
         lastSuccessfulCheck = prefs.checked(source, market)
         prefs.remove(.lastAttempt)
+        older = []
         history = []
         loadHistory()
         // The previous feed's history is no longer in memory to be saved again (it is fetched again when chosen)
         unsavedLists = unsavedLists.filter {
             [Library.favoritesName, Library.archiveName, OwnedFiles.fileName, Library.historyName(source, market)].contains($0)
         }
-        galleryState.selectRecent(nil, in: history)
-        previewCache.prune(history: history, favorites: favorites)
+        galleryState.selectRecent(nil, in: recent)
+        previewCache.prune(history: recent, favorites: favorites)
         refresh(force: true, applyNewest: true)
     }
 
@@ -580,13 +591,35 @@ final class WallpaperStore: ImageRepositoryHost {
 
     // MARK: Gallery
 
+    /// Looks in the folder which images of the archive can be browsed offline. The selection stays.
+    private func findOlderImages() {
+        guard !stopped else { return }
+        olderTask?.cancel()
+        olderTask = Task { [source] in
+            let listing = await images.listing(), now = Date.now
+            guard !Task.isCancelled, images.isCurrent(listing.folder) else { return }
+            let found = library.archive.filter { $0.source == source && $0.isPublished(at: now) && listing.contains($0) }
+            guard found != older else { return }
+            let selected = outside == nil ? current?.id : nil
+            older = found
+            updateRecent()
+            if let selected { galleryState.selectRecent(selected, in: recent) }
+        }
+    }
+
+    private func updateRecent() {
+        let known = Set(history.map(\.id))
+        // Not before the history: after a switch of the feed the gallery starts with its newest image
+        recent = history.isEmpty ? [] : history + older.filter { !known.contains($0.id) }
+    }
+
     func select(offset: Int) {
         galleryState.select(offset: offset, in: gallery)
     }
 
     /// Shows an image in the gallery: in the list it belongs to, or on its own if it is in none.
     func focus(_ wallpaper: Wallpaper) {
-        galleryState.focus(wallpaper, history: history, favorites: favorites)
+        galleryState.focus(wallpaper, history: recent, favorites: favorites)
     }
 
     /// Whether the image is on every screen right now (it may have been changed in System Settings).
@@ -629,6 +662,7 @@ final class WallpaperStore: ImageRepositoryHost {
         checkLoginItem()
         updateDisplays()
         updateShownWallpapers()
+        findOlderImages()
     }
 
     /// The login item may have been approved or removed in System Settings: read it again.
@@ -715,7 +749,7 @@ final class WallpaperStore: ImageRepositoryHost {
     private func installFavorites(_ stored: [Wallpaper]) {
         favorites = stored
         galleryState.updateFavorites(favorites)
-        previewCache.prune(history: history, favorites: favorites)
+        previewCache.prune(history: recent, favorites: favorites)
     }
 
     @discardableResult
@@ -729,7 +763,7 @@ final class WallpaperStore: ImageRepositoryHost {
             let selected = current?.id
             favorites = updated
             galleryState.updateFavorites(favorites, keeping: selected)
-            previewCache.prune(history: history, favorites: favorites)
+            previewCache.prune(history: recent, favorites: favorites)
             images.cleanUp()
         } else {
             favorites = updated
@@ -1264,6 +1298,7 @@ final class WallpaperStore: ImageRepositoryHost {
                 replaceFiles(Dictionary(uniqueKeysWithValues: files.map { ($0, file.url) }))
             }
             images.cleanUp()
+            findOlderImages()
         }
     }
 
