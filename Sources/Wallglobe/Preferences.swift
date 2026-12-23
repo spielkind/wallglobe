@@ -48,7 +48,13 @@ struct Preferences {
         return policy
     }
 
-    var desktopIntent: DesktopIntent { DesktopIntent(fallback: string(.appliedPath), displays: screenFiles) }
+    var desktopIntent: DesktopIntent {
+        get { DesktopIntent(fallback: string(.appliedPath), displays: screenFiles) }
+        nonmutating set {
+            if let fallback = newValue.fallback { set(fallback, .appliedPath) }
+            screenFiles = newValue.displays
+        }
+    }
     /// Per-display wallpapers: display UUID → path. Displays without an entry show `appliedPath`.
     var screenFiles: [String: String] {
         get { dictionary(.screenFiles) }

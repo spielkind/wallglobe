@@ -426,7 +426,8 @@ shows, and `DesktopReconciler.Trigger` whether it may be replaced:
 | Space or display became visible | replace | replace | keep | keep |
 | *Dim in Dark Mode* switched | swap for its variant | swap if it was Wallglobe's | keep | keep |
 
-Folder moves, rotation, the daily image and manual choices also set the desktop through the reconciler, but
+Switching dimming also swaps the files in the intent (`swapVariants`), so that Spaces shown later get the
+right variant. Folder moves, rotation, the daily image and manual choices also set the desktop through the reconciler, but
 still decide in `WallpaperStore` what they replace.
 
 For a Space or display that became visible:

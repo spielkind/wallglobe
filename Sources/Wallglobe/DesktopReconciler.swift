@@ -19,7 +19,13 @@ struct DesktopIntent: Equatable {
     /// Display key → file.
     var displays: [String: String]
 
+    var files: Set<String> { Set(displays.values).union([fallback].compactMap { $0 }) }
+
     func file(for screen: DesktopScreen) -> URL? { (displays[screen.key] ?? fallback).map { URL(filePath: $0) } }
+
+    func replacing(_ replacement: (String) -> String?) -> DesktopIntent {
+        DesktopIntent(fallback: fallback.map { replacement($0) ?? $0 }, displays: displays.mapValues { replacement($0) ?? $0 })
+    }
 }
 
 /// The only place that changes the desktop, and the rules for what may be replaced.
@@ -58,6 +64,33 @@ struct DesktopReconciler {
             // Only Wallglobe's own images in its folders – the stored paths could have been edited
             return intent.file(for: screen).flatMap { checks.managed.contains($0) ? $0 : nil }
         }
+    }
+
+    /// Swaps Wallglobe's images for their (un)dimmed variant, on the desktop and in the intent. `wanted` is asked
+    /// once the variants are ready. `record` gets the new intent and the files put on the desktop, before the
+    /// desktop changes. Returns the first error of a screen.
+    func swapVariants(
+        of intent: () -> DesktopIntent, from images: ImageRepository, dimmed: @MainActor () -> Bool, wanted: () async -> Bool,
+        record: (DesktopIntent, [String]) -> Void
+    ) async -> Error? {
+        var shown: [URL: ImageLease] = [:]
+        var intended: [String: ImageLease] = [:]
+        repeat {
+            (shown, intended) = ([:], [:])
+            let ownFolders = images.ownFolders
+            // What the screens show now – the Space may have changed since the menu was opened
+            for case let url? in Desktop.shownWallpapers(on: desktop)
+            where Trigger.dimming.mayReplace(Desktop.kind(of: url, ownFolders: ownFolders)) {
+                shown[url] = await images.counterpart(of: url, dimmed: dimmed)
+            }
+            for path in intent().files { intended[path] = await images.counterpart(of: URL(filePath: path), dimmed: dimmed) }
+            guard await wanted() else { return nil }
+            // Another folder is in use by now: looked at again there
+        } while !shown.values.allSatisfy(images.isCurrent) || !intended.values.allSatisfy(images.isCurrent)
+        // Swapped in what is intended now: an image set meanwhile (on one display, say) already has the right
+        // variant and stays as it is recorded
+        record(intent().replacing { intended[$0]?.url.path }, shown.values.map(\.url.path))
+        return set { screen in desktop.imageURL(for: screen).flatMap { shown[$0.standardizedFileURL]?.url } }.error
     }
 
     /// Sets an image per screen (`nil`: leave the screen alone). Keeps going if one screen fails, and tells

@@ -27,9 +27,11 @@ import Testing
     }
 
     /// Two screens showing the macOS default, and an image of Wallglobe's meant for both.
-    private func newSpace(_ sandbox: TestSandbox) async throws -> (store: WallpaperStore, image: URL, vacant: URL) {
+    private func newSpace(_ sandbox: TestSandbox, image data: Data = Data("image".utf8)) async throws -> (
+        store: WallpaperStore, image: URL, vacant: URL
+    ) {
         sandbox.desktop.setScreens(["Main", "Side"])
-        let store = sandbox.store()
+        let store = sandbox.store(image: data)
         await store.waitForLibrary()
         let image = try #require(await store.images.image(sample("a"))).url
         let vacant = URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic")
@@ -70,5 +72,28 @@ import Testing
         await DesktopReconciler(desktop: sandbox.desktop)
             .showOnNewlyVisible(DesktopIntent(fallback: image.path, displays: ["display-1": edited.path]), from: store.images) { true }
         #expect(sandbox.desktop.images == ["display-0": image, "display-1": vacant])
+    }
+
+    /// The user picks a picture in System Settings, and another image is recorded, while the variant is made.
+    @Test func swappingVariantsKeepsWhatChangedMeanwhile() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let (store, image, _) = try await newSpace(sandbox, image: try testJPEG())
+        let mine = sandbox.directory.appending(path: "holiday.jpg")
+        try Data("mine".utf8).write(to: mine)
+        sandbox.desktop.images = ["display-0": image, "display-1": image]
+        var intent = DesktopIntent(fallback: image.path, displays: ["display-1": image.path])
+        let error = await DesktopReconciler(desktop: sandbox.desktop)
+            .swapVariants(of: { intent }, from: store.images, dimmed: { true }) {
+                sandbox.desktop.images["display-1"] = mine
+                intent.displays["display-1"] = "/newer.jpg"
+                return true
+            } record: { new, _ in
+                intent = new
+            }
+        let dimmed = image.deletingLastPathComponent().appending(path: Desktop.dimmedName(image.lastPathComponent))
+        #expect(error == nil)
+        #expect(sandbox.desktop.images == ["display-0": dimmed, "display-1": mine])
+        #expect(intent == DesktopIntent(fallback: dimmed.path, displays: ["display-1": "/newer.jpg"]))
     }
 }

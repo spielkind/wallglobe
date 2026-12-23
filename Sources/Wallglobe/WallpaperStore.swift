@@ -1143,10 +1143,14 @@ final class WallpaperStore: ImageRepositoryHost {
             applied = main
             prefs.set(main.id, .appliedID)
         }
-        // Inactive Spaces may still show earlier images; keep the recent ones from being cleaned up
-        let recent = Array(Set(paths.values)) + prefs.strings(.appliedFiles)
+        remember(Array(Set(paths.values)))
+    }
+
+    /// Inactive Spaces may still show earlier images; keeps the recent ones from being cleaned up.
+    private func remember(_ files: [String]) {
         var seen = Set<String>()
-        prefs.set(Array(recent.filter { seen.insert($0).inserted }.prefix(16)), .appliedFiles)
+        let recent = (files + prefs.strings(.appliedFiles)).filter { seen.insert($0).inserted }
+        prefs.set(Array(recent.prefix(16)), .appliedFiles)
     }
 
     private func resumeApplyWaiters() {
@@ -1187,37 +1191,16 @@ final class WallpaperStore: ImageRepositoryHost {
         // below swaps it – whether it succeeds or not. One still downloading makes its variant for the new
         // setting itself
         await noApplyRunning(pastDownload: true)
-        // Old path → its counterpart: what the screens show, and what is remembered as shown
-        var replacements: [URL: ImageLease] = [:]
-        var counterparts: [String: ImageLease] = [:]
-        repeat {
-            (replacements, counterparts) = ([:], [:])
-            let ownFolders = images.ownFolders
-            // What the screens show now – the Space may have changed since the menu was opened
-            for case let shown? in Desktop.shownWallpapers(on: desktop) {
-                guard DesktopReconciler.Trigger.dimming.mayReplace(Desktop.kind(of: shown, ownFolders: ownFolders)) else { continue }
-                replacements[shown] = await images.counterpart(of: shown) { dimInDarkMode }
-            }
-            for path in Set(prefs.screenFiles.values).union([prefs.string(.appliedPath)].compactMap { $0 }) {
-                counterparts[path] = await images.counterpart(of: URL(filePath: path)) { dimInDarkMode }
-            }
+        let error = await reconciler.swapVariants(of: { prefs.desktopIntent }, from: images, dimmed: { dimInDarkMode }) {
             await beforeDimmingBookkeeping?()
             // Switched again while the variants were being made: the newer switch does the job
-            guard revision == dimmingRevision else { return }
-            // Another folder is in use by now: looked at again there
-        } while !replacements.values.allSatisfy(images.isCurrent) || !counterparts.values.allSatisfy(images.isCurrent)
-        // Swapped in what is remembered now: an image set meanwhile (on one display, say) already has the
-        // right variant and stays as it is recorded
-        if let path = prefs.string(.appliedPath), let new = counterparts[path] { prefs.set(new.url.path, .appliedPath) }
-        prefs.screenFiles = prefs.screenFiles.mapValues { counterparts[$0]?.url.path ?? $0 }
-        let result = reconciler.set { [desktop] screen in
-            desktop.imageURL(for: screen).flatMap { replacements[$0.standardizedFileURL]?.url }
+            return revision == dimmingRevision
+        } record: { intent, files in
+            prefs.desktopIntent = intent
+            remember(files)
         }
-        if let error = result.error { report(error, String(localized: "Set wallpaper")) }
-        // Remembered like any other applied image (inactive Spaces may keep showing them)
-        let recent = replacements.values.map(\.url.path) + prefs.strings(.appliedFiles)
-        var seen = Set<String>()
-        prefs.set(Array(recent.filter { seen.insert($0).inserted }.prefix(16)), .appliedFiles)
+        guard revision == dimmingRevision else { return }
+        if let error { report(error, String(localized: "Set wallpaper")) }
         updateShownWallpapers()
         images.cleanUp()
     }
