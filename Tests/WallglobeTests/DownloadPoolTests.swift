@@ -5,7 +5,7 @@ import Testing
 
 @Suite @MainActor struct DownloadPoolTests {
     @Test func aCancelledCallerLeavesImmediatelyWithoutStoppingTheOtherWaiter() async throws {
-        let pool = DownloadPool(), gate = Gate()
+        let pool = DownloadPool<URL>(), gate = Gate()
         defer { gate.open() }
         let file = URL(filePath: "/shared")
         var left = false, joined = false
@@ -30,7 +30,7 @@ import Testing
     }
 
     @Test func onlyMatchingImagesAndSizesJoinAnActiveTransfer() async throws {
-        let pool = DownloadPool(), gate = Gate()
+        let pool = DownloadPool<URL>(), gate = Gate()
         defer { gate.open() }
         let uhd = URL(filePath: "/a-uhd"), hd = URL(filePath: "/a-hd"), other = URL(filePath: "/b-uhd")
         let first = Task {
@@ -57,7 +57,7 @@ import Testing
     }
 
     @Test func theReplacementDoesNotWaitForTheCancelledWorker() async throws {
-        let pool = DownloadPool(), gate = Gate()
+        let pool = DownloadPool<URL>(), gate = Gate()
         defer { gate.open() }
         let expected = URL(filePath: "/user")
         var oldFinished = false, returned = false
@@ -81,7 +81,7 @@ import Testing
     }
 
     @Test func sleepDropsBackgroundWorkWithoutCancellingTheForeground() async throws {
-        let pool = DownloadPool(), background = Gate(), foreground = Gate()
+        let pool = DownloadPool<URL>(), background = Gate(), foreground = Gate()
         defer { background.open(); foreground.open() }
         let file = URL(filePath: "/image")
         let automatic = Task {

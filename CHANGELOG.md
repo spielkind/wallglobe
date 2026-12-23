@@ -13,6 +13,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - A folder chosen on an external drive is no longer replaced by a folder of the same name on another
   drive with the same name. Wallglobe uses `~/Pictures/Wallglobe` until the chosen drive is back.
 
+### Changed
+- Internal: the image folder, downloads, dimmed variants and the cleanup now have a single owner
+  (`ImageRepository`). A file in use keeps its folder accessible and is safe from the cleanup. No changes
+  to the interface, settings or stored file formats.
+
 ## [0.7.1] - 2026-12-22
 
 ### Changed

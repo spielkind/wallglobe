@@ -1,6 +1,6 @@
 import Foundation
 
-/// Coordinates access to canonical paths. The store decides which files are eligible for cleanup.
+/// Coordinates access to canonical paths. `ImageRepository` decides which files are eligible for cleanup.
 final class FileActivity {
     private var reservations: [String: Int] = [:]
     private var writers: [String: Task<Bool, Error>] = [:]
@@ -15,14 +15,17 @@ final class FileActivity {
     func withReservation<Value>(_ files: [URL], _ read: @MainActor () async -> Value) async -> Value {
         await waitForDeletion()
         let paths = files.map(Desktop.canonicalPath)
-        for path in paths { reservations[path, default: 0] += 1 }
-        defer {
-            for path in paths {
-                reservations[path, default: 0] -= 1
-                if reservations[path] == 0 { reservations[path] = nil }
-            }
-        }
+        paths.forEach(reserve)
+        defer { paths.forEach(release) }
         return await read()
+    }
+
+    /// Keeps cleanup from deleting the file until it is released as often as it was reserved.
+    func reserve(_ path: String) { reservations[path, default: 0] += 1 }
+
+    func release(_ path: String) {
+        reservations[path, default: 0] -= 1
+        if reservations[path] == 0 { reservations[path] = nil }
     }
 
     /// Register before waiting. A second writer shares the first result, including a failure.

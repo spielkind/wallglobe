@@ -96,7 +96,7 @@
             Task {
                 await store.refreshAndWait(force: true)
                 if !request.samples.isEmpty, let first = store.history.first {
-                    _ = await store.ensureDownloaded(first)
+                    _ = await store.images.image(first)
                     if let second = store.history.dropFirst().first { _ = await store.addFavorite(second) }
                 }
                 // menu-*.png shows the newest image, menu-2-*.png the next sample and so on

@@ -560,7 +560,7 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let a = sample("a")
         let store = sandbox.store(client: ScriptedService(feed: [a], image: try testJPEG()))
         store.startWork()
-        try #require(WallpaperStore.isSameFolder(store.folder, custom))
+        try #require(ImageRepository.isSameFolder(store.folder, custom))
         let gate = Gate()
         defer { gate.open() }
         let download = Task {
@@ -1178,7 +1178,7 @@ struct VolumeTests {
         let store = sandbox.store()
         defer { store.stop() }
         store.startWork()
-        #expect(WallpaperStore.isSameFolder(store.folder, sandbox.folder), "not the folder on the other drive")
+        #expect(ImageRepository.isSameFolder(store.folder, sandbox.folder), "not the folder on the other drive")
         #expect(store.folderWarning != nil && store.hasCustomFolder, "the choice is kept for when its drive is back")
 
         driveB.detach()
