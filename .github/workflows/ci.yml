@@ -62,7 +62,34 @@ jobs:
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 .
 
+  # Whether a pull request can affect the app at all. Documentation and the website don't need a macOS runner.
+  # Only files that nothing in the build reads are listed (docs/images is used by the UI tests).
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      app: ${{ steps.files.outputs.app }}
+    steps:
+      - id: files
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          # A renamed file counts under its old name, too
+          files=$(gh api --paginate "$FILES" --jq '.[] | .filename, (.previous_filename // empty)')
+          docs='^([^/]+\.md|docs/.*\.md|site/.*|scripts/site-images\.sh|_typos\.toml|lychee\.toml|\.github/workflows/(pages|links|pr-title)\.yml)$'
+          if [[ -n "$files" ]] && ! grep -qvE "$docs" <<< "$files"; then
+            echo "Documentation or website only: no build"
+            echo "app=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Skipped counts as passed for the required check. Every push to main is built (the release relies on it),
+  # and so is a pull request whose files couldn't be read.
   build:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: macos-26
     permissions:
       contents: read
