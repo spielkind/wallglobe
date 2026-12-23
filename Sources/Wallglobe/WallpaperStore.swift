@@ -173,6 +173,8 @@ final class WallpaperStore: ImageRepositoryHost {
     /// The settings suite and folder of a `temporary` store, removed by `removeTemporaryData`.
     @ObservationIgnored private let temporaryData: (suite: String, directory: URL)?
     @ObservationIgnored private var stopped = false
+    /// When the Mac or its screens last went to sleep, or another user took over.
+    @ObservationIgnored private var lastLeft: Date?
 
     @ObservationIgnored let prefs: Preferences
     @ObservationIgnored let library: Library
@@ -367,6 +369,9 @@ final class WallpaperStore: ImageRepositoryHost {
     }
 
     private func pauseAutomaticWork() {
+        lastLeft = .now
+        // What is interrupted here is made up for on waking, also if the pause after an earlier attempt isn't over
+        if refreshQueue.isWorking { prefs.remove(.lastAttempt) }
         applyArbiter.cancelAutomatic()
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
@@ -454,14 +459,13 @@ final class WallpaperStore: ImageRepositoryHost {
         let step = schedule(at: now).step(force: request.force, automatic: request.automatic)
         if step == .nothing { return }
         refreshQueue.beginWork(request)
-        // Only an attempt that ended counts: one interrupted by sleep is made up for on waking, also if the
-        // pause after an earlier one isn't over
-        func attempted(settled: Bool = true) {
-            guard !Task.isCancelled else { return }
-            if settled { prefs.set(now, .lastAttempt) } else { prefs.remove(.lastAttempt) }
+        // Only an attempt that ended counts: one interrupted by sleep is made up for on waking
+        func attempted() {
+            if !Task.isCancelled, sessionActive, lastLeft.map({ $0 < now }) != false { prefs.set(now, .lastAttempt) }
         }
         if step == .setImage {
-            attempted(settled: await applyDailyIfNeeded(request))
+            await applyDailyIfNeeded(request)
+            attempted()
             return
         }
         let source = source, market = market
@@ -493,13 +497,16 @@ final class WallpaperStore: ImageRepositoryHost {
             // daily image was ever set (the first launch)
             if let switched = prefs.date(.feedSwitched) {
                 prefs.remove(.feedSwitched)
+                // Spotlight has no publication times, and its images may be ones it had on an earlier day
+                let sameDay = Calendar.current.isDate(switched, inSameDayAs: checked)
                 if !prefs.handledImages.isEmpty, !wasOutstanding, let newest = schedule().published.first,
-                    newest.wasAvailable(at: switched)
+                    source == .spotlight ? sameDay : newest.isPublished(at: switched)
                 {
                     prefs.handledImages[feed] = newest.id
                 }
             }
-            attempted(settled: await applyDailyIfNeeded(request))
+            await applyDailyIfNeeded(request)
+            attempted()
             if !Task.isCancelled, changed || retention != .always { images.cleanUp() }
         } catch {
             guard !Task.isCancelled, request.wanted, (error as? URLError)?.code != .cancelled else { return }
@@ -511,23 +518,20 @@ final class WallpaperStore: ImageRepositoryHost {
         }
     }
 
-    /// Returns whether that is settled for now; not if the Mac went to sleep meanwhile.
-    private func applyDailyIfNeeded(_ request: RefreshQueue.Request) async -> Bool {
+    private func applyDailyIfNeeded(_ request: RefreshQueue.Request) async {
         let schedule = schedule(), available = schedule.published
-        guard sessionActive else { return false }
-        guard request.wanted, let newest = available.first,
+        guard request.wanted, sessionActive, let newest = available.first,
             schedule.imageIsPending, !applyArbiter.userIsChoosing
-        else { return true }
+        else { return }
         let images = perDisplay ? Plan.daily(available, count: desktop.screens.count) : [newest]
         let change = applyArbiter.begin(.allScreens, reason: .daily, generation: generation)
         defer { applyArbiter.finish(change) }
         let outcome = await apply(images, for: change, unchanged: { request.wanted })
-        guard !Task.isCancelled, outcome == .applied else { return outcome != .invalidated }
+        guard !Task.isCancelled, outcome == .applied else { return }
         dailyImageHandled(newest)
         prefs.set(Date.now, .lastRotation)
         galleryState.showList()
         galleryState.selectRecent(newest.id, in: recent)
-        return true
     }
 
     /// What is due at `now`, with the settings and records of this moment.

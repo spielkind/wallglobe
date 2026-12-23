@@ -698,10 +698,79 @@ extension TestSandbox {
         #expect(sandbox.desktop.changes == 0)
     }
 
-    @Test func spotlightImagesCountFromTheDayAfterASwitch() {
-        let time = Date.now, today = WallpaperClient.today(time)
-        let image = sample("a", day: today, source: .spotlight)
-        #expect(image.wasAvailable(at: time) && !image.wasAvailable(at: time.addingTimeInterval(-26 * 60 * 60)))
+    /// Back in Spotlight without a network. The next day brings an image it had long ago: new for the desktop.
+    @Test(arguments: [false, true])
+    func theFirstSpotlightCheckOnALaterDaySetsItsImage(sameDay: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "source": "spotlight"])
+        defer { sandbox.remove() }
+        let first = spotlightSample("s1", day: WallpaperClient.today()), old = spotlightSample("old", day: "2026-01-02")
+        let service = ScriptedService(feed: [first])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        let shown = sandbox.desktop.shown
+        try #require(shown == [first.fileName(uhd: true)])
+        store.library.addToArchive([old])
+        service.fetchError = URLError(.notConnectedToInternet)
+        store.source = .bing
+        await store.refreshAndWait()
+        store.source = .spotlight
+        await store.refreshAndWait()
+        let yesterday = Date.now.addingTimeInterval(-26 * 60 * 60)
+        if !sameDay {
+            store.prefs.recordCheck(yesterday, source: .spotlight, market: store.market)
+            store.prefs.set(yesterday, .feedSwitched)
+        }
+        service.fetchError = nil
+        service.feed = [spotlightSample("old", day: WallpaperClient.today())]
+        await store.refreshAndWait(force: true)
+        #expect(sandbox.desktop.shown == (sameDay ? shown : [old.fileName(uhd: true)]))
+    }
+
+    /// The network came back during the pause after a failed download; the retry is interrupted by sleep.
+    @Test func aRetryInterruptedBySleepIsMadeUpForOnWaking() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let gate = Gate(), new = sample("new")
+        defer { gate.open() }
+        let service = ScriptedService(feed: [new])
+        service.failDownload(of: new, with: URLError(.timedOut))
+        let store = sandbox.store(client: service)
+        store.startWork()
+        try #require(await eventually { service.downloads == [new.id] && !store.busy && store.prefs.date(.lastAttempt) != nil })
+        service.failDownload(of: new, with: nil)
+        service.backgroundGate = gate
+        sandbox.system.network(satisfied: false, usable: false)
+        sandbox.system.network(satisfied: true, usable: true)
+        try #require(await eventually { service.downloads.count == 2 })
+        sandbox.system.post(NSWorkspace.screensDidSleepNotification)
+        gate.open()
+        try #require(await eventually { !store.busy })
+        try #require(sandbox.desktop.changes == 0)
+        sandbox.system.post(NSWorkspace.screensDidWakeNotification)
+        #expect(await eventually { sandbox.desktop.shown == [new.fileName(uhd: true)] })
+    }
+
+    /// The user's own check fails because the Mac went to sleep, whether that shows before or after waking.
+    @Test(arguments: [false, true])
+    func aFetchThatFailedOverSleepDoesntStartThePause(wakesFirst: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let gate = Gate(), service = ScriptedService(feed: [sample("a")], fetchGate: gate)
+        defer { gate.open() }
+        service.fetchError = URLError(.networkConnectionLost)
+        let store = sandbox.store(client: service)
+        store.startWork()
+        store.refresh(force: true)
+        try #require(await eventually { service.fetches == 1 })
+        service.fetchError = nil
+        sandbox.system.post(NSWorkspace.screensDidSleepNotification)
+        if wakesFirst { sandbox.system.post(NSWorkspace.screensDidWakeNotification) }
+        gate.open()
+        if !wakesFirst {
+            try #require(await eventually { !store.busy })
+            sandbox.system.post(NSWorkspace.screensDidWakeNotification)
+        }
+        #expect(await eventually { sandbox.desktop.shown == [sample("a").fileName(uhd: true)] })
     }
 
     /// Spotlight has other images for every request. Coming back on the same day isn't a reason to set one.
