@@ -336,9 +336,9 @@ sequenceDiagram
         R->>FS: copy what is downloaded to the new folder, then look for the files again
     end
     R-->>S: leases of the originals and their variants, all from the folder in use
-    S->>D: setDesktopImageURL per screen: one image everywhere, or one per screen (continue on errors)
+    S->>D: through DesktopReconciler, per screen: one image everywhere, or one per screen (continue on errors)
     S->>A: recordChange if any screen succeeded
-    S->>S: appliedID (main screen), appliedPath, screenFiles, appliedFiles (last 16) · shownWallpapers · cleanUp()
+    S->>S: change the DesktopIntent for the screens that succeeded · appliedID (main screen), appliedFiles (last 16) · shownWallpapers · cleanUp()
     S->>A: finish(request) even on early exit
 ```
 
@@ -418,11 +418,28 @@ displays are (re)connected – after the events have settled for 0.5 s (they com
 while *New image of the day* or rotation is on and the session is active, and only over wallpapers it
 may replace. Each screen gets what `DesktopIntent` holds for it: its entry in `screenFiles`, or `appliedPath`.
 
+There are two kinds of triggers. One brings a new image and changes the intent; the other only brings the
+desktop in line with the intent and has to respect pictures of others:
+
+```mermaid
+flowchart LR
+    New["manual choice ·<br/>daily image · rotation"] --> Prep["get the files<br/>(ImageRepository)"]
+    Prep --> Wanted{"still wanted?<br/>(ApplyArbiter)"}
+    Wanted -->|no| Drop["nothing changes"]
+    Wanted -->|yes| SetNew["set, whatever is shown"]
+    SetNew --> Intent["change the intent for the<br/>screens that show their image"]
+    Old["Space or display visible ·<br/>dimming · folder change"] --> Read["read the intent and<br/>what each screen shows"]
+    Read --> May{"may it be replaced?<br/>(table below)"}
+    May -->|no| Keep["leave it alone"]
+    May -->|yes| SetOld["set"]
+```
+
 `DesktopReconciler` is the only place that changes the desktop. `Desktop.kind` tells whose picture a screen
-shows, and `DesktopReconciler.Trigger` whether it may be replaced:
+shows. For Spaces, displays and dimming, `DesktopReconciler.Trigger` decides whether it may be replaced:
 
 | Trigger | Wallglobe's own | macOS default or gone | someone else's | can't be read |
 |---|---|---|---|---|
+| Manual choice, daily image, rotation | replace | replace | replace | replace |
 | Space or display became visible | replace | replace | keep | keep |
 | *Dim in Dark Mode* switched | swap for its variant | swap if it was Wallglobe's | keep | keep |
 | Image folder changed | swap for the same image in the new folder | swap if it was Wallglobe's | keep | keep |
@@ -433,8 +450,9 @@ prepared together in the new folder, and set only on screens that still show wha
 (`set(where:)`). An image that can't be had doesn't keep the other displays from moving, and a display
 connected meanwhile keeps its picture.
 
-Rotation, the daily image and manual choices also set the desktop through the reconciler, but still decide in
-`WallpaperStore` what they replace.
+A new image changes the intent only for screens that really show it, so a failed choice leaves the previous
+intent in place. A choice for all displays (`showEverywhere`) also sets what displays without an entry get, if
+the main display shows it. A choice for one display (`show`) leaves the others and that fallback alone.
 
 For a Space or display that became visible:
 
@@ -623,7 +641,7 @@ flowchart TB
 | Favorites | `Application Support/Wallglobe/favorites.json` | newest first; downloaded when added. Entries this version doesn't accept (e.g. an image host that is no longer allowed) stay in the file when it is saved and keep their images, without being shown. If the file couldn't be read, a change reads it again first (off the main thread) and is made to what it holds; while it stays unreadable the change is refused with an error. Quitting waits for such changes (up to 5 s) |
 | Archive | `Application Support/Wallglobe/archive.json` | up to 2,000 images, including additions held in memory during read failures and merged on retry. Keeps titles for rotation and random picks; not a history – it doesn't protect files from cleanup |
 | Settings | UserDefaults: `source`, `market`, `uhd`, `autoChange`, `rotation`, `rotationPool`, `perDisplay`, `dimInDarkMode`, `retention`, `showDockIcon`, `menuBarSymbol`, `folderBookmark` | all read through `Preferences`; `keepArchive` migrates to `always` or `current`, unknown durations fall back to `always` |
-| State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `checkedImageID`, `lastCheck`, `feedChecks`, `lastAttempt`, `lastRotation` | `lastCheck`/`lastAttempt` schedule the current feed. `feedChecks` keeps each region and source's last successful check for display. |
+| State | UserDefaults: `appliedID`, `appliedPath`, `screenFiles`, `appliedFiles`, `autoAppliedID`, `checkedImageID`, `lastCheck`, `feedChecks`, `lastAttempt`, `lastRotation` | `lastCheck`/`lastAttempt` schedule the current feed. `appliedPath` (the fallback) and `screenFiles` (display UUID → path) are the `DesktopIntent`; who chose an image and when is not stored per display, because no rule depends on it. `feedChecks` keeps each region and source's last successful check for display. |
 | Owned files | `Application Support/Wallglobe/owned-files.json` | path → file identity of every file Wallglobe wrote, flushed to disk before each gets its final name. Taken over once from the UserDefaults key `ownedFiles` of earlier versions. Unreadable: never overwritten, changes (and so new files) are refused and nothing is deleted until it can be read again; not valid JSON: set aside as `.broken-<time>` |
 | Previews | memory only | 800 px thumbnails of the current image and its neighbours; when the menu closes all but the current one are released |
 
@@ -881,7 +899,7 @@ rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks a
 selection, thumbnail lifetime, queue transitions and competing wallpaper requests without a store.
 `ImageRepositoryTests` covers leases across folder changes and cleanup, `FolderAccessTests` that access to a
 chosen folder is started and stopped in pairs (counted by `TestSystem.folderAccess`).
-`DesktopReconcilerTests` has the table of triggers and shown pictures, and changes the desktop and the intent
+`DesktopReconcilerTests` has the tables of triggers and shown pictures and of how a choice changes the intent, and changes the desktop and the intent
 while the files are being checked.
 `DownloadPoolTests`, `FileActivityTests` and `SystemEventsTests` cover handoff order, overlapping
 reservations, writer shutdown, deletion barriers and stale scheduler callbacks in isolation.
