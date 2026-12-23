@@ -6,6 +6,8 @@ timeout = 30
 exclude = [
   # This repository: releases/compare links of tags not yet published
   '^https://github\.com/spielkind/wallglobe(/|$)',
+  # The website: not there before its first deployment
+  '^https://spielkind\.github\.io/wallglobe/',
   # API endpoints documented in SECURITY.md, not web pages
   '^https://(www\.bing\.com/HPImageArchive|fd\.api\.iris\.microsoft\.com)',
 ]

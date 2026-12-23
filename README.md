@@ -11,6 +11,7 @@
 
 A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 **Windows Spotlight** image on your desktop – every day, on every display.
+Website: [spielkind.github.io/wallglobe](https://spielkind.github.io/wallglobe/) (English and German).
 
 - **Small and frugal:** about 3 MB to download, including the code for Apple silicon and Intel.
   Written in Swift/SwiftUI, no third-party code at all. About 40 MB of memory, one or two

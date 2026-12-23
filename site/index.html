@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Wallglobe – Bing wallpaper of the day for Mac, open source</title>
+  <meta name="description" content="Free Mac app that sets the Bing image of the day or Windows Spotlight as your wallpaper. Sandboxed, no tracking, no third-party code, verifiable.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="canonical" href="https://spielkind.github.io/wallglobe/">
+  <link rel="alternate" hreflang="en" href="https://spielkind.github.io/wallglobe/">
+  <link rel="alternate" hreflang="de" href="https://spielkind.github.io/wallglobe/de/">
+  <link rel="alternate" hreflang="x-default" href="https://spielkind.github.io/wallglobe/">
+  <link rel="icon" type="image/png" sizes="180x180" href="images/icon.png">
+  <link rel="apple-touch-icon" href="images/icon.png">
+  <script src="language.js"></script>
+  <link rel="stylesheet" href="style.css">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wallglobe">
+  <meta property="og:title" content="Wallglobe – Bing wallpaper of the day for Mac, open source">
+  <meta property="og:description" content="Free Mac app that sets the Bing image of the day or Windows Spotlight as your wallpaper. Sandboxed, no tracking, no third-party code, verifiable.">
+  <meta property="og:url" content="https://spielkind.github.io/wallglobe/">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="de_DE">
+  <meta property="og:image" content="https://spielkind.github.io/wallglobe/images/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The Eye of the Sahara, photographed from the International Space Station">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Wallglobe",
+    "description": "Free Mac app that sets the Bing image of the day or Windows Spotlight as your wallpaper. Sandboxed, no tracking, no third-party code, verifiable.",
+    "url": "https://spielkind.github.io/wallglobe/",
+    "applicationCategory": "DesktopEnhancementApplication",
+    "operatingSystem": "macOS 26 or later",
+    "inLanguage": [
+      "en",
+      "de"
+    ],
+    "image": "https://spielkind.github.io/wallglobe/images/icon.png",
+    "downloadUrl": "https://github.com/spielkind/wallglobe/releases/latest",
+    "license": "https://opensource.org/license/mit",
+    "isAccessibleForFree": true,
+    "sameAs": "https://github.com/spielkind/wallglobe",
+    "author": {
+      "@type": "Person",
+      "name": "Reik Keutterling"
+    },
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "EUR"
+    }
+  }
+  </script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="wrap">
+    <nav class="languages" aria-label="Language">
+      <a href="./" lang="en" hreflang="en" aria-current="page">English</a>
+      <a href="de/" lang="de" hreflang="de">Deutsch</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <div class="wrap hero">
+      <div class="intro">
+        <img class="icon" src="images/icon.webp" width="256" height="256" alt="Wallglobe app icon">
+        <h1>Wallglobe <span>Bing wallpaper for your Mac</span></h1>
+        <p class="lead">The Bing image of the day or Windows Spotlight as your Mac wallpaper. In a small menu bar app that needs little access and hides nothing.</p>
+        <code class="command">brew install --cask spielkind/tap/wallglobe</code>
+        <p class="actions">
+          <a class="button primary" href="https://github.com/spielkind/wallglobe/releases/latest">Download latest release</a>
+          <a class="button" href="https://github.com/spielkind/wallglobe">View on GitHub</a>
+        </p>
+        <p class="note">Requires macOS 26 or later, Apple silicon or Intel. <a href="#install">Read this before the first start</a> if you download the zip.</p>
+      </div>
+      <figure class="desktop">
+        <div class="stage">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="images/desktop-dark.webp">
+            <img class="wallpaper" src="images/desktop-light.webp" width="1200" height="800" alt="">
+          </picture>
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="images/menu-dark.webp">
+            <img class="panel" src="images/menu-light.webp" width="840" height="908" alt="The Wallglobe gallery with a photo of the Eye of the Sahara, its title, description and credit, and a Set as Wallpaper button">
+          </picture>
+        </div>
+        <figcaption>Photos: NASA / Luke Delaney, public domain</figcaption>
+      </figure>
+    </div>
+
+    <section class="wrap section" aria-labelledby="trust">
+      <h2 id="trust">Why you can trust it</h2>
+      <ul class="facts">
+        <li>
+          <h3>Little access</h3>
+          <p>Wallglobe runs in the macOS App Sandbox. Of your files it can only reach the Pictures folder and what you pick yourself.</p>
+        </li>
+        <li>
+          <h3>Three servers, nothing else</h3>
+          <p>It only connects to the Microsoft servers the images come from, and checks every request and every redirect against this list.</p>
+        </li>
+        <li>
+          <h3>No tracking</h3>
+          <p>No analytics, no crash reports, no account. Requests carry no cookies or identifiers.</p>
+        </li>
+        <li>
+          <h3>No third-party code</h3>
+          <p>Everything is written in Swift in one public repository. There are no outside packages to trust.</p>
+        </li>
+        <li>
+          <h3>Careful with your files</h3>
+          <p>It never overwrites a file on its own. Cleanup is off until you turn it on, and only removes images Wallglobe downloaded itself.</p>
+        </li>
+        <li>
+          <h3>Builds you can verify</h3>
+          <p>GitHub Actions builds every release from the public source code and signs where it came from. <a href="https://github.com/spielkind/wallglobe#download">Check your download</a>.</p>
+        </li>
+      </ul>
+      <h3 class="servers">The three servers</h3>
+      <ul class="hosts">
+        <li><code>www.bing.com</code> <span>Bing feed and images</span></li>
+        <li><code>fd.api.iris.microsoft.com</code> <span>Windows Spotlight feed</span></li>
+        <li><code>res.public.onecdn.static.microsoft</code> <span>Windows Spotlight images</span></li>
+      </ul>
+      <p class="more">All details, limits included: <a href="https://github.com/spielkind/wallglobe/blob/main/SECURITY.md">SECURITY.md</a></p>
+    </section>
+
+    <section class="wrap section" aria-labelledby="features">
+      <h2 id="features">What it does</h2>
+      <div class="features">
+        <ul>
+          <li>
+            <h3>A new image every day</h3>
+            <p>Wallglobe sets each new image after it's published. Prefer to choose yourself? Turn off <em>New image of the day</em>. Browse the last 8 days from Bing, choose the region, or switch to Windows Spotlight. Images come in 4K where available.</p>
+          </li>
+          <li>
+            <h3>All your displays</h3>
+            <p>Use one image everywhere or a different one on each display.</p>
+          </li>
+          <li>
+            <h3>Favorites and rotation</h3>
+            <p>Favorites stay on your Mac and work offline. Rotate through them, the recent images or everything you've downloaded, every 1, 3, 6 or 12 hours.</p>
+          </li>
+          <li>
+            <h3>Darker in Dark Mode</h3>
+            <p>If you like, macOS switches to a dimmed version of the wallpaper together with the system appearance.</p>
+          </li>
+          <li>
+            <h3>Shortcuts</h3>
+            <p>Set the image of the day or a random wallpaper, check for new images or add a favorite from the Shortcuts app.</p>
+          </li>
+          <li>
+            <h3>Storage under control</h3>
+            <p>Keep images forever or only for a while. A preview shows how much a cleanup would remove before you turn it on, and favorites are never cleaned up.</p>
+          </li>
+          <li>
+            <h3>Small and native</h3>
+            <p>Written in Swift and SwiftUI without third-party code. It never keeps your Mac awake. In English and German.</p>
+          </li>
+        </ul>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="images/settings-dark.webp">
+          <img class="settings" src="images/settings-light.webp" width="960" height="1222" loading="lazy" alt="Wallglobe Settings with the image source and region, the wallpaper options, and the folder and retention period for downloaded images">
+        </picture>
+      </div>
+    </section>
+
+    <section class="wrap section" aria-labelledby="install">
+      <h2 id="install">Install</h2>
+      <div class="columns">
+        <div>
+          <h3>With Homebrew</h3>
+          <code class="command">brew install --cask spielkind/tap/wallglobe</code>
+          <p>The app isn't notarized by Apple. The Homebrew cask removes the quarantine flag, so it starts without a warning from macOS. Updates come with <code>brew upgrade</code>.</p>
+        </div>
+        <div>
+          <h3>As a download</h3>
+          <p>Get the zip from the <a href="https://github.com/spielkind/wallglobe/releases/latest">latest release</a>, unzip it and move Wallglobe to your Applications folder.</p>
+          <p><strong>macOS blocks the first start.</strong> Wallglobe is signed ad hoc but not notarized, because that needs a paid Apple Developer account. After the first attempt, open <em>System Settings → Privacy &amp; Security</em> and click <em>Open Anyway</em>.</p>
+          <p>GitHub Actions builds every release from the public source code, with a signed build provenance. <a href="https://github.com/spielkind/wallglobe#download">How to verify your download</a> before unzipping it.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <ul>
+        <li><a href="https://github.com/spielkind/wallglobe">Source code</a></li>
+        <li><a href="https://github.com/spielkind/wallglobe/blob/main/LICENSE">MIT License</a></li>
+        <li><a href="https://github.com/spielkind/wallglobe/blob/main/SECURITY.md">Security</a></li>
+      </ul>
+      <p>Wallglobe is an independent project. It is not affiliated with, endorsed or sponsored by Microsoft. Bing and Windows Spotlight are trademarks of Microsoft and are named here only to identify where the images come from.</p>
+      <p>The images Wallglobe downloads belong to their respective owners and are not covered by its license. They are for personal use as wallpaper only; don't redistribute or publish them without the rights holder's permission. The image feeds are unofficial and may change or stop working at any time.</p>
+    </div>
+  </footer>
+</body>
+</html>

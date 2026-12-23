@@ -9,5 +9,5 @@ fullstartdate = "fullstartdate"
 copyrightlink = "copyrightlink"
 
 [files]
-# String Catalogs and recorded feed data hold German text (not typos)
-extend-exclude = ["*.xcstrings", "Tests/WallglobeTests/Fixtures/"]
+# String Catalogs, recorded feed data and the German website hold German text (not typos)
+extend-exclude = ["*.xcstrings", "Tests/WallglobeTests/Fixtures/", "site/de/"]
