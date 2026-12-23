@@ -54,3 +54,17 @@ repos:
         entry: plutil -lint
         language: system
         files: \.(plist|entitlements)$
+      # The rules, lists, files and downloads don't depend on the UI: only the files listed here may
+      # (docs/architecture.md, Overview). A new file is checked until it is added.
+      - id: appkit-imports
+        name: AppKit only where the app talks to macOS
+        entry: '^\s*(@?\w+(\(\w+\))? +)*import +(\w+ +)?(AppKit|Cocoa)\b'
+        language: pygrep
+        files: ^Sources/.*\.swift$
+        exclude: /(Desktop|DockIcon|FilePanels|MenuPanel|PreviewCache|SharePicker|StatusItem|SystemEvents|SystemHooks|WallpaperStore)\.swift$
+      - id: swiftui-imports
+        name: SwiftUI only in the views and the app
+        entry: '^\s*(@?\w+(\(\w+\))? +)*import +(\w+ +)?SwiftUI\b'
+        language: pygrep
+        files: ^Sources/.*\.swift$
+        exclude: /(MenuPanel|MenuView|Snapshot|StatusItem|UICheck|WallglobeApp)\.swift$

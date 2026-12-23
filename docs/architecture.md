@@ -77,6 +77,10 @@ flowchart LR
 | [`Snapshot.swift`](../Sources/Wallglobe/Snapshot.swift) | Debug builds only: captures the menu and the settings window as PNG files (`--snapshot <dir>`, optionally with local `--sample` images instead of the feed) for the README, on temporary settings and folders |
 | [`Localizable.xcstrings`](../Resources/Localizable.xcstrings) | English and German texts (String Catalog) |
 
+One target is enough for an app of this size. The boundary that matters is checked in CI instead: only the
+files listed in [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) may import AppKit or SwiftUI, so the
+rules, lists, files and downloads stay free of UI code and can be tested without it.
+
 ## Data model
 
 ```mermaid
