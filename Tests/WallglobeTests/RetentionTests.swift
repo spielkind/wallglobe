@@ -107,6 +107,35 @@ import Testing
         #expect(!Desktop.isMissing(file) && store.ownedFiles.files[Desktop.canonicalPath(file)] != nil)
     }
 
+    /// Only the archive knows the image, and the other display's is still downloading: nothing but the running
+    /// apply protects its file.
+    @Test func cleanupKeepsTheFileOfAnImageThatIsBeingSet() async throws {
+        let sandbox = TestSandbox(defaults: ["perDisplay": true])
+        defer { sandbox.remove() }
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let image = sample("archived", day: "2001-01-01"), missing = sample("missing", day: Wallpaper.dayFormat.string(from: .now))
+        let service = ControlledService(feed: [])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        await store.waitForLibrary()
+        service.release(1)
+        service.release(2)
+        let file = try #require(await store.ensureDownloaded(image))
+        let unused = try #require(await store.ensureDownloaded(sample("unused", day: "2001-01-02")))
+        store.library.archive = [missing, image]
+        let applying = Task { await store.applyRandom() }
+        try #require(await eventually { service.started == 3 })
+        store.retention = .current
+        await store.cleanUpAndWait()
+        #expect(!Desktop.isMissing(file))
+
+        service.release(3)
+        #expect(await applying.value)
+        await store.cleanUpAndWait()
+        #expect(Set(sandbox.desktop.shown) == [file.lastPathComponent, missing.fileName(uhd: true)] && !Desktop.isMissing(file))
+        #expect(Desktop.isMissing(unused), "the cleanup after it did run")
+    }
+
     @Test func aHistoryUpdatedAndSwitchedAwayDuringAScanStillProtectsItsImages() async throws {
         let sandbox = TestSandbox(defaults: ["market": "de-DE"])
         defer { sandbox.remove() }
