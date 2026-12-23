@@ -6,6 +6,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-23
+
 ### Fixed
 - A folder chosen on an external drive is no longer replaced by a folder of the same name on another
   drive with the same name. Wallglobe uses `~/Pictures/Wallglobe` until the chosen drive is back.
@@ -385,7 +387,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/spielkind/wallglobe/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/spielkind/wallglobe/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/spielkind/wallglobe/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/spielkind/wallglobe/compare/v0.6.1...v0.6.2
