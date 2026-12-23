@@ -1788,6 +1788,57 @@ extension TestSandbox {
 }
 
 @Suite @MainActor struct GalleryStoreTests {
+    /// Further back than the feed: what is in the folder, of this source only, newest first and without a request.
+    @Test func browsingBackContinuesWithDownloadedImages() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let new = sample("new"), older = sample("older", day: "2026-11-02"), oldest = sample("oldest", day: "2026-11-01")
+        let service = ScriptedService(feed: [new])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        for image in [oldest, older] { try #require(await store.ensureDownloaded(image) != nil) }
+        let downloads = service.downloads.count
+        let gone = sample("gone", day: "2026-11-03"), other = sample("other", day: "2026-11-04", source: .spotlight)
+        try FileManager.default.copyItem(at: sandbox.file(older), to: sandbox.file(other))
+        store.library.archive = [other, gone, new, older, oldest]
+
+        store.menuOpened()
+        await store.olderTask?.value
+        #expect(store.gallery.map(\.id) == [new.id, older.id, oldest.id])
+        #expect(store.current?.id == new.id && store.history.map(\.id) == [new.id])
+        store.select(offset: 1)
+        #expect(store.current?.id == older.id && store.canShowOlder)
+
+        // A new image arrives while an older one is selected
+        let next = sample("next", day: "2026-12-20")
+        service.setFeed([next, new], market: store.market)
+        await store.refreshAndWait(force: true)
+        await store.olderTask?.value
+        #expect(store.gallery.map(\.id) == [next.id, new.id, older.id, oldest.id] && store.current?.id == older.id)
+        #expect(service.downloads.count - downloads <= 1, "at most the image of the day")
+    }
+
+    @Test func anotherFolderHasItsOwnOlderImages() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        let new = sample("new"), older = sample("older", day: "2026-11-02")
+        let store = sandbox.store(feed: [new])
+        await store.refreshAndWait(force: true)
+        try #require(await store.ensureDownloaded(older) != nil)
+        store.library.archive = [new, older]
+        store.menuOpened()
+        await store.olderTask?.value
+        store.select(offset: 1)
+        try #require(store.current?.id == older.id)
+        sandbox.system.panelAnswer = custom
+        await store.chooseFolder()
+        await store.folderWork?.value
+        await store.olderTask?.value
+        #expect(store.gallery.map(\.id) == [new.id] && store.current?.id == new.id)
+    }
+
     @Test func removingAFavoriteWhileBrowsingThemKeepsTheImageShown() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }

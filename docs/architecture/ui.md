@@ -61,6 +61,8 @@ views can collapse to zero height. The preview therefore has a fixed size.
 - **Previews** come from disk. For Bing, a missing one is fetched in a small size while browsing. Spotlight has no
   small images: *Show Preview* loads the 4K original. It stops when the menu closes, unless something else needs the
   image. Reopening the gallery shows a running download again.
+- **Recent** starts with the feed's history. Further back follow the images of the archive that are from the same source
+  and still in the folder. They are looked up in one listing when the menu opens, and need no request.
 - **The size shown** is that of the best file on disk, not what its name says. An image from the archive leaves the
   place in the list unchanged, so browsing continues there.
 - **The checkmark** for the current wallpaper is read when the menu opens and after changes, not on every redraw. The UI

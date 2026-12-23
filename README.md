@@ -22,7 +22,8 @@ A tiny, native macOS menu bar app that puts the **Bing image of the day** or a
 
 ## Features
 
-- Bing image of the day and the **last 8 days** to browse, or Windows Spotlight images (4K)
+- Bing image of the day and the **last 8 days** to browse, or Windows Spotlight images (4K) – and
+  **further back** through the images you have already downloaded, also offline
 - **Region** of the Bing images (de-DE, en-US, ja-JP, …), defaults to your Mac's region
 - **4K (UHD)** downloads with fallback to 1920×1080 for Bing; Windows Spotlight always uses 4K
 - Wallpaper on **all displays** – or a **different image on each display** – and on other Spaces
