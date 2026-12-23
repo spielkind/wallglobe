@@ -1,4 +1,4 @@
-/// A cursor over the store's lists. Only explicit navigation invalidates a pending restore or save.
+/// A cursor over the store's lists.
 struct GalleryState {
     enum Collection: String, CaseIterable, Identifiable {
         case recent, favorites
@@ -7,14 +7,15 @@ struct GalleryState {
 
     private(set) var collection: Collection = .recent {
         didSet {
-            if collection != oldValue { index = 0; revision += 1 }
+            if collection != oldValue { index = 0 }
             outside = nil
         }
     }
     private(set) var index = 0
     /// An archive pick leaves the cursor at the image to return to.
     private(set) var outside: Wallpaper?
-    private(set) var revision = 0
+    /// The user looked around. The place in the list doesn't tell: they may be back at the first image.
+    private var browsed = false
 
     func items(history: [Wallpaper], favorites: [Wallpaper]) -> [Wallpaper] {
         collection == .favorites ? favorites : history
@@ -28,7 +29,7 @@ struct GalleryState {
     var canShowNewer: Bool { outside == nil && index > 0 }
 
     mutating func select(offset: Int, in items: [Wallpaper]) {
-        revision += 1
+        browsed = true
         if outside != nil {
             outside = nil
             return
@@ -37,11 +38,11 @@ struct GalleryState {
     }
 
     mutating func focus(_ wallpaper: Wallpaper, history: [Wallpaper], favorites: [Wallpaper]) {
-        revision += 1
-        if let i = items(history: history, favorites: favorites).firstIndex(where: { $0.id == wallpaper.id }) {
+        browsed = true
+        if let i = Self.index(of: wallpaper, in: items(history: history, favorites: favorites)) {
             outside = nil
             index = i
-        } else if let i = history.firstIndex(where: { $0.id == wallpaper.id }) {
+        } else if let i = Self.index(of: wallpaper, in: history) {
             collection = .recent
             index = i
         } else if let i = favorites.firstIndex(where: { $0.id == wallpaper.id }) {
@@ -53,12 +54,27 @@ struct GalleryState {
     }
 
     mutating func show(_ requested: Collection, hasFavorites: Bool) {
+        browsed = true
         collection = requested == .favorites && !hasFavorites ? .recent : requested
     }
 
-    mutating func restore(_ id: String?, in history: [Wallpaper], ifUnchangedSince start: Int) {
-        guard revision == start, collection == .recent, let id, let i = history.firstIndex(where: { $0.id == id }) else { return }
+    /// Opens the gallery at the image on screen, unless the user was faster.
+    mutating func restore(_ wallpaper: Wallpaper?, in history: [Wallpaper]) {
+        guard !browsed, let wallpaper, let i = Self.index(of: wallpaper, in: history) else { return }
         index = i
+    }
+
+    /// The image itself, or the same photo from another region.
+    private static func index(of wallpaper: Wallpaper, in items: [Wallpaper]) -> Int? {
+        items.firstIndex { $0.id == wallpaper.id } ?? items.firstIndex { $0.photo == wallpaper.photo }
+    }
+
+    /// The image at the cursor, also while an archive pick is shown.
+    func listed(in items: [Wallpaper]) -> Wallpaper? { items.indices.contains(index) ? items[index] : nil }
+
+    /// Leaves an archive pick, for the images of another feed or a new daily image.
+    mutating func showList() {
+        if collection == .recent { outside = nil }
     }
 
     mutating func selectRecent(_ id: String?, in history: [Wallpaper]) {

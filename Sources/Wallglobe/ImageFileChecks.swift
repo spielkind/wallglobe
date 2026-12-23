@@ -10,7 +10,8 @@ nonisolated enum ImageFileChecks {
     static func reapplyChecks(wanted: Set<URL>, shown: Set<URL>, folders: [URL], ownFolders: [URL]) async -> (
         managed: Set<URL>, shown: [URL: ShownPicture]
     ) {
-        (
+        await FileTestSeams.beforeReapplyChecks?()
+        return (
             wanted.filter { isManaged($0, folders: folders) },
             Dictionary(uniqueKeysWithValues: shown.map { ($0, Desktop.kind(of: $0, ownFolders: ownFolders)) })
         )
@@ -82,9 +83,6 @@ nonisolated enum ImageFileChecks {
         var upgrades: [String: (legacy: String, identity: String)] = [:]
         /// What the stored lists protect; `nil` if not asked for or not readable.
         var protection: Library.Protection?
-        /// Entries under another spelling of their path (recorded by earlier versions, see
-        /// `Desktop.canonicalPath`) whose file both spellings name: path → its key.
-        var rekeys: [String: String] = [:]
     }
 
     /// `dataIn`: the app's data folder, whose volume (the startup disk's) can't be replaced while it runs.
@@ -104,8 +102,6 @@ nonisolated enum ImageFileChecks {
                 guard Desktop.allowsDeletion(ids.current) else { continue }
                 // A different drive may temporarily occupy the same mount point.
                 if let slash = recorded.firstIndex(of: "/"), !ids.current.hasPrefix(recorded[...slash]) { continue }
-                let key = Desktop.canonicalPath(url)
-                if key != path, Desktop.isSameFile(path, key) { scan.rekeys[path] = key }
                 scan.identities[url.path(percentEncoded: false)] = ids.current
                 if preview, ids.current == recorded, Desktop.isOwnFileName(url.lastPathComponent) {
                     scan.sizes[path] = ids.bytes

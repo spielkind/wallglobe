@@ -4,14 +4,15 @@ import AppKit
 enum Desktop {
     /// A stable key per display (its UUID survives reconnecting and rearranging). Identical monitors
     /// without serial numbers can share a UUID; those get their position appended.
-    static func key(of screen: NSScreen) -> String {
-        let screens = NSScreen.screens
-        let base = uuid(of: screen)
-        let before = screens.prefix { $0 !== screen }.filter { uuid(of: $0) == base }.count
-        return before == 0 ? base : "\(base)#\(before + 1)"
+    static func keys(for uuids: [String]) -> [String] {
+        var seen: [String: Int] = [:]
+        return uuids.map { uuid in
+            seen[uuid, default: 0] += 1
+            return seen[uuid] == 1 ? uuid : "\(uuid)#\(seen[uuid, default: 1])"
+        }
     }
 
-    private static func uuid(of screen: NSScreen) -> String {
+    static func uuid(of screen: NSScreen) -> String {
         guard let uuid = CGDisplayCreateUUIDFromDisplayID(number(of: screen))?.takeRetainedValue() else { return screen.localizedName }
         return CFUUIDCreateString(nil, uuid) as String
     }
@@ -46,7 +47,7 @@ enum Desktop {
     }
 }
 
-/// A connected display as the store sees it: its stable key (see `Desktop.key`), its number while it is
+/// A connected display as the store sees it: its stable key (see `Desktop.keys`), its number while it is
 /// connected (see `Desktop.number`) and its name.
 struct DesktopScreen {
     let key: String
@@ -67,8 +68,9 @@ protocol DesktopEnvironment: AnyObject {
 
 final class SystemDesktop: DesktopEnvironment {
     var screens: [DesktopScreen] {
-        NSScreen.screens.map {
-            DesktopScreen(key: Desktop.key(of: $0), number: Desktop.number(of: $0), name: $0.localizedName, screen: $0)
+        let screens = NSScreen.screens
+        return zip(screens, Desktop.keys(for: screens.map(Desktop.uuid))).map { screen, key in
+            DesktopScreen(key: key, number: Desktop.number(of: screen), name: screen.localizedName, screen: screen)
         }
     }
 

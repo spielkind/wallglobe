@@ -34,10 +34,11 @@ The real home folder comes from `getpwuid`, because the sandbox redirects `NSHom
 | Keys | Meaning |
 |---|---|
 | `appliedPath`, `screenFiles` | what each display [should show](desktop.md#what-is-remembered) |
-| `appliedID`, `appliedFiles` | the current image and the last 16 files set |
-| `autoAppliedID` | the daily image already handled |
-| `checkedImageID`, `lastCheck`, `lastAttempt` | the schedule of the current feed |
-| `feedChecks` | the last successful check of each feed, for display |
+| `appliedFiles` | the last 16 files set |
+| `handledImages` | the daily image each feed is done with |
+| `feedSwitched` | when the source or region was switched, until the first check |
+| `feedChecks` | the last successful check of each feed |
+| `checkedImageID`, `lastAttempt` | the newest image of the last check, and when it was tried |
 | `lastRotation` | when the image last changed |
 
 ## File names
@@ -98,7 +99,7 @@ A file can stay behind, but none is deleted by mistake:
 | while copying (exFAT, FAT) | the incomplete file is neither used nor deleted | `aHalfWrittenFileIsNeitherUsedNorDeleted` |
 | copied, copy not recorded (exFAT, FAT) | the image is used, but never deleted | `aRecordWithoutItsFileIsForgottenAndNothingDeleted` |
 | during the cleanup | files in the trash folder are put back | `leftoversInTheTrashArePutBackNeverDeleted`, `leftoversInTheTrashArePutBackByCopying` |
-| while quitting | nothing is lost: writers stop, records are drained first | `quitDrainsTheFinalRecordOfACopy` |
+| while quitting | records are drained first; a write that hangs for 10 s is given up on, as in a crash | `quitDrainsTheFinalRecordOfACopy` |
 
 Younger `.partial` files may belong to a running download. On drives without a readable UUID they stay, because
 nothing is deleted there automatically.
@@ -162,7 +163,8 @@ moved first and checked where nobody else changes it.
 - **The trash folder** lies next to the images and is private to the user, except on drives that ignore ownership. A
   link in its place is never followed.
 - **Putting back** never replaces a file. If the name is taken, the file is called `<name> (recovered <time>)`.
-- **After a crash**, everything in the trash of the folder in use is put back at launch. Nothing in it is deleted.
+- **After a crash**, everything in the trash of the folder in use is put back at launch, or when the
+  folder is available again. Nothing in it is deleted.
 - **Nothing is removed recursively**, so a folder or link put there meanwhile is safe.
 - **exFAT and FAT** can't rename without replacing. A file goes into the trash under a fresh name that was checked to
   be free, and comes back as a copy with its dates, attributes and permissions. The trash entry goes only once the
@@ -188,6 +190,4 @@ touches it.
   deletion. On the startup disk such an entry is upgraded once its file is found unchanged; on other drives those
   images are never deleted automatically.
 - **Records in UserDefaults** (`ownedFiles`) are taken over once.
-- **Records under another spelling** of the path (`/var`, `/private/var`) move to the canonical one once both name the
-  same file.
 - **The old setting `keepArchive`** becomes *Always* or *Only current images*. An unknown duration counts as *Always*.

@@ -40,11 +40,11 @@ Test names are functions or suites in [`Tests/WallglobeTests`](../../Tests/Wallg
 4. **Replaced requests:** `ApplyArbiter.begin`, `Request.waitForFile`, `DownloadPool`.
    Tests: `preparingANewChoiceAlreadySupersedesAnOlderDownload`,
    `aCancelledCallerLeavesImmediatelyWithoutStoppingTheOtherWaiter`
-5. **User first:** `ApplyArbiter.userIsChoosing`, `canRotate`, `allowsDaily`.
+5. **User first:** `ApplyArbiter.userIsChoosing`, `standsInForDaily`.
    Tests: `theUsersChoiceWinsOverASlowImageOfTheDay`, `sleepingDuringAnAutomaticCheckDoesNotUndoAManualPick`,
    `aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse`
 6. **Automatic changes:** `ApplyArbiter.isCurrent`, `stillWanted`.
-   Tests: `automaticRequestsRequireAnActiveSessionAndCurrentSettings`,
+   Tests: `automaticRequestsEndWithTheirReasonAChoiceDoesnt`,
    `sleepingDuringTheInitialCacheLookupStartsNoRotationDownload`, `aRotationForOldSettingsIsDropped`
 7. **One folder:** `ImageRepository.isCurrent`, `prepare`.
    Tests: `aDownloadLandsInTheFolderChosenMeanwhile`, `aLookupWaitingForDeletionDoesNotUseThePreviousFolder`,
@@ -90,21 +90,21 @@ result still counts:
 
 | Guard | Asks | Prevents |
 |---|---|---|
-| `ApplyArbiter.isCurrent`, `canReapply` | Is this request still the latest for its displays? | a slow download replacing a newer choice |
-| `ApplyArbiter.canRotate`, `lastRotation` | Same rotation settings, no new image since? | rotating with old settings or twice in one interval |
+| `ApplyArbiter.isCurrent` | Is this request still the latest for its displays? Automatic ones are discarded when their reason ends | a slow download replacing a newer choice |
+| `lastRotation`, `rotationPool` | Is a rotation still due, from the same images? | rotating with old settings or twice in one interval |
 | `ImageRepository.isCurrent` | Same folder? | files of the old folder on the desktop |
-| `generation` | Same source and region? | results of the old feed in the new one |
+| `generation` | Same source and region? For choices of the user; checks are cancelled by a switch | a choice in the old feed counting for the new one |
 | `dimInDarkMode` | Still switched the same way? | an older switch having the last word |
 | `RefreshQueue` request identity | Is this still the active check? | a late end clearing the next check |
-| `GalleryState.revision` | Still the same selection? | a save panel for an earlier image |
 
 ### Reading, writing and deleting files
 
 `FileActivity` keeps the three apart:
 
 - Whoever reads or writes a file reserves its path. The cleanup skips reserved paths.
-- Readers and writers wait for a deletion that is running; writers register before they wait. Only previews and the
-  search for missing favorites don't wait.
+- Readers and writers wait for a deletion that is running, if it concerns their files; writers register before they
+  wait. Only previews and the search for missing favorites don't wait. A drive that stopped responding therefore
+  only holds up its own files, and quitting waits for writers at most 10 s.
 - A file that got its name after a cleanup started scanning is left out of that cleanup.
 - After `close` no new write or deletion starts. Running writers are still awaited.
 

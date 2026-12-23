@@ -45,6 +45,22 @@ final class GalleryUITests: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
 
+        // Another region, chosen on the picture: the gallery stays open and shows its newest image.
+        icon.click()
+        let feed = app.descendants(matching: .any)["Source and region"].firstMatch
+        XCTAssertTrue(feed.waitForExistence(timeout: 5))
+        app.typeKey(.leftArrow, modifierFlags: [])
+        XCTAssertTrue(older.waitForExistence(timeout: 5))
+        feed.click()
+        let germany = app.menuItems["German (Germany)"].firstMatch
+        XCTAssertTrue(germany.waitForExistence(timeout: 5))
+        germany.click()
+        XCTAssertTrue(app.staticTexts["1 of 12"].waitForExistence(timeout: 10))
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        XCTAssertEqual(feed.value as? String, "Bing · Germany")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
+
         // Exercise both transitions: back from the nonactivating panel and back from Settings.
         for _ in 0..<2 {
             let settings = icon.menuItems["Settings…"]

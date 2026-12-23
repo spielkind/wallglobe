@@ -191,6 +191,16 @@
         }
       }
     },
+    "Your wallpaper stays for now. To see the images and set one, open the gallery.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dein Hintergrundbild bleibt vorerst. Ansehen und setzen kannst du die Bilder in der Galerie."
+          }
+        }
+      }
+    },
     "Apply rule": {
       "localizations": {
         "de": {
@@ -1187,6 +1197,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Quelle"
+          }
+        }
+      }
+    },
+    "Source and region": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quelle und Region"
+          }
+        }
+      }
+    },
+    "Source and region of the images. Your wallpaper stays for now.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quelle und Region der Bilder. Dein Hintergrundbild bleibt vorerst."
           }
         }
       }

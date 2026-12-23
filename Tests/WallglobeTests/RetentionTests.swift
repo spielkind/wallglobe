@@ -7,14 +7,15 @@ import Testing
     @Test func oldSettingsAndUnknownFutureValuesAreSafe() {
         for (values, expected): ([String: Any], Retention) in [
             ([:], .always), (["keepArchive": true], .always), (["keepArchive": false], .current),
-            (["retention": "unknown", "keepArchive": false], .always), (["retention": "month", "keepArchive": false], .month),
+            (["retention": "unknown"], .always), (["retention": "month"], .month),
+            (["retention": "current", "keepArchive": false], .current),
         ] {
             let sandbox = TestSandbox(defaults: values)
             defer { sandbox.remove() }
             let store = sandbox.store()
-            #expect(store.retention == expected)
+            #expect(store.retention == expected && sandbox.defaults.object(forKey: "keepArchive") == nil)
             store.retention = .quarter
-            #expect(sandbox.store().retention == .quarter && sandbox.defaults.bool(forKey: "keepArchive"))
+            #expect(sandbox.store().retention == .quarter && sandbox.defaults.object(forKey: "keepArchive") == nil)
         }
     }
 
@@ -134,6 +135,26 @@ import Testing
         await store.cleanUpAndWait()
         #expect(Set(sandbox.desktop.shown) == [file.lastPathComponent, missing.fileName(uhd: true)] && !Desktop.isMissing(file))
         #expect(Desktop.isMissing(unused), "the cleanup after it did run")
+    }
+
+    /// Like a network share: images work, and nothing there is ever deleted.
+    @Test func withoutAVolumeUUIDImagesAreUsedButNeverDeleted() async throws {
+        try await FileTestSeams.$withoutVolumeUUID.withValue(true) {
+            try await FileTestSeams.$withoutExclusiveRename.withValue(true) {
+                let sandbox = TestSandbox(defaults: ["dimInDarkMode": true])
+                defer { sandbox.remove() }
+                let a = sample("a")
+                let store = sandbox.store(feed: [a], image: try testJPEG())
+                #expect(await store.applyNewest())
+                #expect(sandbox.desktop.shown == [Desktop.dimmedName(a.fileName(uhd: true))])
+                let old = try #require(await store.ensureDownloaded(sample("old", day: "2001-01-01")))
+                let record = store.ownedFiles.files
+                store.retention = .current
+                await store.cleanUpAndWait()
+                #expect(!Desktop.isMissing(old) && store.ownedFiles.files == record)
+                #expect(await eventually { store.images.isIdle })
+            }
+        }
     }
 
     @Test func aHistoryUpdatedAndSwitchedAwayDuringAScanStillProtectsItsImages() async throws {

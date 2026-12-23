@@ -138,5 +138,9 @@ Switching the option [swaps the files](#swapping-files). Only the last of severa
 3. One that can't be copied is downloaded if that is possible right away. Otherwise it stays where it is, and the menu
    says so.
 
+Earlier folders stay readable until every image in use and every favorite has arrived. If a change is interrupted because
+the drive is pulled or full, the change goes on when the drive is back, or with the next folder that is chosen. Quitting ends that:
+after a restart only the default folder is searched.
+
 If a chosen folder is unavailable, for example on an unplugged drive, Wallglobe uses the default folder and says
-so. When it is back, missing favorites are copied to it and the desktop stays as it is.
+so. When it is back, missing favorites are copied to it and the images in use move there, too.

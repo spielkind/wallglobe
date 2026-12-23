@@ -34,17 +34,15 @@ region.
 reads that time from the feed and checks once shortly after it – and, if the image isn't there yet,
 every 30 minutes until it is. In practice that is one or two feed requests a day plus one image.
 Spotlight is checked once a day. Retrying a pending image uses the same image without another feed
-request while the feed is current. The check runs when macOS schedules background work (about hourly,
-coalesced with other work), on wake and on unlock – but only uses the network when a check is due,
-and not again for at least 10 minutes after a failed attempt. Repeated feed failures in the same
-session lengthen this pause with some random variation, up to six hours. A successful check or
-feed switch resets it. An attempt without a network connection doesn't count as a failure.
-Background checks and downloads don't wait for a network: they stay quiet and try again on wake,
-at the next scheduled check or when the network returns. A pending image from a current feed can
-be retried immediately. Automatic downloads only use a network that is neither in Low Data Mode nor expensive
-(personal hotspot, cellular). *Refresh now*, changing source or region and browsing images that
-aren't cached yet connect right away. Spotlight has no small previews, so its 4K image is only loaded when you
-click *Show Preview* or use the image.
+request while the feed is current. The check runs when macOS schedules background work (about
+hourly, coalesced with other work), on wake and on unlock – but only uses the network when a check
+is due, and not again for at least 10 minutes after an attempt. An attempt without a network
+connection doesn't count as a failure. Background checks and downloads don't wait for a network:
+they stay quiet and try again on wake, at the next scheduled check or when the network returns. A
+pending image from a current feed can be retried immediately. Automatic downloads only use a network
+that is neither in Low Data Mode nor expensive (personal hotspot, cellular). *Refresh now*, changing
+source or region and browsing images that aren't cached yet connect right away. Spotlight has no
+small previews, so its 4K image is only loaded when you click *Show Preview* or use the image.
 
 **Sleep.** Wallglobe never keeps the Mac awake or wakes it: it takes no power assertion and uses no
 timers. Background checks are scheduled by macOS and deferred when macOS asks for it; when the Mac
@@ -96,9 +94,9 @@ read, or the record can't be read, nothing is deleted; images named in a damaged
 newest 3 set-aside copies are kept. Before deleting, it moves the
 file into a private folder next to it and checks it there; a file that took its place meanwhile is
 put back untouched (under a "recovered" name if its name is taken again), and anything a crash left
-in that folder is put back – never deleted – at the next launch in the image folder in use then (in another
-folder, e.g. the default one after switching to a custom folder, it stays in the hidden
-`.wallglobe-trash` folder there).
+in that folder is put back – never deleted – at the next launch, or once the drive is back, in the image
+folder in use then (in another folder, e.g. the default one after switching to a custom folder, it stays
+in the hidden `.wallglobe-trash` folder there).
 Automatic cleanup is off by default. A duration (1, 3 or 12 calendar months) additionally requires an
 image date strictly before the cutoff. *Only current images* has no minimum age. Both keep all
 favorites, every feed history, current wallpapers and recent desktop paths. The preview is read-only;

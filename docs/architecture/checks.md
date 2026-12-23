@@ -42,8 +42,8 @@ megapixels. The end of a transfer and the caller's wait can come in either order
 |---|---|
 | Launch, hourly schedule, wake, unlock, network back | automatic; forced if there is no history at launch, or an image is outstanding when the network is back |
 | *Refresh now*, *Retry*, *Check for New Images* | forced by the user |
-| Source or region changed | forced; replaces the running check and sets the newest image, if *New image of the day* is on |
-| *New image of the day* switched on | forced; sets the newest image |
+| Source or region changed | forced; replaces the running check. The desktop stays, see below |
+| *New image of the day* switched on | forced; the newest image counts as outstanding until it is set |
 
 *Set Image of the Day* waits for a running check and asks for one only if the feed is overdue. It picks from
 images already published, never from one that starts later.
@@ -78,15 +78,21 @@ Every check, due or not, also retries lists that couldn't be saved.
 | Bing | the next image should be out, and the last check was before that or at least 30 minutes ago |
 | Bing without a publication time | the last check was an hour ago |
 | Spotlight | the last check was on another day |
-| both | never checked, the clock was set back, the loaded history isn't the one last checked, or an image is outstanding without a recorded check |
+| both | never checked, the clock was set back, or the loaded history isn't the one last checked |
 
 "Should be out" is the earlier of the newest start plus 24 hours and the next plausible future start.
 
-**Pauses.** After an attempt, automatic checks wait 10 minutes. Each further failure doubles that, up to
-300 minutes, plus up to 20 % at random. A success, a feed change or a restart resets it. Forced checks ignore it.
+**Pauses.** After an attempt, automatic checks wait 10 minutes. Forced checks ignore that. An attempt interrupted by sleep
+(which also ends an earlier pause) or made without a network doesn't count, so waking up or the network coming back makes up for it.
 
-**The daily image is handled once.** `autoAppliedID` remembers it, also when a successful choice for all displays
-took its place. A failed attempt leaves it outstanding; retrying doesn't fetch other Spotlight images.
+**The daily image is handled once.** `handledImages` remembers it for the feed, also when a successful choice for all
+displays took its place. A failed attempt leaves it outstanding; retrying doesn't fetch other Spotlight images.
+
+**Switching source or region is for trying out.** The first successful check of the new feed marks what was there at the
+time of the switch as handled, so the desktop only changes with the next image, and a due rotation starts its interval
+again. Spotlight has other images for every request, so what comes on a day already checked isn't new either; what the first check on a later day brings is. A feed left
+just now goes on where it was: an image still outstanding there isn't lost. Once an image of another
+feed was handled, it counts as new again. If no daily image was ever set, as on the first launch, the newest is set.
 
 ## One check at a time
 

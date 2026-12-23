@@ -6,6 +6,32 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-23
+
+### Added
+- Source and region can be switched in the gallery, on the picture next to the date.
+
+### Changed
+- Switching the source or region no longer changes the wallpaper right away. The gallery shows the new
+  images; the wallpaper changes with the next new one, or when you set one.
+- Internal: about a dozen flags, counters and guards are gone that newer checks had made unnecessary.
+
+### Fixed
+- A photo downloaded for several Bing regions appears once when browsing back, in rotation through the
+  downloaded images and in *Random Wallpaper*.
+- A change of the image folder that was interrupted because a drive was pulled goes on when the drive is
+  back, for the wallpaper and the favorites.
+- A drive or network share that stopped responding no longer holds up images in other folders, and no longer
+  keeps Wallglobe from quitting.
+- A display connected while the Mac was asleep, or while an image is being set on another display, gets the
+  wallpaper.
+- A check interrupted by sleep is made up for on waking up, not up to an hour later. A bad connection no
+  longer delays checks by up to six hours.
+- Switching on *New image of the day* without a network sets the newest image once it can be loaded.
+- After *Random Wallpaper* showed an image from the archive, the gallery follows a switch of the source or
+  region, and a check no longer loses the place in the list.
+- Rotation no longer replaces a photo by the same photo from another region.
+
 ## [0.8.0] - 2026-12-23
 
 ### Added
@@ -403,7 +429,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - App Sandbox; network access limited to Microsoft's image endpoints (enforced, including redirects),
   size-limited and validated downloads; no telemetry
 
-[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/spielkind/wallglobe/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/spielkind/wallglobe/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/spielkind/wallglobe/compare/v0.7.2...v0.8.0
 [0.7.2]: https://github.com/spielkind/wallglobe/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/spielkind/wallglobe/compare/v0.7.0...v0.7.1

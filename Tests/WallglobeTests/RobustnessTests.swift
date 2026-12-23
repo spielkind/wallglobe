@@ -414,30 +414,21 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
     /// `/var/…` and `/private/var/…` are the same file: a picture in use is kept whichever way its path is
     /// spelled, and a record of an earlier version's spelling is taken over once both name the same file.
     @Test func bothSpellingsOfAPathAreTheSameFile() async throws {
-        let sandbox = TestSandbox(defaults: ["keepArchive": false])
+        let sandbox = TestSandbox(defaults: ["retention": "current"])
         defer { sandbox.remove() }
-        let old = sample("old", day: "2026-11-01"), other = sample("other", day: "2026-11-02")
-        let unused = sample("unused", day: "2026-11-03")
-        for image in [old, other, unused] { try sandbox.download(image) }
-        let short = sandbox.file(old).path, long = "/private" + sandbox.file(old).path
+        let old = sample("old", day: "2026-11-01")
+        try sandbox.download(old)
+        let short = sandbox.file(old).path, long = "/private" + short
         try #require(short.hasPrefix("/var/"))
         let store = sandbox.store(feed: [sample("a")])
         let identity = try #require(Desktop.fileIdentity(sandbox.file(old)))
-        let otherShort = sandbox.file(other).path, otherIdentity = try #require(Desktop.fileIdentity(sandbox.file(other)))
-        let unusedShort = sandbox.file(unused).path, unusedIdentity = try #require(Desktop.fileIdentity(sandbox.file(unused)))
-        try await store.ownedFiles.update {
-            $0[long] = identity
-            // As 0.3.x spelled them
-            $0[otherShort] = otherIdentity
-            $0[unusedShort] = unusedIdentity
-        }
-        store.prefs.set([short, otherShort], .appliedFiles)  // in use, spelled the other way
+        try await store.ownedFiles.update { $0[long] = identity }
+        store.prefs.set([short], .appliedFiles)  // in use, spelled the other way
         await store.cleanUpAndWait()
         #expect(FileManager.default.fileExists(atPath: short), "in use: kept")
-        #expect(FileManager.default.fileExists(atPath: otherShort), "in use: kept")
-        #expect(store.ownedFiles.files[otherShort] == nil && store.ownedFiles.files["/private" + otherShort] == otherIdentity, "taken over")
-        #expect(Desktop.isMissing(sandbox.file(unused)), "not in use: deleted")
-        #expect(store.ownedFiles.files[unusedShort] == nil && store.ownedFiles.files["/private" + unusedShort] == nil, "and forgotten")
+        store.prefs.set([String](), .appliedFiles)
+        await store.cleanUpAndWait()
+        #expect(Desktop.isMissing(sandbox.file(old)), "not in use: deleted")
         #expect(Desktop.canonicalPath(URL(filePath: short)) == Desktop.canonicalPath(URL(filePath: long)))
     }
 
@@ -612,13 +603,12 @@ private func jpeg(width: Int = 64, height: Int = 64) throws -> Data {
         let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
         sandbox.defaults.set(try custom.bookmarkData(options: .withSecurityScope), forKey: "folderBookmark")
-        let image = sample("selected")
+        let image = sample("old")
         try sandbox.download(image)
-        try testJPEG().write(to: custom.appending(path: image.fileName(uhd: true)))
-        let store = sandbox.store(feed: [image])
+        let store = sandbox.store(feed: [sample("new")])
         store.startWork()
         await store.refreshAndWait()
-        _ = try #require(await store.ensureDownloaded(sample("old")))
+        _ = try #require(await store.ensureDownloaded(image))
         let deleting = Gate(), waiting = Flag()
         defer { deleting.open() }
         let cleanup = Task {
@@ -1017,14 +1007,14 @@ nonisolated final class Flag: @unchecked Sendable {
 
     @Test func wrongTypesFallBackSafely() {
         let sandbox = TestSandbox(defaults: [
-            "source": 7, "menuBarSymbol": "trash", "lastCheck": "yesterday", "ownedFiles": ["a", 1], "rotation": 17,
+            "source": 7, "menuBarSymbol": "trash", "feedChecks": "yesterday", "ownedFiles": ["a", 1], "rotation": 17,
             "rotationPool": "everything", "screenFiles": "x",
         ])
         defer { sandbox.remove() }
         let store = sandbox.store()
         #expect(store.source == .bing && store.menuBarSymbol == MenuBarSymbol.all[0].name)
         #expect(store.rotation == 0 && store.rotationPool == .recent)
-        #expect(store.prefs.date(.lastCheck) == nil && store.ownedFiles.files.isEmpty && store.prefs.screenFiles.isEmpty)
+        #expect(store.lastSuccessfulCheck == nil && store.ownedFiles.files.isEmpty && store.prefs.screenFiles.isEmpty)
         store.select(offset: 5)
         store.select(offset: -99)
         #expect(store.index == 0 && store.current == nil)
@@ -1047,7 +1037,10 @@ private final class Volume {
         let base = try #require(volumeTests)
         image = base.appending(path: "volume-\(UUID().uuidString).dmg")
         mount = base.appending(path: "mount-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try Self.hdiutil(["create", "-quiet", "-size", "20m", "-fs", format, "-volname", name, image.path])
+        // Below about 33 MB there is no FAT32, only FAT12 or FAT16
+        try Self.hdiutil([
+            "create", "-quiet", "-size", format.hasSuffix("FAT32") ? "64m" : "20m", "-fs", format, "-volname", name, image.path,
+        ])
         try attach()
     }
 
@@ -1089,7 +1082,7 @@ struct VolumeTests {
     }
 
     /// exFAT and FAT (the usual USB stick formats) have no `RENAME_EXCL`: nothing could be saved there.
-    @Test(arguments: ["ExFAT", "MS-DOS"])
+    @Test(arguments: ["ExFAT", "MS-DOS", "MS-DOS FAT32"])
     func aFolderOnAnExFATOrFATDriveWorks(format: String) async throws {
         let volume = try Volume(format)
         defer { volume.destroy() }
@@ -1108,6 +1101,11 @@ struct VolumeTests {
         let store = try store(sandbox, folder: folder, feed: [a])
         try await SetImageOfTheDayIntent.run(store)
         #expect(sandbox.desktop.shown == [a.fileName(uhd: true)] && store.errorMessage == nil)
+        // The same file is recognized after the drive was unplugged
+        let saved = folder.appending(path: a.fileName(uhd: true)), before = try #require(Desktop.fileIdentity(saved))
+        volume.detach()
+        try volume.attach()
+        #expect(Desktop.fileIdentity(saved) == before)
         let image = folder.appending(path: a.fileName(uhd: true))
         let recorded = try #require(store.ownedFiles.files[Desktop.canonicalPath(image)])
         #expect(Desktop.fileIdentity(image) == recorded && Desktop.allowsDeletion(recorded), "recorded as the copy it is")

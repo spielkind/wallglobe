@@ -63,7 +63,7 @@ jobs:
           "$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 .
 
   # Whether a pull request can affect the app at all. Documentation and the website don't need a macOS runner.
-  # Only files that nothing in the build reads are listed (docs/images is used by the UI tests).
+  # Only files that nothing in the build reads are listed (the photos in docs/images are used by the UI tests).
   changes:
     runs-on: ubuntu-latest
     permissions:
@@ -79,7 +79,7 @@ jobs:
         run: |
           # A renamed file counts under its old name, too
           files=$(gh api --paginate "$FILES" --jq '.[] | .filename, (.previous_filename // empty)')
-          docs='^([^/]+\.md|docs/.*\.md|site/.*|scripts/site-images\.sh|_typos\.toml|lychee\.toml|\.github/workflows/(pages|links|pr-title)\.yml)$'
+          docs='^([^/]+\.md|docs/.*\.md|docs/images/.*\.png|site/.*|scripts/site-images\.sh|_typos\.toml|lychee\.toml|\.github/workflows/(pages|links|pr-title)\.yml)$'
           if [[ -n "$files" ]] && ! grep -qvE "$docs" <<< "$files"; then
             echo "Documentation or website only: no build"
             echo "app=false" >> "$GITHUB_OUTPUT"

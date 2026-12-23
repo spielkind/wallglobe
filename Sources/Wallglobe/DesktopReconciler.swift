@@ -62,16 +62,19 @@ struct DesktopReconciler {
 
     /// Puts the intended images on Spaces and displays that just became visible. `wanted` is asked once
     /// more right before the desktop changes: the checks take time, and a newer state wins.
-    func showOnNewlyVisible(_ intent: DesktopIntent, from images: ImageRepository, wanted: () -> Bool) async {
+    /// Returns whether it still was.
+    @discardableResult
+    func showOnNewlyVisible(_ intent: DesktopIntent, from images: ImageRepository, wanted: () -> Bool) async -> Bool {
         let screens = desktop.screens
         let shown = shown
         let checks = await images.reapplyChecks(wanted: Set(screens.compactMap(intent.file)), shown: Set(shown.values))
-        guard wanted() else { return }
+        guard wanted() else { return false }
         set(where: shown) { screen in
             guard let current = shown[screen.key], (checks.shown[current] ?? .unknown).mayBeReplaced else { return nil }
             // Only Wallglobe's own images in its folders – the stored paths could have been edited
             return intent.file(for: screen).flatMap { checks.managed.contains($0) ? $0 : nil }
         }
+        return true
     }
 
     /// Swaps files (canonical path → new file) on the desktop and in the intent: for their variant, or for the
