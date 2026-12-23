@@ -154,7 +154,7 @@ final class Library {
             let quoted = Data("\"\(match.output.1)\"".utf8)
             if let id = try? JSONDecoder().decode(String.self, from: quoted) { hashes.insert(Wallpaper.shortHash(id)) }
         }
-        for match in text.matches(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_(?:bing|spotlight)_[A-Za-z0-9]+-([0-9a-f]{8})_(?:uhd|hd)/) {
+        for match in text.matches(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_[a-z]+_[A-Za-z0-9]+-([0-9a-f]{8})_(?:uhd|hd)/) {
             hashes.insert(String(match.output.1))
         }
         return hashes
@@ -239,7 +239,7 @@ final class Library {
 
     /// `bing-de-DE.json`, `spotlight-en-US.json`
     nonisolated static func isHistoryFile(_ name: String) -> Bool {
-        name.wholeMatch(of: /(bing|spotlight)-[A-Za-z]{2}-[A-Za-z]{2}\.json/) != nil
+        name.wholeMatch(of: /([a-z]+)-[A-Za-z]{2}-[A-Za-z]{2}\.json/).flatMap { Source(rawValue: String($0.output.1)) } != nil
     }
 
     nonisolated static let archiveName = "archive.json"

@@ -9,8 +9,8 @@ struct ApplyArbiter {
     }
 
     enum Reason {
-        case user, daily, rotation, folderMove
-        var automatic: Bool { self == .daily || self == .rotation }
+        case user, daily, rotation
+        var automatic: Bool { self != .user }
     }
 
     final class Request {
@@ -42,7 +42,6 @@ struct ApplyArbiter {
 
     struct Checkpoint {
         fileprivate var sequence = 0
-        fileprivate var changesExcludingMoves = 0
         fileprivate var rotationRevision = 0
     }
 
@@ -71,11 +70,6 @@ struct ApplyArbiter {
         !userIsChoosing && checkpoint.sequence == start.sequence && checkpoint.rotationRevision == start.rotationRevision
     }
 
-    /// An unsuccessful choice leaves the old image to move; only a real desktop change supersedes it.
-    func canMoveWallpapers(since start: Checkpoint) -> Bool {
-        !userIsChoosing && checkpoint.changesExcludingMoves == start.changesExcludingMoves
-    }
-
     func allowsDaily(applyNewestAfter: Int?, pending: Bool) -> Bool {
         !userIsChoosing && (applyNewestAfter == lastSuccessfulPick || pending)
     }
@@ -97,7 +91,7 @@ struct ApplyArbiter {
     func isCurrent(_ request: Request, generation: Int, session: DesktopSession, autoChange: Bool, rotationEnabled: Bool) -> Bool {
         guard session != .inactive, active[request.target] === request else { return false }
         switch request.reason {
-        case .user, .folderMove: return true
+        case .user: return true
         case .daily: return session == .active && autoChange && request.generation == generation
         case .rotation: return session == .active && rotationEnabled && request.generation == generation
         }
@@ -106,7 +100,6 @@ struct ApplyArbiter {
     /// Called only when at least one display changed. Only a successful manual pick for all displays
     /// in the current feed can stand in for the daily image.
     mutating func recordChange(_ request: Request, generation: Int, mainSucceeded: Bool) -> Bool {
-        if request.reason != .folderMove { checkpoint.changesExcludingMoves += 1 }
         guard request.reason == .user, request.target == .allScreens, request.generation == generation, mainSucceeded else { return false }
         lastSuccessfulPick = request.sequence
         return true

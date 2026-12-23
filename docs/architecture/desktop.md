@@ -13,17 +13,18 @@ flowchart LR
     Prep --> Wanted{"still wanted?"}
     Wanted -->|no| Drop["nothing changes"]
     Wanted -->|yes| SetNew["set and remember"]
-    Old["Space or display visible ·<br/>dimming · folder change"] --> May{"may the picture<br/>be replaced?"}
+    Old["Space or display<br/>became visible"] --> May{"may the picture<br/>be replaced?"}
     May -->|no| Keep["leave it alone"]
     May -->|yes| SetOld["set what is<br/>remembered"]
+    Swap["dimming ·<br/>folder change"] --> Files["swap Wallglobe's files,<br/>nothing else"]
 ```
 
 | Trigger | Wallglobe's own | macOS default or gone | someone else's | can't be read |
 |---|---|---|---|---|
 | Manual choice, daily image, rotation | replace | replace | replace | replace |
 | Space or display became visible | replace | replace | keep | keep |
-| *Dim in Dark Mode* switched | swap variant | swap if it was Wallglobe's | keep | keep |
-| Image folder changed | swap for the copy | swap if it was Wallglobe's | keep | keep |
+| *Dim in Dark Mode* switched | swap for its variant | keep | keep | keep |
+| Image folder changed | swap for the copy | keep, or download if it was Wallglobe's | keep | keep |
 
 `Desktop.kind` tells whose picture is shown:
 
@@ -44,9 +45,10 @@ name may take its place.
 `DesktopIntent` holds the image for each display (`screenFiles`) and one for displays without an entry
 (`appliedPath`).
 
-- It changes only for displays that really show their image, so a failed choice leaves it as it was.
+- A new image changes it only for displays that really show theirs, so a failed choice leaves it as it was.
 - A choice for all displays also sets the image for displays without an entry, if the main display shows it.
-- A choice for one display leaves everything else alone.
+- A choice for one display leaves everything else alone. Only the very first one also counts for displays without an
+  entry.
 
 ## Setting a new image
 
@@ -85,8 +87,8 @@ without waiting for the network; the last one to leave stops the transfer.
 `ImageRepository` hands out each image as an `ImageLease`: the file and the folder it was found in. While someone
 keeps the lease, the cleanup leaves the file alone and the folder stays readable.
 
-Choosing a folder, even the same one again, makes earlier leases *outdated*: their files may still be read and
-copied, but no longer put on the desktop. `ImageRepository.isCurrent` alone decides this.
+Another folder in use, also because a drive came or went, makes earlier leases *outdated*: their files may still be
+read and copied, but no longer put on the desktop. `ImageRepository.isCurrent` alone decides this.
 
 Access to a chosen folder (`FolderAccess`) ends by itself when neither the repository nor a lease needs it. After
 `stop` the repository keeps it, because pending writes may still need it.
@@ -110,6 +112,14 @@ work. It changes the image if at least 85 % of the interval has passed, and avoi
 - ***Different image on each display*** gives the main display the image of the day and the others the days before.
   Rotation gives each a different random image.
 
+## Swapping files
+
+Dimming and a folder change don't bring a new image, only another file for the same one. Both therefore do the same
+(`WallpaperStore.replaceFiles`): wherever the old file is on a display or remembered, the new one takes its place.
+
+That needs no waiting and no order. A picture or image chosen meanwhile is another file, so it stays; a choice that
+fails leaves the old file to be swapped. Displays that are unplugged get the right file when they are back.
+
 ## Dimming in Dark Mode
 
 macOS switches between a light and a dark wallpaper by itself if a HEIC file holds both images and the XMP property
@@ -117,15 +127,14 @@ macOS switches between a light and a dark wallpaper by itself if a HEIC file hol
 file next to the JPEG, with a copy that is 35 % darker. That takes about 0.7 s once per image. It works on the lock
 screen and while Wallglobe isn't running.
 
-Switching the option swaps Wallglobe's images on screen and the remembered ones, so Spaces shown later are right,
-too. Only the last of several quick switches counts.
+Switching the option [swaps the files](#swapping-files). Only the last of several quick switches counts.
 
 ## Changing the folder
 
-1. The images on screen and the favorites are copied while the old folder is still accessible.
-2. Each display is moved to its copy if it still shows what it showed before. An image that can't be copied
-   doesn't hold up the others, and a display connected meanwhile keeps its picture.
-3. A choice made meanwhile wins. If it fails, the old image is moved after all.
+1. The images in use and the favorites are copied while the old folder is still accessible.
+2. One image after the other [is swapped](#swapping-files) for its copy.
+3. One that can't be copied is downloaded if that is possible right away. Otherwise it stays where it is, and the menu
+   says so.
 
 If a chosen folder is unavailable, for example on an unplugged drive, Wallglobe uses the default folder and says
 so. When it is back, missing favorites are copied to it and the desktop stays as it is.

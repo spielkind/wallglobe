@@ -87,8 +87,8 @@ enum Desktop {
     nonisolated static func kind(of url: URL?, ownFolders: [URL]) -> ShownPicture {
         guard let url else { return .unknown }
         if isDefaultWallpaper(url) || isGone(url) { return .vacant }
-        let folder = url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
-        let inOwnFolder = ownFolders.contains { $0.standardizedFileURL.path(percentEncoded: false) == folder }
+        let folder = url.deletingLastPathComponent()
+        let inOwnFolder = ownFolders.contains { ImageRepository.isSameFolder($0, folder) }
         return inOwnFolder && isOwnFileName(url.lastPathComponent, includingLegacy: true) ? .own : .foreign
     }
 
@@ -144,13 +144,14 @@ enum Desktop {
     /// `…_<uhd|hd>_dim.heic`. Older versions used names without hash or size; those are recognised for
     /// re-applying, never for deleting.
     nonisolated static func isOwnFileName(_ name: String, includingLegacy: Bool = false) -> Bool {
+        func isOurs(_ source: Substring?) -> Bool { source.flatMap { Source(rawValue: String($0)) } != nil }
         if includingLegacy,
-            name.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_(bing|spotlight)_[A-Za-z0-9]+(-[0-9a-f]{8})?(_(uhd|hd))?\.jpg/) != nil
+            isOurs(name.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_([a-z]+)_[A-Za-z0-9]+(-[0-9a-f]{8})?(_(uhd|hd))?\.jpg/)?.output.1)
         {
             return true
         }
-        return name.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_(bing|spotlight)_[A-Za-z0-9]+-[0-9a-f]{8}_(uhd|hd)(\.jpg|_dim\.heic)/)
-            != nil
+        return isOurs(
+            name.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_([a-z]+)_[A-Za-z0-9]+-[0-9a-f]{8}_(uhd|hd)(\.jpg|_dim\.heic)/)?.output.1)
     }
 
     /// One spelling per path, for the record of Wallglobe's files and everything compared with it: `/var`,

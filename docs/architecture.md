@@ -25,6 +25,7 @@ flowchart LR
     Store --> Desk["DesktopReconciler<br/>displays"]
     Store --> Lib["Library · Preferences<br/>lists and settings"]
     Images --> Client
+    Desk --> Images
 ```
 
 `WallpaperStore` is the center: everything that happens arrives there, and it decides what to do. The parts
@@ -41,6 +42,15 @@ lists and screens through a small protocol, `ImageRepositoryHost`.
 6. **`DesktopReconciler` sets it**, if it is still wanted. The store remembers what each display should show.
 
 Choosing an image in the gallery starts at step 4. A new Space or display only needs step 6.
+
+## Words used in the code
+
+| Word | Means |
+|---|---|
+| *intent* | what each display should show, whether it does right now or not (`DesktopIntent`) |
+| *request* | a wish to change the desktop; a newer one can replace it (`ApplyArbiter.Request`) |
+| *lease* | an image file handed out; the cleanup leaves it alone while someone keeps it (`ImageLease`) |
+| *generation* | counts changes of source and region, so that results of the old feed can be told apart |
 
 ## The parts
 
@@ -72,6 +82,9 @@ Choosing an image in the gallery starts at step 4. A new Space or display only n
 | [`SystemHooks`](../Sources/Wallglobe/SystemHooks.swift) | access to macOS services that tests replace with stand-ins |
 | [`PreviewCache`](../Sources/Wallglobe/PreviewCache.swift) | decoded thumbnails |
 
+The store is the largest file. Its sections follow the path of an image: *Preferences*, *State*, *Lifecycle*,
+*Refresh*, *Gallery*, *Favorites*, *Actions*, *Applying*, *Files*, *Folder*.
+
 **Interface:**
 
 | File | Shows |
@@ -100,9 +113,9 @@ downloads stay free of UI code.
 |---|---|
 | when Wallglobe checks | `FeedSchedule`, `Plan.isFeedDue` |
 | which request wins | `ApplyArbiter` |
-| which pictures may be replaced | `DesktopReconciler.Trigger` |
+| which pictures may be replaced | `ShownPicture`, `DesktopReconciler` |
 | what the cleanup deletes | `ImageRepository`, `Desktop.removeOwnFiles`; read [Cleanup](architecture/storage.md#cleanup) first |
-| a setting | `Preferences`, `WallpaperStore`, `SettingsView` in `MenuView.swift` |
+| a setting | its key in `Preferences`, property and first value in `WallpaperStore`, `SettingsView` in `MenuView.swift`, translation |
 | a Shortcuts action | `Intents` |
 | texts and translations | [Localization](architecture/building.md#localization) |
 
@@ -116,5 +129,4 @@ Check every change against the [rules](architecture/rules.md#rules).
 3. its hosts in `WallpaperClient.allowedHosts` **and** in [SECURITY.md](../SECURITY.md),
 4. its schedule in `Plan.isFeedDue` and `Plan.nextPublication`, its history in `Plan.historyLimit` and
    `Plan.mergeHistory`,
-5. its name in the file name pattern in `Desktop` (`isOwnFileName`),
-6. parser tests with a recorded feed.
+5. parser tests with a recorded feed.

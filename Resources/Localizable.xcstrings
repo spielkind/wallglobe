@@ -181,6 +181,16 @@
         }
       }
     },
+    "An image in use couldn't be moved to the new folder.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein verwendetes Bild konnte nicht in den neuen Ordner verschoben werden."
+          }
+        }
+      }
+    },
     "Apply rule": {
       "localizations": {
         "de": {

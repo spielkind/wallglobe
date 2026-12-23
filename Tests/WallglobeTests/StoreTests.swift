@@ -1217,14 +1217,103 @@ extension TestSandbox {
         let main = replacedMain ? c : a
 
         store.resetFolder()
-        #expect(await eventually { sandbox.desktop.images.values.allSatisfy { $0.path.hasPrefix(sandbox.folder.path) } })
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images.values.allSatisfy { $0.path.hasPrefix(sandbox.folder.path) })
         #expect(sandbox.desktop.shown == [main.fileName(uhd: true), b.fileName(uhd: true)])
-        #expect(store.prefs.string(.appliedPath) == sandbox.file(main).path)
+        #expect(store.prefs.string(.appliedPath) == sandbox.file(a).path, "what new displays get is the same as before")
         store.rotation = 60
         sandbox.desktop.setScreens(["Main", "Side", "New"])
         sandbox.desktop.images["display-2"] = URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic")
         sandbox.system.app.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        #expect(await eventually { sandbox.desktop.shown[2] == main.fileName(uhd: true) })
+        #expect(await eventually { sandbox.desktop.shown[2] == a.fileName(uhd: true) })
+    }
+
+    /// Two displays with images of their own in a chosen folder; the side display's image is gone from it, so
+    /// that it has to be downloaded (held).
+    private func movingWithADownload(_ sandbox: TestSandbox, _ service: ControlledService, main: Wallpaper, side: Wallpaper) async throws
+        -> WallpaperStore
+    {
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        sandbox.defaults.set(try bookmark(custom), forKey: "folderBookmark")
+        let store = sandbox.store(client: service)
+        store.startWork()
+        await store.refreshAndWait(force: true)
+        store.applyCurrent()
+        service.release(1)
+        try #require(await eventually { sandbox.desktop.shown == [main.fileName(uhd: true), main.fileName(uhd: true)] })
+        store.select(offset: 1)
+        store.applyCurrent(onDisplay: try #require(store.displays.last))
+        service.release(2)
+        try #require(await eventually { sandbox.desktop.shown == [main.fileName(uhd: true), side.fileName(uhd: true)] })
+        try FileManager.default.removeItem(at: custom.appending(path: side.fileName(uhd: true)))
+        store.resetFolder()
+        try #require(await eventually { service.started == 3 }, "the move downloads the side display's image, held")
+        return store
+    }
+
+    @Test func aChoiceForOneDisplayDoesntKeepTheOtherFromMoving() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let (a, b, c) = (sample("a", day: "2026-12-10"), sample("b"), sample("c", day: "2026-12-07"))
+        let service = ControlledService(feed: [a, b, c])
+        defer { service.releaseAll() }
+        let store = try await movingWithADownload(sandbox, service, main: a, side: b)
+        store.select(offset: 1)
+        store.applyCurrent(onDisplay: try #require(store.displays.last))
+        service.release(4)
+        try #require(await eventually { sandbox.desktop.shown.last == c.fileName(uhd: true) })
+        service.release(3)
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images == ["display-0": sandbox.file(a), "display-1": sandbox.file(c)])
+        #expect(store.prefs.screenFiles["display-1"] == sandbox.file(c).path)
+    }
+
+    @Test func aDisplayUnpluggedDuringAMoveKeepsItsImage() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let (a, b) = (sample("a", day: "2026-12-10"), sample("b"))
+        let service = ControlledService(feed: [a, b])
+        defer { service.releaseAll() }
+        let store = try await movingWithADownload(sandbox, service, main: a, side: b)
+        sandbox.desktop.setScreens(["Main"])
+        service.release(3)
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images["display-0"] == sandbox.file(a))
+        #expect(store.prefs.screenFiles["display-1"] == sandbox.file(b).path, "it gets its image when it is back")
+        #expect(store.prefs.string(.appliedPath) == sandbox.file(a).path)
+    }
+
+    @Test func whyAnImageCouldntMoveStaysVisible() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let (a, b) = (sample("a", day: "2026-12-10"), sample("b"))
+        let service = ControlledService(feed: [a, b])
+        defer { service.releaseAll() }
+        let store = try await movingWithADownload(sandbox, service, main: a, side: b)
+        service.fail(3)
+        await store.folderWork?.value
+        #expect(sandbox.desktop.images["display-0"] == sandbox.file(a), "the other display moved")
+        #expect(store.errorMessage != nil)
+    }
+
+    /// From the default folder, whose images count as Wallglobe's also after the change.
+    @Test func aDimmingSwitchDuringAMoveDoesntStopIt() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let custom = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        let a = sample("a"), dimmed = Desktop.dimmedName(a.fileName(uhd: true))
+        let store = sandbox.store(feed: [a], image: try testJPEG())
+        store.startWork()
+        #expect(await store.applyNewest())
+        sandbox.system.panelAnswer = custom
+        await store.chooseFolder()
+        store.dimInDarkMode = true
+        await store.folderWork?.value
+        let moved = Desktop.canonicalPath(custom.appending(path: dimmed))
+        #expect(await eventually { sandbox.desktop.images["display-0"].map(Desktop.canonicalPath) == moved })
+        #expect(await eventually { store.prefs.string(.appliedPath).map { Desktop.canonicalPath(URL(filePath: $0)) } == moved })
     }
 
     /// The main display's image is neither in the old folder any more nor to be had from the network.
@@ -1408,6 +1497,7 @@ extension TestSandbox {
         store.resetFolder()
         if succeeds {
             service.release(2)
+            #expect(await eventually { sandbox.desktop.shown == [x.fileName(uhd: true)] && !store.isApplying })
             await store.folderWork?.value
             #expect(sandbox.desktop.shown == [x.fileName(uhd: true)], "not moved back to o")
         } else {
@@ -1532,7 +1622,8 @@ extension TestSandbox {
         #expect(ImageRepository.isSameFolder(active.folder, custom))
         let copy = try #require(await active.ensureDownloaded(favorite, anySize: true))
         #expect(ImageRepository.isSameFolder(copy.deletingLastPathComponent(), custom))
-        #expect(service.downloads.count == count && sandbox.desktop.changes == 0)
+        #expect(service.downloads.count == count, "copied, not downloaded")
+        #expect(sandbox.desktop.changes == 0)
         #expect(ImageRepository.isSameFolder(URL(filePath: "/a/b/"), URL(filePath: "/a/b")) && !ImageRepository.isSameFolder(nil, custom))
     }
 }

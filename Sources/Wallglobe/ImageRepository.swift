@@ -288,27 +288,20 @@ final class ImageRepository {
         let shown: ImageLease
     }
 
-    enum Preparation {
-        /// One entry per image; `nil`: it couldn't be loaded. All from the folder in use now.
-        case ready([DesktopImage?])
-        case unwanted
-    }
-
     /// Downloads the images (if needed) and makes their variants. If the folder changes meanwhile they are
     /// found again in the new one, so that a choice isn't lost; what is downloaded already comes along (also
-    /// offline).
-    /// `finishing`: whether the downloads are done and only the variants are being made.
+    /// offline). One entry per image (`nil`: it couldn't be loaded), all from the folder in use now; or `nil` if
+    /// they aren't wanted anymore.
     func prepare(
         _ wallpapers: [Wallpaper], for request: ApplyArbiter.Request, anySize: Bool, dimmed: @MainActor () -> Bool,
-        wanted: @MainActor () -> Bool, finishing: @MainActor (Bool) -> Void
-    ) async -> Preparation {
+        wanted: @MainActor () -> Bool
+    ) async -> [DesktopImage?]? {
         var previous: ImageFolder?
         while true {
-            finishing(false)
             let folder = current
             if let previous {
                 await copyImages(of: wallpapers, from: previous)
-                guard wanted() else { return .unwanted }
+                guard wanted() else { return nil }
             }
             previous = folder
             var originals: [ImageLease?] = []
@@ -317,11 +310,10 @@ final class ImageRepository {
                     await request.waitForFile {
                         await self.image(wallpaper, for: request.reason.automatic ? .automatic : .user, anySize: anySize)
                     })
-                guard wanted() else { return .unwanted }
+                guard wanted() else { return nil }
             }
             // Nothing to find again in another folder
-            if originals.allSatisfy({ $0 == nil }) { return .ready(originals.map { _ in nil }) }
-            finishing(true)
+            if originals.allSatisfy({ $0 == nil }) { return originals.map { _ in nil } }
             var images: [DesktopImage?] = []
             for original in originals {
                 guard let original else {
@@ -330,9 +322,17 @@ final class ImageRepository {
                 }
                 images.append(DesktopImage(original: original, shown: dimmed() ? await self.dimmed(original) : original))
             }
-            guard wanted() else { return .unwanted }
-            if isCurrent(folder), images.allSatisfy({ $0.map { isCurrent($0.shown) } ?? true }) { return .ready(images) }
+            guard wanted() else { return nil }
+            if isCurrent(folder), images.allSatisfy({ $0.map { isCurrent($0.shown) } ?? true }) { return images }
         }
+    }
+
+    /// The file for an image that moves to the folder in use, in the variant for the current dimming. Only
+    /// downloaded if that is possible right away: the picture is on the desktop already.
+    func imageToMove(_ wallpaper: Wallpaper, dimmed: @MainActor () -> Bool) async -> ImageLease? {
+        guard let original = await image(wallpaper, for: .automatic, anySize: true) else { return nil }
+        let variant = dimmed() ? await self.dimmed(original) : original
+        return dimmed() ? variant : original
     }
 
     /// The light/dark variant of an image, or the image itself if it can't be made.
@@ -351,12 +351,12 @@ final class ImageRepository {
     }
 
     /// The (un)dimmed counterpart of one of Wallglobe's images in its current or default folder.
-    func counterpart(of url: URL, dimmed: @MainActor () -> Bool) async -> ImageLease? {
+    func counterpart(of url: URL, dimmed: Bool) async -> ImageLease? {
         guard ImageFileChecks.isManaged(url, folders: [folder, defaultFolder.url]) else { return nil }
         let jpeg = url.deletingLastPathComponent().appending(path: Desktop.undimmedName(url.lastPathComponent))
         guard !Desktop.isMissing(jpeg) else { return nil }
         let original = lease(jpeg, in: current)
-        return dimmed() ? await self.dimmed(original) : original
+        return dimmed ? await self.dimmed(original) : original
     }
 
     /// Which wanted files are Wallglobe's and whose the shown pictures are – for the folder in use
@@ -634,7 +634,6 @@ final class ImageRepository {
     /// in any history or the favorites and not (possibly) on the desktop.
     /// Never touches other files, folders or links, or a file someone put at the same path later.
     /// Runs in the background, one at a time; a request while one runs repeats it afterwards.
-    /// `approved`: only these files (path → identity), as confirmed by the user.
     func cleanUp() {
         guard !stopped else { return }
         if cleanupTask != nil {
@@ -724,9 +723,7 @@ final class ImageRepository {
             !ownedFiles.isUnreadable
         else { return [:] }
         let keepNames = Set((protection.images + host.history + host.favorites).flatMap(\.allFileNames)).union(library.retainedFileNames)
-        let inUse =
-            host.shownPaths + prefs.strings(.appliedFiles) + prefs.screenFiles.values + [prefs.string(.appliedPath)].compactMap { $0 }
-        let keepPaths = Plan.protectedPaths(inUse)
+        let keepPaths = Plan.protectedPaths(host.shownPaths + prefs.strings(.appliedFiles) + prefs.desktopIntent.files)
         let candidates = ownedFiles.files.filter { activity.canRemove($0.key, preview: preview) }
         var removable: [String: String] = [:]
         for path in Plan.removableFiles(

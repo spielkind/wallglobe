@@ -58,15 +58,15 @@ views can collapse to zero height. The preview therefore has a fixed size.
 
 - **Focus:** the preview takes it when the gallery opens, but not again after a switch to another app. It shows a border
   only with Keyboard navigation on. A click on it only takes the focus back; a double-click opens the image.
-- **Previews** never start a download, except that Spotlight has no small images: *Show Preview* loads the 4K
-  original. It stops when the menu closes, unless something else needs the image. Reopening the gallery shows a
-  running download again.
-- **Which image is shown:** the best one on disk, with its real dimensions. An image from the archive leaves the place
-  in the list unchanged, so browsing continues there.
+- **Previews** come from disk. For Bing, a missing one is fetched in a small size while browsing. Spotlight has no
+  small images: *Show Preview* loads the 4K original. It stops when the menu closes, unless something else needs the
+  image. Reopening the gallery shows a running download again.
+- **The size shown** is that of the best file on disk, not what its name says. An image from the archive leaves the
+  place in the list unchanged, so browsing continues there.
 - **The checkmark** for the current wallpaper is read when the menu opens and after changes, not on every redraw. The UI
   reads no files while drawing.
-- **Accessibility:** controls carry labels and values, help texts double as VoiceOver hints, and the preview offers *Open
-  full size* as an action. The icon's description is "Wallglobe".
+- **Accessibility:** controls carry labels and values, help texts double as VoiceOver hints, and the preview offers
+  *Open full size* as an action. The icon's description is "Wallglobe".
 
 ## Sharing
 
@@ -98,7 +98,7 @@ app has no Dock icon.
 ## Shortcuts
 
 The actions in `Intents.swift` run in the app and use the same store. They wait for lists that are still being read,
-but not for downloads of favorites. macOS only lists them if the bundle contains `Metadata.appintents`, which
+but not for downloads of other favorites. macOS only lists them if the bundle contains `Metadata.appintents`, which
 `scripts/build.sh` creates; the build fails if actions are missing.
 
 ## Screenshots

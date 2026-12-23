@@ -1,7 +1,7 @@
 import Foundation
 import ImageIO
 
-/// File probes use snapshots. The store reserves the files and rechecks its state after each wait.
+/// File probes use snapshots. `ImageRepository` reserves the files and rechecks its state after each wait.
 nonisolated enum ImageFileChecks {
     @concurrent
     static func isReadableFile(_ url: URL) async -> Bool { FileManager.default.isReadableFile(atPath: url.path) }
@@ -17,9 +17,8 @@ nonisolated enum ImageFileChecks {
     }
 
     static func isManaged(_ url: URL, folders: [URL]) -> Bool {
-        let parent = url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
-        let folders = folders.map { $0.standardizedFileURL.path(percentEncoded: false) }
-        return folders.contains { $0 == parent || $0 == parent + "/" || $0 + "/" == parent } && Desktop.isOwnFile(url)
+        let parent = url.deletingLastPathComponent()
+        return folders.contains { ImageRepository.isSameFolder($0, parent) } && Desktop.isOwnFile(url)
     }
 
     @concurrent

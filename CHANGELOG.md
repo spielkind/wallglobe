@@ -12,6 +12,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   keeps its folder accessible and is safe from the cleanup. No changes to the interface, settings or
   stored file formats.
 
+### Fixed
+- Changing the image folder: setting an image on one display, unplugging a display or switching *Dim in
+  Dark Mode* meanwhile no longer keeps the other images from moving, and an unplugged display keeps its
+  image. If an image can't be moved, the menu says so.
+
 ## [0.7.2] - 2026-12-23
 
 ### Fixed
