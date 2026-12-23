@@ -8,11 +8,12 @@ import Testing
         for (values, expected): ([String: Any], Retention) in [
             ([:], .always), (["keepArchive": true], .always), (["keepArchive": false], .current),
             (["retention": "unknown"], .always), (["retention": "month"], .month),
+            (["retention": "current", "keepArchive": false], .current),
         ] {
             let sandbox = TestSandbox(defaults: values)
             defer { sandbox.remove() }
             let store = sandbox.store()
-            #expect(store.retention == expected)
+            #expect(store.retention == expected && sandbox.defaults.object(forKey: "keepArchive") == nil)
             store.retention = .quarter
             #expect(sandbox.store().retention == .quarter && sandbox.defaults.object(forKey: "keepArchive") == nil)
         }

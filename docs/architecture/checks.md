@@ -78,7 +78,7 @@ Every check, due or not, also retries lists that couldn't be saved.
 | Bing | the next image should be out, and the last check was before that or at least 30 minutes ago |
 | Bing without a publication time | the last check was an hour ago |
 | Spotlight | the last check was on another day |
-| both | never checked, the clock was set back, the loaded history isn't the one last checked, or an image is outstanding without a recorded check |
+| both | never checked, the clock was set back, or the loaded history isn't the one last checked |
 
 "Should be out" is the earlier of the newest start plus 24 hours and the next plausible future start.
 
@@ -90,7 +90,8 @@ displays took its place. A failed attempt leaves it outstanding; retrying doesn'
 
 **Switching source or region is for trying out.** The first successful check of the new feed marks what was there at the
 time of the switch as handled, so the desktop only changes with the next image, and a due rotation starts its interval
-again. A feed left just now goes on where it was: an image still outstanding there isn't lost. Once an image of another
+again. Spotlight has other images for every request, so what comes on a day already checked isn't new either. A feed left
+just now goes on where it was: an image still outstanding there isn't lost. Once an image of another
 feed was handled, it counts as new again. If no daily image was ever set, as on the first launch, the newest is set.
 
 ## One check at a time

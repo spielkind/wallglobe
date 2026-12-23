@@ -454,11 +454,14 @@ final class WallpaperStore: ImageRepositoryHost {
         let step = schedule(at: now).step(force: request.force, automatic: request.automatic)
         if step == .nothing { return }
         refreshQueue.beginWork(request)
-        // Only an attempt that ended counts: one cancelled by sleep is made up for on waking
-        func attempted() { if !Task.isCancelled { prefs.set(now, .lastAttempt) } }
+        // Only an attempt that ended counts: one interrupted by sleep is made up for on waking, also if the
+        // pause after an earlier one isn't over
+        func attempted(settled: Bool = true) {
+            guard !Task.isCancelled else { return }
+            if settled { prefs.set(now, .lastAttempt) } else { prefs.remove(.lastAttempt) }
+        }
         if step == .setImage {
-            await applyDailyIfNeeded(request)
-            attempted()
+            attempted(settled: await applyDailyIfNeeded(request))
             return
         }
         let source = source, market = market
@@ -473,6 +476,7 @@ final class WallpaperStore: ImageRepositoryHost {
             lastSuccessfulCheck = checked
             request.result = .success(())
             let selectedID = galleryState.listed(in: gallery)?.id
+            let wasOutstanding = prefs.handledImages[feed] != nil && schedule().imageIsPending
             let merged = Plan.mergeHistory(fetched, into: history, source: source, archive: archive)
             if let first = merged.first { prefs.set(first.id, .checkedImageID) }
             let changed = merged != history
@@ -489,12 +493,13 @@ final class WallpaperStore: ImageRepositoryHost {
             // daily image was ever set (the first launch)
             if let switched = prefs.date(.feedSwitched) {
                 prefs.remove(.feedSwitched)
-                if !prefs.handledImages.isEmpty, let newest = schedule().published.first, newest.wasAvailable(at: switched) {
+                if !prefs.handledImages.isEmpty, !wasOutstanding, let newest = schedule().published.first,
+                    newest.wasAvailable(at: switched)
+                {
                     prefs.handledImages[feed] = newest.id
                 }
             }
-            await applyDailyIfNeeded(request)
-            attempted()
+            attempted(settled: await applyDailyIfNeeded(request))
             if !Task.isCancelled, changed || retention != .always { images.cleanUp() }
         } catch {
             guard !Task.isCancelled, request.wanted, (error as? URLError)?.code != .cancelled else { return }
@@ -506,20 +511,23 @@ final class WallpaperStore: ImageRepositoryHost {
         }
     }
 
-    private func applyDailyIfNeeded(_ request: RefreshQueue.Request) async {
+    /// Returns whether that is settled for now; not if the Mac went to sleep meanwhile.
+    private func applyDailyIfNeeded(_ request: RefreshQueue.Request) async -> Bool {
         let schedule = schedule(), available = schedule.published
-        guard request.wanted, sessionActive, let newest = available.first,
+        guard sessionActive else { return false }
+        guard request.wanted, let newest = available.first,
             schedule.imageIsPending, !applyArbiter.userIsChoosing
-        else { return }
+        else { return true }
         let images = perDisplay ? Plan.daily(available, count: desktop.screens.count) : [newest]
         let change = applyArbiter.begin(.allScreens, reason: .daily, generation: generation)
         defer { applyArbiter.finish(change) }
         let outcome = await apply(images, for: change, unchanged: { request.wanted })
-        guard !Task.isCancelled, outcome == .applied else { return }
+        guard !Task.isCancelled, outcome == .applied else { return outcome != .invalidated }
         dailyImageHandled(newest)
         prefs.set(Date.now, .lastRotation)
         galleryState.showList()
         galleryState.selectRecent(newest.id, in: recent)
+        return true
     }
 
     /// What is due at `now`, with the settings and records of this moment.
@@ -535,8 +543,14 @@ final class WallpaperStore: ImageRepositoryHost {
     private func dailyImageHandled(_ newest: Wallpaper) { prefs.handledImages = [feed: newest.id] }
 
     private func feedChanged() {
-        // Back in a feed after a look at others: it goes on where it was, also with an image still to be set
-        if prefs.handledImages[feed] == nil { prefs.set(Date.now, .feedSwitched) } else { prefs.remove(.feedSwitched) }
+        // Back in a feed after a look at others: it goes on where it was, also with an image still to be set. But
+        // Spotlight has other images for every request; after today's check they aren't new
+        let checkedToday = prefs.checked(source, market).map { Calendar.current.isDateInToday($0) } == true
+        if prefs.handledImages[feed] == nil || (source == .spotlight && checkedToday) {
+            prefs.set(Date.now, .feedSwitched)
+        } else {
+            prefs.remove(.feedSwitched)
+        }
         prefs.set(Date.now, .lastRotation)  // no due rotation in the middle of trying out
         generation += 1
         applyArbiter.cancelAutomatic()

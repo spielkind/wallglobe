@@ -19,8 +19,8 @@ nonisolated final class ScriptedService: WallpaperService, @unchecked Sendable {
     private var counts = (fetches: 0, downloads: [String](), automatic: false)
     /// Holds fetches until opened.
     let fetchGate: Gate?
-    /// Holds background downloads (not the user's) until opened.
-    let backgroundGate: Gate?
+    /// Holds background downloads (not the user's) until opened. Set only while nothing is being downloaded.
+    var backgroundGate: Gate?
 
     init(feed: [Wallpaper] = [], image: Data = Data("image".utf8), fetchGate: Gate? = nil, backgroundGate: Gate? = nil) {
         feeds["*"] = feed
@@ -702,6 +702,60 @@ extension TestSandbox {
         let time = Date.now, today = WallpaperClient.today(time)
         let image = sample("a", day: today, source: .spotlight)
         #expect(image.wasAvailable(at: time) && !image.wasAvailable(at: time.addingTimeInterval(-26 * 60 * 60)))
+    }
+
+    /// Spotlight has other images for every request. Coming back on the same day isn't a reason to set one.
+    @Test(arguments: [false, true])
+    func lookingAtBingAndBackToSpotlightLeavesTheDesktopAlone(chosen: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "source": "spotlight"])
+        defer { sandbox.remove() }
+        let today = WallpaperClient.today()
+        let first = [spotlightSample("s1", day: today), spotlightSample("s2", day: today)]
+        let service = ScriptedService(feed: first)
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        if chosen {
+            store.select(offset: 1)
+            store.applyCurrent()
+            try #require(await eventually { store.applied?.id == first[1].id && !store.isApplying })
+        }
+        let shown = sandbox.desktop.shown
+        try #require(shown == [first[chosen ? 1 : 0].fileName(uhd: true)])
+        service.feed = [sample("bing")]
+        store.source = .bing
+        await store.refreshAndWait()
+        service.feed = [spotlightSample("s3", day: today)]
+        store.source = .spotlight
+        await store.refreshAndWait()
+        #expect(store.history.first?.name == "s3" && sandbox.desktop.shown == shown)
+
+        // The day after, there is a new one
+        store.prefs.recordCheck(.now.addingTimeInterval(-26 * 60 * 60), source: .spotlight, market: store.market)
+        service.feed = [spotlightSample("s4", day: today)]
+        await store.refreshAndWait(force: true)
+        #expect(sandbox.desktop.shown == [service.feed[0].fileName(uhd: true)])
+    }
+
+    /// The user's own check isn't cancelled by sleep, but its image is.
+    @Test func theImageOfAUsersCheckInterruptedBySleepIsSetOnWaking() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let gate = Gate(), old = sample("old"), new = sample("new", day: "2026-12-10")
+        defer { gate.open() }
+        let service = ScriptedService(feed: [old])
+        let store = sandbox.store(client: service)
+        store.startWork()
+        try #require(await eventually { sandbox.desktop.shown == [old.fileName(uhd: true)] && !store.busy })
+        service.feed = [new, old]
+        service.backgroundGate = gate
+        store.refresh(force: true)
+        try #require(await eventually { service.downloads.last == new.id })
+        sandbox.system.post(NSWorkspace.screensDidSleepNotification)
+        gate.open()
+        try #require(await eventually { !store.busy })
+        try #require(sandbox.desktop.shown == [old.fileName(uhd: true)])
+        sandbox.system.post(NSWorkspace.screensDidWakeNotification)
+        #expect(await eventually { sandbox.desktop.shown == [new.fileName(uhd: true)] })
     }
 
     @Test func aChosenImageSurvivesASwitchOfTheSource() async throws {

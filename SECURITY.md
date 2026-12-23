@@ -94,7 +94,7 @@ read, or the record can't be read, nothing is deleted; images named in a damaged
 newest 3 set-aside copies are kept. Before deleting, it moves the
 file into a private folder next to it and checks it there; a file that took its place meanwhile is
 put back untouched (under a "recovered" name if its name is taken again), and anything a crash left
-in that folder is put back – never deleted – at the next launch in the image folder in use then (in another
+in that folder is put back – never deleted – at the next launch, or once the drive is back, in the image folder in use then (in another
 folder, e.g. the default one after switching to a custom folder, it stays in the hidden
 `.wallglobe-trash` folder there).
 Automatic cleanup is off by default. A duration (1, 3 or 12 calendar months) additionally requires an

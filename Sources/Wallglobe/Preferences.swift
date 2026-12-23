@@ -45,12 +45,12 @@ struct Preferences {
     }
 
     func loadRetention() -> Retention {
+        // Until 0.8.0; without it a version before 0.7 keeps everything
+        defer { remove(.keepArchive) }
         if has(.retention) { return string(.retention).flatMap(Retention.init(rawValue:)) ?? .always }
+        guard has(.keepArchive) else { return .always }
         let policy: Retention = bool(.keepArchive, default: true) ? .always : .current
-        if has(.keepArchive) {
-            set(policy.rawValue, .retention)
-            remove(.keepArchive)  // a version before 0.7 would then keep everything
-        }
+        set(policy.rawValue, .retention)
         return policy
     }
 
