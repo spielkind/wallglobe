@@ -1063,7 +1063,7 @@ extension TestSandbox {
     }
 
     /// While a due rotation downloads its image: a choice wins, but a picture set in System Settings is
-    /// replaced like by any automatic change (`docs/architecture.md`).
+    /// replaced like by any automatic change (`docs/architecture/desktop.md`).
     @Test(arguments: [true, false])
     func aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse(choosing: Bool) async throws {
         let sandbox = TestSandbox()

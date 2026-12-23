@@ -55,7 +55,7 @@ repos:
         language: system
         files: \.(plist|entitlements)$
       # The rules, lists, files and downloads don't depend on the UI: only the files listed here may
-      # (docs/architecture.md, Overview). A new file is checked until it is added.
+      # (docs/architecture.md, The parts). A new file is checked until it is added.
       - id: appkit-imports
         name: AppKit only where the app talks to macOS
         entry: '^\s*(@?\w+(\(\w+\))? +)*import +(\w+ +)?(AppKit|Cocoa)\b'
