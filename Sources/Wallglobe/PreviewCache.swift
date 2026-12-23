@@ -1,7 +1,7 @@
 import AppKit
 import Observation
 
-/// Only the gallery's decoded thumbnails and their UI state. Full-size files belong to the store.
+/// Only the gallery's decoded thumbnails and their UI state. Full-size files belong to `ImageRepository`.
 @Observable
 final class PreviewCache {
     private(set) var images: [String: NSImage] = [:]
@@ -18,7 +18,7 @@ final class PreviewCache {
     }
 
     /// Track the worker, not the gallery waiter: closing the panel may leave other callers attached.
-    func trackDownload(of wallpaper: Wallpaper, using fetch: () async -> URL?) async -> URL? {
+    func trackDownload<File: Sendable>(of wallpaper: Wallpaper, using fetch: () async -> File?) async -> File? {
         guard !Task.isCancelled else { return nil }
         guard wallpaper.thumbnailURL == nil else { return await fetch() }
         let id = wallpaper.id, token = UUID()

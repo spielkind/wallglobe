@@ -16,6 +16,7 @@ flowchart LR
         Intents["App Intents<br/><i>Shortcuts</i>"]
         Store["WallpaperStore<br/><i>@Observable, MainActor</i>"]
         Events["SystemEvents<br/><i>notifications, network, schedules</i>"]
+        Images["ImageRepository<br/><i>folder · downloads · cleanup</i>"]
         Client["WallpaperClient<br/><i>Bing · Spotlight parsers</i>"]
         Desktop["Desktop · Dimming<br/><i>files · NSWorkspace · HEIC</i>"]
         Lib["Library · Preferences<br/><i>JSON · UserDefaults</i>"]
@@ -24,9 +25,13 @@ flowchart LR
         Item --> Store
         Intents --> Store
         Events --> Store
-        Store --> Client
-        Store --> Desktop
+        Store --> Images
+        Store -- "feeds" --> Client
+        Store -- "screens" --> Desktop
         Store --> Lib
+        Images -- "images" --> Client
+        Images -- "files" --> Desktop
+        Images -- "owned files" --> Lib
     end
 
     Client -- "HTTPS GET (allowlist)" --> MS[("www.bing.com<br/>fd.api.iris.microsoft.com<br/>res.public.onecdn.static.microsoft")]
@@ -46,7 +51,8 @@ flowchart LR
 | [`DockIcon.swift`](../Sources/Wallglobe/DockIcon.swift), [`LoginItem.swift`](../Sources/Wallglobe/LoginItem.swift) | The Dock icon (activation policy; brings the settings window back after switching) and launch at login (`SMAppService`); the store gets both through `SystemHooks`, tests have stand-ins |
 | [`FilePanels.swift`](../Sources/Wallglobe/FilePanels.swift) | The save and open panels (one at a time, brought to the front); the store gets them through `SystemHooks`, tests answer them |
 | [`MenuView.swift`](../Sources/Wallglobe/MenuView.swift) | The SwiftUI views: `MenuView` (gallery: recent/favorites, preview, pager, actions; footer) with fixed layout sizes, and `SettingsView`, the settings window's grouped form. See [UI notes](#ui-notes) |
-| [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | Observable state for the UI and Shortcuts. Owns lists and settings, runs refreshes and rotations, coordinates downloads and folder access, makes the final decisions about changing the desktop and deleting files |
+| [`WallpaperStore.swift`](../Sources/Wallglobe/WallpaperStore.swift) | Observable state for the UI and Shortcuts. Owns lists and settings, runs refreshes and rotations, makes the final decision about changing the desktop |
+| [`ImageRepository.swift`](../Sources/Wallglobe/ImageRepository.swift) | The image folder and everything in it: access to it, downloads, dimmed variants, the record of Wallglobe's files and their cleanup. Hands out files as leases, see [Image files and their folder](#image-files-and-their-folder) |
 | [`GalleryState.swift`](../Sources/Wallglobe/GalleryState.swift) | Collection, cursor, selection outside the lists and restoration after loading |
 | [`PreviewCache.swift`](../Sources/Wallglobe/PreviewCache.swift) | Decoded thumbnails, which to keep, failures and Spotlight preview download status |
 | [`RefreshQueue.swift`](../Sources/Wallglobe/RefreshQueue.swift) | One active check, merging waiting requests, cancellation and deferred network returns |
@@ -116,14 +122,20 @@ classDiagram
     WallpaperStore *-- PreviewCache
     WallpaperStore *-- RefreshQueue
     WallpaperStore *-- ApplyArbiter
-    WallpaperStore *-- DownloadPool
-    WallpaperStore *-- FileActivity
     WallpaperStore *-- SystemEvents
+    WallpaperStore *-- ImageRepository
+    ImageRepository *-- DownloadPool
+    ImageRepository *-- FileActivity
+    ImageRepository *-- OwnedFiles
+    ImageRepository ..> ImageLease : hands out
+    ImageLease --> ImageFolder
+    ImageFolder *-- FolderAccess
 ```
 
-The store owns all seven components on the main actor. Their APIs do not depend on `WallpaperStore`.
-They take values or operations, not a reference to the store. The store checks live settings, lists,
-files and screens before acting on a result. Only the store and `PreviewCache` need observable state.
+All of them live on the main actor, and none depends on `WallpaperStore`. They take values or operations;
+`ImageRepository` asks the store for live settings, lists and screens through the protocol
+`ImageRepositoryHost`. The store checks settings, lists and screens before acting on a result. Only the
+store, `ImageRepository` and `PreviewCache` need observable state.
 
 `GalleryState` works on the lists passed in by the store. An archive pick outside both lists leaves
 the cursor in place so browsing returns to the previous image. `PreviewCache` checks the current
@@ -293,6 +305,7 @@ sequenceDiagram
     participant UI as MenuView
     participant S as WallpaperStore
     participant A as ApplyArbiter
+    participant R as ImageRepository
     participant C as WallpaperClient
     participant FS as Image folder
     participant D as Desktop / NSWorkspace
@@ -300,24 +313,26 @@ sequenceDiagram
     UI->>S: applyCurrent()
     S->>A: begin(target, reason, generation)
     A-->>S: request
-    S->>S: cachedFile? (UHD satisfies HD, not vice versa)
+    S->>R: prepare(wallpapers, request)
+    R->>R: downloaded already? (UHD satisfies HD, not vice versa)
     alt not cached
-        S->>C: download(wallpaper, uhd)
+        R->>C: download(wallpaper, uhd)
         C->>C: GET UHD (size-limited) → complete JPEG?
         C-->>C: fallback GET HD (only if sizes differ, not after cancellation)
-        C-->>S: data, gotUHD
-        S->>FS: write .partial (off the main actor)
-        S->>S: record path + file identity (volume UUID, file number, creation time) of the .partial in owned-files.json (flushed to disk)
-        S->>FS: rename without replacing (RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity); on exFAT/FAT a copy into a new O_EXCL file, recorded once flushed
+        C-->>R: data, gotUHD
+        R->>FS: write .partial (off the main actor)
+        R->>R: record path + file identity (volume UUID, file number, creation time) of the .partial in owned-files.json (flushed to disk)
+        R->>FS: rename without replacing (RENAME_EXCL) → <day>_<source>_<name>-<hash>_<uhd|hd>.jpg (keeps the identity); on exFAT/FAT a copy into a new O_EXCL file, recorded once flushed
     end
-    S->>A: isCurrent(request, ...) after each download
+    R->>A: is the request still wanted? (after each download)
     opt Dim in Dark Mode
-        S->>FS: <name>_dim.heic (original + 35 % darker, tagged apple_desktop:apr)
+        R->>FS: <name>_dim.heic (original + 35 % darker, tagged apple_desktop:apr)
     end
-    S->>A: isCurrent(request, ...) before changing the desktop
-    opt folderRevision changed since the files were looked up
-        S->>FS: copy what is downloaded to the new folder, then again from step 4
+    R->>A: is the request still wanted?
+    opt another folder is in use by now
+        R->>FS: copy what is downloaded to the new folder, then look for the files again
     end
+    R-->>S: leases of the originals and their variants, all from the folder in use
     S->>D: setDesktopImageURL per screen: one image everywhere, or one per screen (continue on errors)
     S->>A: recordChange if any screen succeeded
     S->>S: appliedID (main screen), appliedPath, screenFiles, appliedFiles (last 16) · shownWallpapers · cleanUp()
@@ -329,7 +344,7 @@ The same request covers an offline fallback, so it cannot overtake a newer choic
 triggered by a refresh checks that the refresh is still wanted before changing the desktop.
 
 All files of one `apply` come from the same folder. If the folder changes while they are downloaded or
-dimmed, the request stays valid and `apply` prepares them again in the new folder; what is downloaded
+dimmed, the request stays valid and `ImageRepository.prepare` gets them again in the new folder; what is downloaded
 already is copied along, so a choice also survives without a network. A rotation still listing the
 folder at that moment is dropped instead: it chose from files that may not be in the new one.
 
@@ -358,6 +373,39 @@ Support) is written atomically and flushed with `F_FULLFSYNC` (`fsync` where tha
 the rename; if it can't be written, the file doesn't get its name. Writes of the same file at once (a dimmed
 variant for two applies) share the first writer's result; if an earlier writer put the file there, that
 counts as success when it is the file Wallglobe recorded.
+
+### Image files and their folder
+
+`ImageRepository` hands out every image as an `ImageLease`: the file's URL together with the folder it was
+found in. As long as someone keeps the lease,
+
+- the cleanup leaves the file alone, and
+- the folder stays readable, even if another one was chosen meanwhile.
+
+A folder change replaces the `ImageFolder` object, also when the same folder is chosen again. That makes
+earlier leases *outdated*: their files can still be read and copied, but are no longer put on the desktop.
+`ImageRepository.isCurrent` compares the two objects and is the only place that decides this.
+
+```mermaid
+stateDiagram-v2
+    [*] --> InUse: image found or downloaded
+    InUse --> Outdated: another folder is in use
+    InUse --> Released: nobody keeps the lease
+    Outdated --> Released: nobody keeps the lease
+    Released --> [*]
+    note right of InUse
+        may be put on the desktop
+        cleanup keeps the file
+    end note
+    note right of Outdated
+        may only be read or copied
+        its folder stays readable
+    end note
+```
+
+Access to a chosen folder (`FolderAccess`) starts when the folder is opened and stops when neither the
+repository nor a lease refers to it anymore. No code has to remember to stop it. After `stop` the
+repository keeps the access, because pending writes may still need it.
 
 ### Spaces and displays
 
@@ -443,15 +491,15 @@ main actor unless marked otherwise. Work that must not block the UI is explicitl
   is gone are made off the main actor, too: re-applying on a Space switch or display change (whether the
   stored images are still Wallglobe's and what the screens show may be replaced), looking for a preview's
   file when the menu opens, finding favorites to download and the file for Shortcuts, whether an image is
-  downloaded already (`ensureDownloaded`, also for the HD fallback), what is at an image's name before and
+  downloaded already (`ImageRepository.image`, also for the HD fallback), what is at an image's name before and
   after downloading it (`download`: missing, usable – then it is used without the network, e.g. when
   another request published it meanwhile – or blocking) and the files copied to a new folder. All of them
   use `ImageFileChecks`. `FileActivity.withReservation` waits for any deletion to end, then counts
   reservations for the canonical paths without suspending in between. Cleanup skips those paths until
   the last lookup returns (for copying to a new folder: until the source is read). Writers register
   before waiting for deletion. A file published after a cleanup scan started is excluded from that
-  scan, not from an independent storage estimate. If the folder changed meanwhile (`folderRevision`, advanced on every
-  effective change: chosen, reset, recovered or lost), the result is `stale`: a cache lookup counts it as
+  scan, not from an independent storage estimate. If the folder changed meanwhile
+  (chosen, reset, recovered or lost), the result is `stale`: a cache lookup counts it as
   not downloaded, and a finished download looks at its name in the current folder again before writing.
   A download given up meanwhile (sleep, a preview whose menu closed) reports and writes nothing.
   Still on the main actor: switching *Dim in Dark Mode* (which images on screen are Wallglobe's) and, when
@@ -468,7 +516,7 @@ against stale results after an `await`:
 | `generation` | source or region changes | `runRefresh`, automatic `apply` | results of the old feed overwriting the new one |
 | `ApplyArbiter.isCurrent` and `canReapply` | a request claims a target | preparing the choice, applying and reapplying | a slow request replacing a newer choice; picks on different displays are independent until a request for all displays supersedes them |
 | `ApplyArbiter.canRotate`, `lastRotation` | rotation settings change or an image is requested or applied | rotation, after the folder listing | a rotation for old settings, or twice in one interval |
-| `folderRevision` | the effective folder changes (chosen, reset, recovered or lost) | file lookups and publishing, the folder listing for rotation, preparing the files in `apply`, moving images to a new folder | a lookup, a rotation or the desktop using the folder in use before; an earlier folder change re-applying its images |
+| `ImageRepository.isCurrent` | the effective folder changes (chosen, reset, recovered or lost) | file lookups and publishing, the folder listing for rotation, preparing the files in `apply`, dimming, moving images to a new folder | a lookup, a rotation or the desktop using the folder in use before; an earlier folder change re-applying its images |
 | `ApplyArbiter.canMoveWallpapers` | a manual choice is pending or a request other than a folder move changes the desktop | moving images to a new folder | a folder move undoing a choice, even one already underway when the folder changed |
 | `dimmingRevision` | *Dim in Dark Mode* switched | after making the variants | an earlier switch's bookkeeping |
 | `RefreshQueue` request identity | a check starts, finishes or is cancelled | `RefreshQueue.finish` | a late completion clearing the next check |
@@ -495,12 +543,12 @@ one of them. Test names are functions in `Tests/WallglobeTests`.
 | **Superseded requests:** a request that was replaced is never applied; its download may still finish for others waiting for it | what the user wants and what is being transferred have separate lifetimes | `ApplyArbiter.begin`, `Request.waitForFile`, `DownloadPool` | `preparingANewChoiceAlreadySupersedesAnOlderDownload`, `aCancelledCallerLeavesImmediatelyWithoutStoppingTheOtherWaiter` |
 | **User first:** a user's choice wins over automatic work | it is what the user asked for | `ApplyArbiter.userIsChoosing`, `canRotate`, `allowsDaily` | `theUsersChoiceWinsOverASlowImageOfTheDay`, `sleepingDuringAnAutomaticCheckDoesNotUndoAManualPick`, `aRotationYieldsToAChoiceButNotToAPictureSetBySomeoneElse` |
 | **Automatic changes** need an active session and the settings they started with | sleep, user switching and changed settings end their reason | `ApplyArbiter.isCurrent`, `stillWanted` | `automaticRequestsRequireAnActiveSessionAndCurrentSettings`, `sleepingDuringTheInitialCacheLookupStartsNoRotationDownload`, `aRotationForOldSettingsIsDropped` |
-| **One folder:** what was read from a folder before an `await` is used only while it is still the folder in use | the folder can change or disappear meanwhile | `folderRevision` in `reservedFileStates`, `reservedCachedFile`, `cachedSize`, `rotateIfDue`, `apply` | `aDownloadLandsInTheFolderChosenMeanwhile`, `aLookupWaitingForDeletionDoesNotUseThePreviousFolder`, `noScreenGetsAFileFromTheFolderInUseBefore`, `aChoiceBeingDimmedWhileTheFolderChangesIsSetFromTheNewOne`, `aRotationThatListedTheFolderInUseBeforeIsDropped` |
+| **One folder:** what was read from a folder before an `await` is used only while it is still the folder in use | the folder can change or disappear meanwhile | `ImageRepository.isCurrent`, `prepare` | `aDownloadLandsInTheFolderChosenMeanwhile`, `aLookupWaitingForDeletionDoesNotUseThePreviousFolder`, `noScreenGetsAFileFromTheFolderInUseBefore`, `aChoiceBeingDimmedWhileTheFolderChangesIsSetFromTheNewOne`, `aRotationThatListedTheFolderInUseBeforeIsDropped`, `aFileHandedOutBeforeAFolderChangeIsOutdated`, `aDimmingSwitchDuringAFolderChangeRemembersNoFileInTheOldFolder` |
 | **Dimming:** only the last switch changes the desktop | quick switches overlap | `dimmingRevision` | `onlyTheLastOfSeveralQuickDimmingSwitchesCounts`, `switchingDimmingWhileAnImageIsSetOnOneDisplayRecordsBoth` |
 | **Deletion:** only recorded files that are provably Wallglobe's and not in use are deleted, never through a link or a folder in their place | they lie among the user's own files | `removableFiles`, `FileActivity.withDeletion`, `Desktop.removeOwnFiles` | `RetentionTests`, `cleanupKeepsFavoritesShownAndReplacedFiles`, `onlyTheRecordedFileIsDeletedNeverAFolderInItsPlace`, `aFileOnAnotherDriveWithTheSameNameIsKept` |
 | **No deletion on an incomplete picture:** not while a list is unreadable or an image is being set | either could name the file | `removableFiles`, `runCleanUp` | `aListSetAsideByTheCleanupKeepsItsImages`, `anUnreadableSetAsideCopyStopsTheCleanup`, `cleanupKeepsTheFileOfAnImageThatIsBeingSet` |
 | **Existing data survives a failure:** a failed or interrupted write leaves the file it would have replaced as it was | full disks, crashes and drives that are pulled | `DurableFile`, `Desktop.writePartial`, `Desktop.publish`, lists set aside instead of overwritten | `anOversizedSaveLeavesTheLastReadableFavoritesIntact`, `aDamagedFavoritesFileKeepsTheFavoriteImages`, `aRecordThatCantBeReadIsNeverOverwritten`, `aFileDoesNotGetItsNameIfItsRecordCantBeSaved` |
-| **Folder access:** each security-scoped access that is started is stopped exactly once, never while in use | leaked or lost access | `resolveFolder`, `apply`, `volumeUnmounted` | not covered by a test yet: [#60](https://github.com/spielkind/wallglobe/issues/60) |
+| **Folder access:** each security-scoped access that is started is stopped exactly once, never while in use | leaked or lost access | `FolderAccess`, `ImageLease` | `FolderAccessTests` |
 | **Quitting:** whatever writes is stopped before the pending writes are drained | nothing may be written afterwards | `stop`, `FileActivity.close` | `aWriterCanBeJoinedDuringShutdownButNotRestarted`, `quitDrainsTheFinalRecordOfACopy` |
 
 ### If the app is interrupted
@@ -808,6 +856,8 @@ ownership and identity (folders and symlinks are never "own files"), exclusive w
 rules for Spaces, the check schedule (`SchedulingTests`), preference fallbacks and the market detection.
 `GalleryStateTests`, `PreviewCacheTests`, `RefreshQueueTests` and `ApplyArbiterTests` exercise the
 selection, thumbnail lifetime, queue transitions and competing wallpaper requests without a store.
+`ImageRepositoryTests` covers leases across folder changes and cleanup, `FolderAccessTests` that access to a
+chosen folder is started and stopped in pairs (counted by `TestSystem.folderAccess`).
 `DownloadPoolTests`, `FileActivityTests` and `SystemEventsTests` cover handoff order, overlapping
 reservations, writer shutdown, deletion barriers and stale scheduler callbacks in isolation.
 `VolumeTests` on the hosted runner advances the lower of two APFS file numbers until a real pair

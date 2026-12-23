@@ -278,6 +278,8 @@ final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable 
     private(set) var panelsShown = 0
     var whilePanelUp: (() -> Void)?
 
+    let folderAccess = CountedFolderAccess()
+
     init() { (network, networkInput) = AsyncStream.makeStream() }
 
     var hooks: SystemHooks {
@@ -308,7 +310,8 @@ final class ManualScheduler: NSBackgroundActivityScheduler, @unchecked Sendable 
                 unregister: { [weak self] in self?.loginStatus = .notRegistered },
                 openSettings: { [weak self] in self?.loginSettingsOpened += 1 }),
             saveLocation: { [weak self] _, hold in self?.answerPanel(hold) },
-            folderLocation: { [weak self] _, hold in self?.answerPanel(hold) })
+            folderLocation: { [weak self] _, hold in self?.answerPanel(hold) },
+            folderScope: folderAccess.scope)
     }
 
     private func answerPanel(_ hold: (Bool) -> Void) -> URL? {
@@ -1506,5 +1509,43 @@ extension DownloadTests {
         let actual = try #require(Desktop.fileIdentity(file))
         #expect(OwnedFiles(directory: store.library.directory, migrating: store.prefs).files[key(file)] == actual)
         #expect(try await write.value)
+    }
+}
+
+/// Shorthands for the files of a store.
+extension WallpaperStore {
+    var ownedFiles: OwnedFiles { images.ownedFiles }
+
+    func ensureDownloaded(
+        _ wallpaper: Wallpaper, for use: DownloadUse = .user, anySize: Bool = false, quiet: Bool = false
+    ) async -> URL? {
+        await images.image(wallpaper, for: use, anySize: anySize, quiet: quiet)?.url
+    }
+
+    func writeOwned(_ file: URL, _ make: @escaping () async throws -> (partial: URL, identity: String)?) async throws -> Bool {
+        try await images.writeOwned(file, make)
+    }
+
+    func cleanUpAndWait() async { await images.cleanUpAndWait() }
+}
+
+/// The real access to chosen folders, counting what was started and not stopped yet.
+@MainActor final class CountedFolderAccess {
+    private var counts: [String: Int] = [:]
+
+    func open(_ folder: URL) -> Int { counts[Desktop.canonicalPath(folder)] ?? 0 }
+    var isBalanced: Bool { counts.values.allSatisfy { $0 == 0 } }
+
+    var scope: SecurityScope {
+        SecurityScope(
+            start: { [self] url in
+                guard url.startAccessingSecurityScopedResource() else { return false }
+                counts[Desktop.canonicalPath(url), default: 0] += 1
+                return true
+            },
+            stop: { [self] url in
+                url.stopAccessingSecurityScopedResource()
+                counts[Desktop.canonicalPath(url), default: 0] -= 1
+            })
     }
 }

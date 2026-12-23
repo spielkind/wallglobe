@@ -22,7 +22,7 @@ import Testing
         _ = await cache.trackDownload(of: image) {
             cache.waitForConsent(image.id)
             #expect(cache.isLoading(image.id) && !cache.needsDownload(image.id))
-            return nil
+            return nil as URL?
         }
         #expect(!cache.isLoading(image.id))
     }
@@ -32,7 +32,7 @@ import Testing
         defer { gate.open() }
         let first = Task {
             await cache.trackDownload(of: image) {
-                await gate.wait(); return nil
+                await gate.wait(); return nil as URL?
             }
         }
         try #require(await eventually { gate.isWaiting })
@@ -40,7 +40,7 @@ import Testing
             gate.open()
             _ = await first.value
             #expect(cache.isLoading(image.id))
-            return nil
+            return nil as URL?
         }
         #expect(!cache.isLoading(image.id))
     }

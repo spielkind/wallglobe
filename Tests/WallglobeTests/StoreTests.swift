@@ -1183,13 +1183,13 @@ extension TestSandbox {
         let service = ScriptedService(feed: [a])
         let store = sandbox.store(client: service)
         store.startWork()
-        #expect(store.hasCustomFolder && store.folderWarning == nil && WallpaperStore.isSameFolder(store.folder, custom))
+        #expect(store.hasCustomFolder && store.folderWarning == nil && ImageRepository.isSameFolder(store.folder, custom))
         #expect(await store.applyNewest())
         #expect(await store.addFavorite(favorite))
         let downloads = service.downloads.count
 
         store.resetFolder()
-        #expect(!store.hasCustomFolder && WallpaperStore.isSameFolder(store.folder, sandbox.folder))
+        #expect(!store.hasCustomFolder && ImageRepository.isSameFolder(store.folder, sandbox.folder))
         #expect(await eventually { sandbox.desktop.images["display-0"]?.deletingLastPathComponent().lastPathComponent == "Pictures" })
         #expect(sandbox.desktop.shown == [a.fileName(uhd: true)])
         #expect(FileManager.default.fileExists(atPath: sandbox.file(favorite).path), "favorites stay available offline")
@@ -1241,11 +1241,11 @@ extension TestSandbox {
                 name: NSWorkspace.didUnmountNotification, object: nil, userInfo: [NSWorkspace.volumeURLUserInfoKey: url])
         }
         unmount(sandbox.directory.appending(path: "Dis"))
-        #expect(WallpaperStore.isSameFolder(store.folder, custom))
+        #expect(ImageRepository.isSameFolder(store.folder, custom))
         unmount(disk)
-        #expect(store.folderWarning != nil && store.hasCustomFolder && WallpaperStore.isSameFolder(store.folder, sandbox.folder))
+        #expect(store.folderWarning != nil && store.hasCustomFolder && ImageRepository.isSameFolder(store.folder, sandbox.folder))
         sandbox.system.post(NSWorkspace.didMountNotification)
-        #expect(store.folderWarning == nil && WallpaperStore.isSameFolder(store.folder, custom))
+        #expect(store.folderWarning == nil && ImageRepository.isSameFolder(store.folder, custom))
     }
 
     /// An image being set while the folder changes ends first: if it fails, the wallpaper still moves along.
@@ -1487,7 +1487,7 @@ extension TestSandbox {
         let service = ScriptedService(image: try testJPEG())
         let store = sandbox.store(client: service)
         store.startWork()
-        #expect(store.folderWarning != nil && WallpaperStore.isSameFolder(store.folder, sandbox.folder))
+        #expect(store.folderWarning != nil && ImageRepository.isSameFolder(store.folder, sandbox.folder))
         let favorite = sample("offline")
         try #require(await store.addFavorite(favorite))
         let count = service.downloads.count
@@ -1505,11 +1505,11 @@ extension TestSandbox {
             sandbox.system.post(NSWorkspace.didMountNotification)
         }
         #expect(await eventually { active.folderWarning == nil })
-        #expect(WallpaperStore.isSameFolder(active.folder, custom))
+        #expect(ImageRepository.isSameFolder(active.folder, custom))
         let copy = try #require(await active.ensureDownloaded(favorite, anySize: true))
-        #expect(WallpaperStore.isSameFolder(copy.deletingLastPathComponent(), custom))
+        #expect(ImageRepository.isSameFolder(copy.deletingLastPathComponent(), custom))
         #expect(service.downloads.count == count && sandbox.desktop.changes == 0)
-        #expect(WallpaperStore.isSameFolder(URL(filePath: "/a/b/"), URL(filePath: "/a/b")) && !WallpaperStore.isSameFolder(nil, custom))
+        #expect(ImageRepository.isSameFolder(URL(filePath: "/a/b/"), URL(filePath: "/a/b")) && !ImageRepository.isSameFolder(nil, custom))
     }
 }
 

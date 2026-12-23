@@ -19,6 +19,9 @@ struct SystemHooks {
     var saveLocation: @MainActor (_ suggestedName: String, _ hold: (Bool) -> Void) async -> URL? = FilePanels.saveLocation
     var folderLocation: @MainActor (_ start: URL, _ hold: (Bool) -> Void) async -> URL? = FilePanels.folder
 
+    /// The access to the chosen folder.
+    var folderScope = SecurityScope()
+
     static var live: SystemHooks {
         SystemHooks(
             workspaceNotifications: NSWorkspace.shared.notificationCenter, appNotifications: .default,

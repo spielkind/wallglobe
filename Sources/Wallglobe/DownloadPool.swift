@@ -1,9 +1,9 @@
 import Foundation
 
-/// One in-flight transfer per image and requested size. Only the caller knows how to fetch and publish it.
-final class DownloadPool {
-    enum Use { case user, preview, automatic }
+enum DownloadUse { case user, preview, automatic }
 
+/// One in-flight transfer per image and requested size. Only the caller knows how to fetch and publish it.
+final class DownloadPool<File: Sendable> {
     private enum Key: Hashable {
         case hd(String), uhd(String)
     }
@@ -12,19 +12,19 @@ final class DownloadPool {
         let id: UUID
         let task: Task<Void, Never>
         let automatic: Bool
-        var waiters: [UUID: CheckedContinuation<URL?, Never>]
+        var waiters: [UUID: CheckedContinuation<File?, Never>]
 
-        func finish(with file: URL?) {
+        func finish(with file: File?) {
             for waiter in waiters.values { waiter.resume(returning: file) }
         }
     }
 
     private var running: [Key: Transfer] = [:]
 
-    func file(for id: String, uhd: Bool, use: Use, fetch: @escaping @MainActor () async -> URL?) async -> URL? {
+    func file(for id: String, uhd: Bool, use: DownloadUse, fetch: @escaping @MainActor () async -> File?) async -> File? {
         let key: Key = uhd ? .uhd(id) : .hd(id)
         let ticket = UUID()
-        let file: URL? = await withTaskCancellationHandler {
+        let file: File? = await withTaskCancellationHandler {
             await withCheckedContinuation { waiter in
                 guard !Task.isCancelled else { return waiter.resume(returning: nil) }
                 if let current = running[key], use == .automatic || !current.automatic {

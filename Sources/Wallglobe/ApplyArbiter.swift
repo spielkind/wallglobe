@@ -18,7 +18,7 @@ struct ApplyArbiter {
         let reason: Reason
         fileprivate let sequence: Int
         fileprivate let generation: Int
-        fileprivate var waiting: Task<URL?, Never>?
+        fileprivate var cancelWait: (() -> Void)?
 
         fileprivate init(target: Target, reason: Reason, sequence: Int, generation: Int) {
             self.target = target
@@ -31,10 +31,10 @@ struct ApplyArbiter {
         fileprivate var scope: Target { reason == .folderMove ? .allScreens : target }
 
         /// Cancel this request's wait, not the underlying transfer shared with other callers.
-        func waitForFile(_ load: @escaping @MainActor () async -> URL?) async -> URL? {
+        func waitForFile<File: Sendable>(_ load: @escaping @MainActor () async -> File?) async -> File? {
             let task = Task { await load() }
-            waiting = task
-            defer { waiting = nil }
+            cancelWait = { task.cancel() }
+            defer { cancelWait = nil }
             return await withTaskCancellationHandler {
                 await task.value
             } onCancel: {
@@ -125,11 +125,11 @@ struct ApplyArbiter {
     }
 
     private mutating func discard(_ scope: Target) {
-        active.removeValue(forKey: scope)?.waiting?.cancel()
+        active.removeValue(forKey: scope)?.cancelWait?()
     }
 
     private mutating func discardAll() {
-        for request in active.values { request.waiting?.cancel() }
+        for request in active.values { request.cancelWait?() }
         active.removeAll()
     }
 }
