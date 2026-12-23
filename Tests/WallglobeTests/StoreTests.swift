@@ -1256,6 +1256,38 @@ extension TestSandbox {
         #expect(await eventually { store.displays.count == 3 && sandbox.desktop.shown[2] == name })
     }
 
+    /// Two monitors without serial numbers share a UUID, so their images go by position. While the Mac sleeps one is
+    /// unplugged; later it is back, and macOS lists the two the other way round.
+    @Test func identicalMonitorsGetTheirImagesAgainAfterReconnecting() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "perDisplay": true])
+        defer { sandbox.remove() }
+        func connect(_ numbers: [CGDirectDisplayID], showing images: [URL?]) {
+            sandbox.desktop.screens = zip(Desktop.keys(for: numbers.map { _ in "U" }), numbers).map {
+                DesktopScreen(key: $0, number: $1, name: "Studio Display")
+            }
+            sandbox.desktop.images = [:]
+            for (screen, image) in zip(sandbox.desktop.screens, images) { sandbox.desktop.images[screen.key] = image }
+        }
+        let vacant = URL(filePath: "/System/Library/CoreServices/DefaultDesktop.heic")
+        connect([1, 2], showing: [vacant, vacant])
+        let new = sample("new", day: "2026-12-10"), old = sample("old")
+        let store = sandbox.store(feed: [new, old])
+        store.startWork()
+        await store.refreshAndWait()
+        let names = [new, old].map { $0.fileName(uhd: true) }
+        try #require(sandbox.desktop.shown == names)
+
+        sandbox.system.post(NSWorkspace.willSleepNotification)
+        connect([2], showing: [sandbox.file(old)])
+        sandbox.system.post(NSWorkspace.didWakeNotification)
+        #expect(await eventually { sandbox.desktop.shown == [names[0]] })
+
+        sandbox.system.post(NSWorkspace.willSleepNotification)
+        connect([2, 1], showing: [sandbox.file(new), vacant])
+        sandbox.system.post(NSWorkspace.didWakeNotification)
+        #expect(await eventually { sandbox.desktop.shown == names && store.displays.count == 2 })
+    }
+
     @Test func nothingIsReappliedWhenWallglobeDoesNotManageTheWallpaper() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }
@@ -1398,6 +1430,37 @@ extension TestSandbox {
             #expect(await run.value == .finished)
             #expect(sandbox.desktop.shown == [rotating.fileName(uhd: true)] && store.prefs.date(.lastRotation) != nil)
         }
+    }
+
+    /// The rotation's image is still loading when the user switches the region and then sets an image there.
+    @Test func aRotationFromBeforeASwitchOfTheRegionCantReplaceAChoice() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "market": "de-DE"])
+        defer { sandbox.remove() }
+        let gate = Gate(), american = [sample("d", day: "2026-12-10"), sample("e")]
+        defer { gate.open() }
+        let service = ScriptedService(feed: [sample("a", day: "2026-12-10"), sample("b")])
+        service.setFeed(american, market: "en-US")
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait()
+        try #require(sandbox.desktop.changes == 1)
+        service.backgroundGate = gate
+        store.prefs.remove(.lastRotation)
+        store.rotation = 60
+        let rotate = try #require(sandbox.system.schedulers["rotate"])
+        let run = Task { await rotate.run() }
+        try #require(await eventually { service.downloads.count == 2 })
+
+        store.market = "en-US"
+        await store.refreshAndWait()
+        #expect(sandbox.desktop.changes == 1)
+        store.select(offset: 1)
+        store.applyCurrent()
+        let chosen = [american[1].fileName(uhd: true)]
+        try #require(await eventually { sandbox.desktop.shown == chosen && !store.isApplying })
+        gate.open()
+        _ = await run.value
+        await store.refreshAndWait(force: true)
+        #expect(sandbox.desktop.shown == chosen && sandbox.desktop.changes == 2)
     }
 
     @Test func aPoolOfOneImageOnScreenLeavesEverythingAlone() async throws {
@@ -1619,6 +1682,36 @@ extension TestSandbox {
         #expect(await eventually { sandbox.desktop.images["display-0"].map(Desktop.canonicalPath) == moved }, "the wallpaper follows, too")
         #expect(await eventually { sandbox.system.folderAccess.open(old) == 0 }, "let go once everything is there")
         #expect(await eventually { store.images.isIdle } && store.errorMessage == nil)
+    }
+
+    /// The cleanup's deletion never ends on a drive that stopped responding: another folder works, and so does quitting.
+    @Test func aHangingFolderHoldsUpNeitherAnotherOneNorQuitting() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let new = sandbox.directory.appending(path: "New", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: new, withIntermediateDirectories: true)
+        let image = sample("a"), gate = Gate()
+        let store = sandbox.store(feed: [image])
+        let old = try #require(await store.ensureDownloaded(sample("old", day: "2001-01-01")))
+        let cleanup = Task {
+            await FileTestSeams.$beforeDeleting.withValue({ await gate.wait() }) {
+                store.retention = .current
+                await store.cleanUpAndWait()
+            }
+        }
+        defer { gate.open() }
+        try #require(await eventually { gate.isWaiting })
+        sandbox.system.panelAnswer = new
+        await store.chooseFolder()
+        #expect(await store.applyNewest())
+        let file = Desktop.canonicalPath(new.appending(path: image.fileName(uhd: true)))
+        #expect(sandbox.desktop.images["display-0"].map(Desktop.canonicalPath) == file)
+        let start = ContinuousClock.now
+        await store.finishPendingWrites()
+        #expect(gate.isWaiting && ContinuousClock.now - start < .seconds(15))
+        gate.open()
+        await cleanup.value
+        #expect(!Desktop.isMissing(old), "nothing is deleted after quitting began")
     }
 
     @Test func whyAnImageCouldntMoveStaysVisible() async throws {
