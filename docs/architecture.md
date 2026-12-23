@@ -315,6 +315,9 @@ sequenceDiagram
         S->>FS: <name>_dim.heic (original + 35 % darker, tagged apple_desktop:apr)
     end
     S->>A: isCurrent(request, ...) before changing the desktop
+    opt folderRevision changed since the files were looked up
+        S->>FS: copy what is downloaded to the new folder, then again from step 4
+    end
     S->>D: setDesktopImageURL per screen: one image everywhere, or one per screen (continue on errors)
     S->>A: recordChange if any screen succeeded
     S->>S: appliedID (main screen), appliedPath, screenFiles, appliedFiles (last 16) · shownWallpapers · cleanUp()
@@ -324,6 +327,11 @@ sequenceDiagram
 Each manual action claims its target before queueing work or waiting for a feed or folder listing.
 The same request covers an offline fallback, so it cannot overtake a newer choice. A rotation
 triggered by a refresh checks that the refresh is still wanted before changing the desktop.
+
+All files of one `apply` come from the same folder. If the folder changes while they are downloaded or
+dimmed, the request stays valid and `apply` prepares them again in the new folder; what is downloaded
+already is copied along, so a choice also survives without a network. A rotation still listing the
+folder at that moment is dropped instead: it chose from files that may not be in the new one.
 
 `apply` takes a list of images: one for every screen, or one per screen in screen order (main screen
 first) for *Different image on each display* – the image of the day on the main screen and the days
@@ -460,7 +468,7 @@ against stale results after an `await`:
 | `generation` | source or region changes | `runRefresh`, automatic `apply` | results of the old feed overwriting the new one |
 | `ApplyArbiter.isCurrent` and `canReapply` | a request claims a target | preparing the choice, applying and reapplying | a slow request replacing a newer choice; picks on different displays are independent until a request for all displays supersedes them |
 | `ApplyArbiter.canRotate`, `lastRotation` | rotation settings change or an image is requested or applied | rotation, after the folder listing | a rotation for old settings, or twice in one interval |
-| `folderRevision` | the folder changes | moving images to a new folder | an earlier folder change re-applying its images |
+| `folderRevision` | the effective folder changes (chosen, reset, recovered or lost) | file lookups and publishing, the folder listing for rotation, preparing the files in `apply`, moving images to a new folder | a lookup, a rotation or the desktop using the folder in use before; an earlier folder change re-applying its images |
 | `ApplyArbiter.canMoveWallpapers` | a manual choice is pending or a request other than a folder move changes the desktop | moving images to a new folder | a folder move undoing a choice, even one already underway when the folder changed |
 | `dimmingRevision` | *Dim in Dark Mode* switched | after making the variants | an earlier switch's bookkeeping |
 | `RefreshQueue` request identity | a check starts, finishes or is cancelled | `RefreshQueue.finish` | a late completion clearing the next check |
