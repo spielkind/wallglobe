@@ -42,7 +42,9 @@ they stay quiet and try again on wake, at the next scheduled check or when the n
 pending image from a current feed can be retried immediately. Automatic downloads only use a network
 that is neither in Low Data Mode nor expensive (personal hotspot, cellular). *Refresh now*, changing
 source or region and browsing images that aren't cached yet connect right away. Spotlight has no
-small previews, so its 4K image is only loaded when you click *Show Preview* or use the image.
+small previews, so its 4K image (about 2 MB) is loaded, and kept in the image folder, once you stay on it
+for a moment while browsing. Like automatic downloads, that doesn't happen on an expensive network or in
+Low Data Mode; there it is only loaded when you click *Show Preview* or use the image.
 
 **Sleep.** Wallglobe never keeps the Mac awake or wakes it: it takes no power assertion and uses no
 timers. Background checks are scheduled by macOS and deferred when macOS asks for it; when the Mac
