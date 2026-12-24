@@ -6,6 +6,24 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-24
+
+### Changed
+- Spotlight previews load by themselves while browsing. *Show Preview* only remains on expensive connections and in
+  Low Data Mode.
+- *Refresh now* with Windows Spotlight adds images to the gallery and no longer changes the wallpaper each time.
+- A photo set or added to the favorites in one Bing region also counts in the others.
+
+### Fixed
+- The gallery shows right after setting an image that it is the current wallpaper. Before, it took the previous one for
+  it until it was opened again, which then couldn't be set again.
+- After a switch of the source or region, the gallery starts at the newest image, not at one from the last visit.
+- Images from other regions no longer start over at the newest day after the feed, and a photo that a region had on
+  another day appears once.
+- Bing images from Australia have the description as their title instead of "Info".
+- A Spotlight image that comes again days later is listed with the day it came, not with an earlier one in between.
+- The window no longer shrinks for a moment while another region loads.
+
 ## [0.8.1] - 2026-12-23
 
 ### Added

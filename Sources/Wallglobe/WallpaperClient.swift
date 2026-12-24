@@ -384,9 +384,11 @@ nonisolated enum Bing {
             }
             let name = imageID.replacingOccurrences(of: "OHR.", with: "").prefix { $0 != "_" }
             let (caption, credit) = Wallpaper.splitCopyright(Wallpaper.cleanText(img.copyright ?? ""))
+            // Australia, for one, has no titles, only this placeholder
+            let title = Wallpaper.cleanText(img.title ?? "")
             let wallpaper = Wallpaper(
                 source: .bing, id: "bing-\(imageID)", name: Wallpaper.slug(String(name)),
-                title: Wallpaper.cleanText(img.title ?? caption), caption: caption, credit: credit,
+                title: title.isEmpty || title == "Info" ? caption : title, caption: caption, credit: credit,
                 infoURL: WallpaperClient.webLink(img.copyrightlink), day: day,
                 published: start,
                 uhdURL: image("_UHD.jpg"), hdURL: image("_1920x1080.jpg"), thumbnailURL: image("_1280x768.jpg")

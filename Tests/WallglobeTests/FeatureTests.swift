@@ -363,9 +363,10 @@ struct AcknowledgedNetwork: AsyncSequence {
     func makeAsyncIterator() -> AsyncIterator { AsyncIterator(base: base.makeAsyncIterator(), handled: handled) }
 }
 
-nonisolated func sample(_ name: String, day: String = "2026-12-09", source: Source = .bing) -> Wallpaper {
+nonisolated func sample(_ name: String, day: String = "2026-12-09", source: Source = .bing, photo: String? = nil) -> Wallpaper {
     Wallpaper(
-        source: source, id: "\(source.rawValue)-OHR.\(name)", name: name, title: name, caption: "", credit: nil, infoURL: nil, day: day,
+        source: source, id: "\(source.rawValue)-OHR.\(name)", name: photo ?? name, title: name, caption: "", credit: nil, infoURL: nil,
+        day: day,
         uhdURL: URL(string: "https://www.bing.com/th?id=OHR.\(name)_UHD.jpg")!,
         hdURL: URL(string: "https://www.bing.com/th?id=OHR.\(name)_1920x1080.jpg")!, thumbnailURL: nil)
 }

@@ -16,6 +16,8 @@ struct GalleryState {
     private(set) var outside: Wallpaper?
     /// The user looked around. The place in the list doesn't tell: they may be back at the first image.
     private var browsed = false
+    /// The user switched the feed or refreshed while at the newest image: new ones are shown from the newest on.
+    private(set) var followsNewest = false
 
     func items(history: [Wallpaper], favorites: [Wallpaper]) -> [Wallpaper] {
         collection == .favorites ? favorites : history
@@ -28,8 +30,17 @@ struct GalleryState {
     func canShowOlder(in items: [Wallpaper]) -> Bool { outside != nil ? !items.isEmpty : index < items.count - 1 }
     var canShowNewer: Bool { outside == nil && index > 0 }
 
-    mutating func select(offset: Int, in items: [Wallpaper]) {
+    mutating func followNewest() {
+        if collection == .recent, outside == nil, index == 0 { followsNewest = true }
+    }
+
+    private mutating func userBrowsed() {
         browsed = true
+        followsNewest = false
+    }
+
+    mutating func select(offset: Int, in items: [Wallpaper]) {
+        userBrowsed()
         if outside != nil {
             outside = nil
             return
@@ -38,7 +49,7 @@ struct GalleryState {
     }
 
     mutating func focus(_ wallpaper: Wallpaper, history: [Wallpaper], favorites: [Wallpaper]) {
-        browsed = true
+        userBrowsed()
         if let i = Self.index(of: wallpaper, in: items(history: history, favorites: favorites)) {
             outside = nil
             index = i
@@ -54,7 +65,7 @@ struct GalleryState {
     }
 
     mutating func show(_ requested: Collection, hasFavorites: Bool) {
-        browsed = true
+        userBrowsed()
         collection = requested == .favorites && !hasFavorites ? .recent : requested
     }
 
@@ -80,6 +91,12 @@ struct GalleryState {
     mutating func selectRecent(_ id: String?, in history: [Wallpaper]) {
         guard collection == .recent else { return }
         index = id.flatMap { id in history.firstIndex { $0.id == id } } ?? 0
+    }
+
+    /// A check brought a list: the place is kept, unless there is something new to follow.
+    mutating func listChecked(selected id: String?, isNew: Bool, in history: [Wallpaper]) {
+        selectRecent(followsNewest && isNew ? nil : id, in: history)
+        followsNewest = false
     }
 
     mutating func favoriteAdded() {

@@ -10,7 +10,7 @@ import Testing
         {"images":[{"startdate":"20261208","fullstartdate":"202612082300","urlbase":"/th?id=OHR.TempleApollo_DE-DE5931597426",
         "copyright":"Apollon-Tempel in Side, Antalya, Türkei (© ozgurdonmaz/Getty Images)",
         "copyrightlink":"https://www.bing.com/search?q=Apollon","title":"Im Glanz der Geschichte"},
-        {"startdate":"20261209","urlbase":"/th?id=OHR.Newer_DE-DE1","copyright":"No credit","title":"Newer"}]}
+        {"startdate":"20261209","urlbase":"/th?id=OHR.Newer_DE-DE1","copyright":"No credit","title":"Info"}]}
         """.utf8)
 
     @Test func parsesFeed() throws {

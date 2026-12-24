@@ -90,6 +90,8 @@ private struct Gallery: View {
     @State private var sharing: Task<Void, Never>?
     @State private var availability: ImageDimensions?
     @State private var checkedID: String?
+    /// The image whose 4K original couldn't be loaded for a preview without asking.
+    @State private var offered: String?
     /// Previews loaded on request; all cancelled when the menu closes.
     @State private var previewTasks: [Task<Void, Never>] = []
     /// The preview takes the keyboard focus when the gallery appears, so ← / → browse right away.
@@ -133,7 +135,10 @@ private struct Gallery: View {
                 preview(wallpaper)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(wallpaper.title).font(.title3.weight(.semibold)).lineLimit(2).help(wallpaper.title)
-                    Text(wallpaper.caption).font(.subheadline).foregroundStyle(.secondary).lineLimit(3).help(wallpaper.caption)
+                    // Without a title, that is the caption
+                    if wallpaper.caption != wallpaper.title {
+                        Text(wallpaper.caption).font(.subheadline).foregroundStyle(.secondary).lineLimit(3).help(wallpaper.caption)
+                    }
                     HStack(spacing: 5) {
                         if let credit = wallpaper.credit {
                             Text(credit).lineLimit(1).truncationMode(.tail).help(credit)
@@ -165,6 +170,13 @@ private struct Gallery: View {
             ]) {
                 await store.preview(for: wallpaper)
             }
+            // Not for every image that is only passed while browsing
+            .task(id: wallpaper.id) {
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                await store.loadMissingPreview(for: wallpaper)
+                if !Task.isCancelled { offered = wallpaper.id }
+            }
             .task(id: [wallpaper.id, store.folder.path, String(store.storageRevision)]) {
                 checkedID = nil
                 let size = await store.cachedSize(of: wallpaper)
@@ -194,7 +206,8 @@ private struct Gallery: View {
                 Button("Retry") { store.refresh(force: true) }.disabled(store.refreshing)
                 FeedMenu()
             }
-            .frame(height: 200)
+            // As high as with an image, so the window doesn't shrink and grow while another region loads
+            .frame(height: Layout.previewWidth * 9 / 16 + 122)
         }
     }
 
@@ -216,9 +229,9 @@ private struct Gallery: View {
                     ProgressView().controlSize(.small)
                 } else if store.failedPreviews.contains(wallpaper.id) {
                     Button("Retry", systemImage: "arrow.clockwise") { loadPreview(wallpaper) }
-                } else if store.needsPreviewDownload(wallpaper) {
-                    // Spotlight has no small previews – load the 4K image only when asked
-                    Button("Show Preview (4K, ~4 MB)", systemImage: "arrow.down.circle") { loadPreview(wallpaper) }
+                } else if offered == wallpaper.id, store.needsPreviewDownload(wallpaper) {
+                    // Spotlight has no small previews – on this connection, load the 4K image only when asked
+                    Button("Show Preview (4K, ~2 MB)", systemImage: "arrow.down.circle") { loadPreview(wallpaper) }
                 } else {
                     ProgressView().controlSize(.small)
                 }

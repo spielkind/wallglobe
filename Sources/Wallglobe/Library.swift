@@ -545,9 +545,23 @@ nonisolated enum Plan {
         let days = Dictionary(archive.map { ($0.id, $0.day) }, uniquingKeysWith: { first, _ in first })
         let known = Set(old.map(\.id))
         let additions = fetched.filter { !known.contains($0.id) }.map { image in
-            days[image.id].map { image.withDay($0) } ?? image
+            guard let day = days[image.id], day != image.day else { return image }
+            var returned = image.withDay(day)
+            returned.returnedDay = image.day
+            return returned
         }
         return Array((additions + old).prefix(limit))
+    }
+
+    /// Before 0.8.2, Spotlight images that came again were stored without the day they did. The list is in the order they
+    /// came, so that was at least the day of the ones after them.
+    static func addingReturnedDays(_ history: [Wallpaper]) -> [Wallpaper] {
+        var history = history, latest = ""
+        for i in history.indices.reversed() where history[i].source == .spotlight {
+            let day = history[i].returnedDay ?? history[i].day
+            if day < latest { history[i].returnedDay = latest } else { latest = day }
+        }
+        return history
     }
 
     /// A preview of tomorrow's image must not postpone today's check by another day.

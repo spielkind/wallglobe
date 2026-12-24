@@ -24,6 +24,8 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
     let uhdURL: URL
     let hdURL: URL
     let thumbnailURL: URL?
+    /// A Spotlight image that came again: the day it did. `day` stays, because it is in the name of its file.
+    var returnedDay: String? = nil
 
     /// Spotlight only serves one (4K) size.
     var hasSizes: Bool { uhdURL != hdURL }
@@ -48,7 +50,7 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
 
     /// The day for display, e.g. "9 Dec" (a calendar day, so it is formatted in UTC).
     var displayDay: String {
-        guard let date = Self.dayFormat.date(from: day) else { return day }
+        guard let date = Self.dayFormat.date(from: returnedDay ?? day) else { return day }
         var style = Date.FormatStyle.dateTime.day().month(.abbreviated)
         style.timeZone = .gmt
         return date.formatted(style)
@@ -57,7 +59,8 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
     /// Everything a feed or a stored history file provides is checked before use: the day and name end
     /// up in file names, the URLs are fetched or opened.
     var isValid: Bool {
-        Self.isValidDay(day) && !name.isEmpty && name == Self.slug(name) && !id.isEmpty && id.utf8.count <= Self.maxIDBytes
+        Self.isValidDay(day) && returnedDay.map(Self.isValidDay) != false && !name.isEmpty && name == Self.slug(name) && !id.isEmpty
+            && id.utf8.count <= Self.maxIDBytes
             && [title, caption, credit ?? ""].allSatisfy { $0.count <= Self.maxTextLength && $0.utf8.count <= Self.maxTextBytes }
             && WallpaperClient.isAllowed(uhdURL) && WallpaperClient.isAllowed(hdURL)
             && (thumbnailURL.map(WallpaperClient.isAllowed) ?? true)
@@ -137,7 +140,12 @@ nonisolated struct Wallpaper: Codable, Identifiable, Hashable, Sendable {
 
     /// What two images have in common if they are the same photo. Only Bing's names tell: a Spotlight image without a
     /// title shares its name with others.
-    var photo: String { source == .bing ? "\(source.rawValue) \(day) \(name)" : id }
+    /// The day isn't part of it: some regions have a photo days earlier or later than others.
+    var photo: String { source == .bing ? "\(source.rawValue) \(name)" : id }
+
+    func isSamePhoto(as other: Wallpaper) -> Bool {
+        id == other.id || (source == .bing && other.source == .bing && name == other.name)
+    }
 
     /// Bing's ids name the region: `bing-OHR.TempleApollo_DE-DE5931597426`.
     func isFrom(market: String) -> Bool { id.contains("_\(market.uppercased())") }

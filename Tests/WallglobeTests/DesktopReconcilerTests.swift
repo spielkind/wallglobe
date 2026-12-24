@@ -4,6 +4,22 @@ import Testing
 @testable import Wallglobe
 
 @Suite @MainActor struct DesktopReconcilerTests {
+    /// macOS still reports the picture before for a moment.
+    @Test func aPictureJustSetCountsAtOnce() {
+        let (a, b, c, other) = (URL(filePath: "/a"), URL(filePath: "/b"), URL(filePath: "/c"), URL(filePath: "/other"))
+        let start = ContinuousClock.now
+        let first = JustSet(b, reported: a, after: nil, now: start)
+        #expect(first.shown(reported: a, now: start) == b && first.shown(reported: b, now: start) == b)
+        #expect(first.shown(reported: other, now: start) == other, "set by someone else, or another Space")
+        #expect(first.shown(reported: a, now: start + .seconds(3)) == a, "it didn't take effect")
+
+        // Changed again before macOS reported the first change
+        let second = JustSet(c, reported: a, after: first, now: start + .milliseconds(50))
+        #expect([a, b, c].allSatisfy { second.shown(reported: $0, now: start + .milliseconds(100)) == c })
+        let back = JustSet(a, reported: a, after: first, now: start + .milliseconds(50))
+        #expect([a, b].allSatisfy { back.shown(reported: $0, now: start + .milliseconds(100)) == a })
+    }
+
     @Test func identicalMonitorsGetTheirPositionAppended() {
         #expect(Desktop.keys(for: ["U", "V", "U", "U"]) == ["U", "V", "U#2", "U#3"])
         #expect(Desktop.keys(for: ["U", "V"]) == ["U", "V"], "one of them was unplugged")
