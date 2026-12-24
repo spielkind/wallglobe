@@ -66,7 +66,40 @@ protocol DesktopEnvironment: AnyObject {
     func setImageURL(_ url: URL, for screen: DesktopScreen) throws
 }
 
+/// macOS reports a picture that was just set only a moment later (0.15 s on macOS 27), until then the one before.
+struct JustSet {
+    static let delay: Duration = .seconds(2)
+
+    let picture: URL
+    /// What may still be reported although it is no longer shown.
+    private let outdated: Set<URL>
+    private let time: ContinuousClock.Instant
+
+    init(_ picture: URL, reported: URL?, after earlier: JustSet?, now: ContinuousClock.Instant = .now) {
+        var outdated = Set([reported].compactMap { $0 })
+        if let earlier, now - earlier.time < Self.delay { outdated.formUnion(earlier.outdated.union([earlier.picture])) }
+        self.picture = picture
+        self.outdated = outdated.subtracting([picture])
+        time = now
+    }
+
+    /// Any other picture was set meanwhile by someone else.
+    func shown(reported: URL?, now: ContinuousClock.Instant = .now) -> URL? {
+        guard let reported, now - time < Self.delay, outdated.contains(reported) else { return reported }
+        return picture
+    }
+}
+
 final class SystemDesktop: DesktopEnvironment {
+    private var justSet: [String: JustSet] = [:]
+
+    init(notifications: NotificationCenter = NSWorkspace.shared.notificationCenter) {
+        // Another Space may really show the picture before
+        notifications.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.justSet = [:] }
+        }
+    }
+
     var screens: [DesktopScreen] {
         let screens = NSScreen.screens
         return zip(screens, Desktop.keys(for: screens.map(Desktop.uuid))).map { screen, key in
@@ -75,7 +108,8 @@ final class SystemDesktop: DesktopEnvironment {
     }
 
     func imageURL(for screen: DesktopScreen) -> URL? {
-        screen.screen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
+        let reported = screen.screen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
+        return justSet[screen.key].map { $0.shown(reported: reported) } ?? reported
     }
 
     func setImageURL(_ url: URL, for screen: DesktopScreen) throws {
@@ -84,6 +118,8 @@ final class SystemDesktop: DesktopEnvironment {
             .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
             .allowClipping: true,
         ]
+        let reported = NSWorkspace.shared.desktopImageURL(for: nsScreen)
         try NSWorkspace.shared.setDesktopImageURL(url, for: nsScreen, options: options)
+        justSet[screen.key] = JustSet(url, reported: reported, after: justSet[screen.key])
     }
 }

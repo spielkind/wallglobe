@@ -724,6 +724,8 @@ extension TestSandbox {
         service.feed = [spotlightSample("old", day: WallpaperClient.today())]
         await store.refreshAndWait(force: true)
         #expect(sandbox.desktop.shown == (sameDay ? shown : [old.fileName(uhd: true)]))
+        #expect(store.history[0].day == old.day && store.history[0].returnedDay == WallpaperClient.today())
+        #expect(store.history[0].displayDay == first.displayDay)
     }
 
     /// The network came back during the pause after a failed download; the retry is interrupted by sleep.
@@ -2323,7 +2325,7 @@ extension TestSandbox {
         store.library.archive = [new] + older
         store.menuOpened()
         await store.olderTask?.value
-        let expected = [new.id, older[2].id, older[4].id, older[6].id]
+        let expected = [new.id, older[2].id, older[6].id]
         #expect(store.gallery.map(\.id) == expected, "the current region's version, else the favorite")
         #expect(await store.pool(.downloaded).map(\.id) == expected)
         #expect(store.randomPool(downloaded: older).filter { $0.name == "Temple" && $0.day == "2026-11-01" }.map(\.id) == [older[2].id])
@@ -2331,6 +2333,95 @@ extension TestSandbox {
 
         let lakes = ["1", "2"].map { image("image", $0, source: .spotlight) }
         #expect(Plan.onePerPhoto(lakes) { _ in 0 } == lakes, "Spotlight images without a title share their name")
+    }
+
+    /// China had this photo a day later than Germany, whose images are in the folder.
+    @Test func anotherRegionsDaysDontMixIntoTheList() async throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        func image(_ name: String, _ market: String, _ day: Int) -> Wallpaper {
+            sample("\(name)_\(market)", day: "2026-12-\(day)", photo: name)
+        }
+        let german = [image("Snow", "DE-DE", 22), image("Bridge", "DE-DE", 21), image("Train", "DE-DE", 17), image("Alps", "DE-DE", 16)]
+        let chinese = [image("Bridge", "ZH-CN", 22), image("Banff", "ZH-CN", 21), image("Train", "ZH-CN", 18)]
+        let service = ScriptedService(feed: german)
+        service.setFeed(chinese, market: "zh-CN")
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait()
+        for image in german { try #require(await store.ensureDownloaded(image) != nil) }
+        store.library.archive = german
+        store.market = "zh-CN"
+        await store.refreshAndWait()
+        store.menuOpened()
+        await store.olderTask?.value
+        #expect(store.gallery == chinese + [german[3]])
+
+        // The same photo, whatever the region
+        #expect(await store.setFavorite(chinese[0], true))
+        store.applyCurrent()
+        try #require(await eventually { store.isOnDesktop(chinese[0]) && !store.isApplying })
+        #expect(store.isFavorite(german[1]) && store.isOnDesktop(german[1]) && !store.isShown(german[0]))
+        store.toggleFavorite(german[1])
+        #expect(store.favorites.isEmpty)
+    }
+
+    /// The region was last chosen days ago: its stored list comes first, then the feed.
+    @Test(arguments: [false, true])
+    func aSwitchedFeedStartsAtItsNewestImage(browses: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+        defer { sandbox.remove() }
+        let old = [sample("y", day: "2026-12-05"), sample("z", day: "2026-12-04")]
+        sandbox.library.saveHistory(old, source: .bing, market: "en-IN")
+        let gate = Gate(), service = ScriptedService(feed: [sample("x", day: "2026-12-11")] + old, fetchGate: gate)
+        defer { gate.open() }
+        let store = sandbox.store(client: service)
+        store.market = "en-IN"
+        try #require(await eventually { store.gallery == old })
+        if browses { store.select(offset: 1) }
+        gate.open()
+        await store.refreshAndWait()
+        #expect(store.gallery.count == 3 && store.current?.name == (browses ? "z" : "x"))
+    }
+
+    /// Spotlight has other images for every request: they are there to browse.
+    @Test func refreshingSpotlightAgainShowsNewImagesButLeavesTheDesktopAlone() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "source": "spotlight"])
+        defer { sandbox.remove() }
+        let today = WallpaperClient.today()
+        let service = ScriptedService(feed: [spotlightSample("s1", day: today)])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        let shown = sandbox.desktop.shown
+        try #require(shown == [service.feed[0].fileName(uhd: true)])
+        service.feed = [spotlightSample("s2", day: today)]
+        await store.refreshAndWait(force: true)
+        #expect(sandbox.desktop.shown == shown && store.current?.name == "s2")
+        store.select(offset: 1)
+        service.feed = [spotlightSample("s3", day: today)]
+        await store.refreshAndWait(force: true)
+        #expect(sandbox.desktop.shown == shown && store.current?.name == "s1" && store.index == 2)
+    }
+
+    /// Switched to Spotlight yesterday without a network. Today's image can't be downloaded; the user refreshes.
+    @Test func refreshingStillSetsAnImageThatCouldntBeDownloaded() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let today = WallpaperClient.today(), service = ScriptedService(feed: [sample("bing")])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        try #require(sandbox.desktop.changes == 1)
+        service.fetchError = URLError(.notConnectedToInternet)
+        store.source = .spotlight
+        await store.refreshAndWait()
+        store.prefs.set(Date.now.addingTimeInterval(-26 * 60 * 60), .feedSwitched)
+        service.fetchError = nil
+        service.feed = [spotlightSample("s1", day: today)]
+        service.failDownload(of: service.feed[0], with: URLError(.dataNotAllowed))
+        await store.refreshAndWait(force: true)
+        try #require(sandbox.desktop.changes == 1)
+        service.feed = [spotlightSample("s2", day: today)]
+        await store.refreshAndWait(force: true)
+        #expect(sandbox.desktop.shown == [service.feed[0].fileName(uhd: true)])
     }
 
     @Test func anotherFolderHasItsOwnOlderImages() async throws {
@@ -2428,11 +2519,16 @@ extension TestSandbox {
         await store.refreshAndWait(force: true)
 
         await store.preview(for: lake)
-        #expect(store.needsPreviewDownload(lake) && service.downloads.isEmpty, "4 MB only when asked for")
-        await store.preview(for: lake, download: true)
+        #expect(store.needsPreviewDownload(lake) && service.downloads.isEmpty)
+        // As on an expensive connection: offered instead
+        service.failDownload(of: lake, with: URLError(.dataNotAllowed))
+        await store.loadMissingPreview(for: lake)
+        #expect(store.needsPreviewDownload(lake) && store.failedPreviews.isEmpty && store.errorMessage == nil)
+        service.failDownload(of: lake, with: nil)
+        await store.loadMissingPreview(for: lake)
         #expect(store.previews[lake.id] != nil && !store.needsPreviewDownload(lake) && !store.isLoadingPreviewDownload(lake))
         #expect(await store.applyNewest())
-        #expect(service.downloads == [lake.id])
+        #expect(service.downloads == [lake.id, lake.id])
     }
 }
 

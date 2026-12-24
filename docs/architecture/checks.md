@@ -31,7 +31,7 @@ megapixels. The end of a transfer and the caller's wait can come in either order
 - **`id`** identifies an image across launches: `bing-<asset id with market>` or `spotlight-<entityId>`.
 - **`day`** is a calendar day, not a `Date`. For Bing it is the *region's* day: the feed's start time in UTC,
   rounded to the nearest UTC day, gives it whatever the Mac's time zone is. Spotlight images get the day they
-  were fetched.
+  were first fetched. If one comes again, the gallery shows that day (`returnedDay`); its file keeps the name.
 - **`published`** (Bing only) is the start time. The next image is expected 24 hours after the newest one.
 - **`isValid`** checks everything that ends up in a file name or URL. It filters feeds *and* stored histories, so
   an edited file can't point outside the folder or to a link that isn't `https`.
@@ -90,7 +90,8 @@ displays took its place. A failed attempt leaves it outstanding; retrying doesn'
 
 **Switching source or region is for trying out.** The first successful check of the new feed marks what was there at the
 time of the switch as handled, so the desktop only changes with the next image, and a due rotation starts its interval
-again. Spotlight has other images for every request, so what comes on a day already checked isn't new either; what the first check on a later day brings is. A feed left
+again. Spotlight has other images for every request, so only the first check of a day brings a new one. What *Refresh now*
+fetches later that day is there to browse and leaves the desktop alone. A feed left
 just now goes on where it was: an image still outstanding there isn't lost. Once an image of another
 feed was handled, it counts as new again. If no daily image was ever set, as on the first launch, the newest is set.
 

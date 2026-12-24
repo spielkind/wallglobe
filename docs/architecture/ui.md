@@ -59,11 +59,16 @@ views can collapse to zero height. The preview therefore has a fixed size.
 - **Focus:** the preview takes it when the gallery opens, but not again after a switch to another app. It shows a border
   only with Keyboard navigation on. A click on it only takes the focus back; a double-click opens the image.
 - **Previews** come from disk. For Bing, a missing one is fetched in a small size while browsing. Spotlight has no
-  small images: *Show Preview* loads the 4K original. It stops when the menu closes, unless something else needs the
-  image. Reopening the gallery shows a running download again.
+  small images, so the 4K original (about 2 MB) is loaded once an image has been selected for 0.3 s. On an expensive
+  connection or in Low Data Mode, *Show Preview* offers that instead. It stops when the menu closes, unless something
+  else needs the image. Reopening the gallery shows a running download again.
 - **Recent** starts with the feed's history. Further back follow the images of the archive that are from the same source
-  and still in the folder. They are looked up in one listing when the menu opens, and need no request.
-- **One photo, several regions:** Bing gives the same photo another id in each region. Lists of downloaded images show it
+  and still in the folder. For Bing, only those older than the feed: other regions' images of the last days would start
+  over at the newest day. They are looked up in one listing when the menu opens, and need no request.
+- **New images:** after a switch of the feed, or a refresh while the newest image is selected, the gallery goes on to
+  the newest one. Otherwise it stays where the user is.
+- **One photo, several regions:** Bing gives the same photo another id in each region, and sometimes another day, so its
+  name decides. The checkmark and the star count for all versions. Lists of downloaded images show it
   once, in the current region's version if there is one (`Plan.onePerPhoto`). The files stay separate, because sharing
   one would complicate the rules for deleting them.
 - **Source and region** can be switched on the picture, too. That only changes the gallery, so trying them out is free.

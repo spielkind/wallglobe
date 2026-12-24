@@ -77,6 +77,8 @@ sequenceDiagram
   counts as set.
 - **A chosen display is looked up again** by its number right before setting, because identical monitors can swap
   their keys when rearranged.
+- **macOS reports a new picture late**, about 0.15 s after it was set; until then the one before. `JustSet` bridges that
+  for 2 s, or the gallery would take the previous image for the current one.
 
 **Shared downloads.** `DownloadPool` keeps one transfer per image and size. A request by the user replaces a
 background transfer, which may not use every network, and everyone waiting moves along. Anyone can stop waiting

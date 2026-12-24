@@ -131,6 +131,8 @@ final class WallpaperStore: ImageRepositoryHost {
     }
     /// What the screens show right now (refreshed on events, not on every redraw); `nil`: unreadable.
     private(set) var shownWallpapers: [URL?] = []
+    /// The photos in them, as far as they are Wallglobe's.
+    private var shownPhotos: [String?] = []
     /// While > 0 (an open, save or share panel is up), the gallery panel and the
     /// window stay open even though they lose focus.
     private(set) var holdingUI = 0 {
@@ -391,6 +393,7 @@ final class WallpaperStore: ImageRepositoryHost {
     @discardableResult
     private func enqueue(_ request: RefreshQueue.Request) -> RefreshQueue.Request {
         guard !stopped else { return request }
+        if !request.automatic { galleryState.followNewest() }
         saveUnsavedLists()  // also when not due (no network needed)
         // Until the history is loaded, only runRefresh can decide whether an image needs a retry.
         if request.automatic {
@@ -475,15 +478,17 @@ final class WallpaperStore: ImageRepositoryHost {
             let fetched = try await client.fetch(source, market: market, automatic: request.automatic || !schedule().published.isEmpty)
             guard !Task.isCancelled, request.wanted else { return }
             let archive = source == .spotlight ? library.archive : []
-            let checked = Date.now
+            let checked = Date.now, previousCheck = prefs.checked(source, market)
             prefs.recordCheck(checked, source: source, market: market)
             lastSuccessfulCheck = checked
             request.result = .success(())
             let selectedID = galleryState.listed(in: gallery)?.id
-            let wasOutstanding = prefs.handledImages[feed] != nil && schedule().imageIsPending
+            // Not what a feed just switched to had before
+            let isTriedOut = prefs.handledImages[feed] == nil && prefs.date(.feedSwitched) != nil
+            let wasOutstanding = !isTriedOut && schedule().imageIsPending
             let merged = Plan.mergeHistory(fetched, into: history, source: source, archive: archive)
             if let first = merged.first { prefs.set(first.id, .checkedImageID) }
-            let changed = merged != history
+            let changed = merged != history, isNew = merged.first?.id != history.first?.id
             if changed {
                 history = merged
                 library.saveHistory(history, source: source, market: market)
@@ -492,18 +497,19 @@ final class WallpaperStore: ImageRepositoryHost {
             prunePreviews()
             errorMessage = nil
             log.notice("Fetched \(fetched.count) \(source.rawValue, privacy: .public) images for \(market, privacy: .public)")
-            galleryState.selectRecent(selectedID, in: recent)
+            galleryState.listChecked(selected: selectedID, isNew: isNew, in: recent)
             // What was there when the feed was switched isn't new: the desktop waits for the next image. Unless no
             // daily image was ever set (the first launch)
-            if let switched = prefs.date(.feedSwitched) {
-                prefs.remove(.feedSwitched)
-                // Spotlight has no publication times, and its images may be ones it had on an earlier day
-                let sameDay = Calendar.current.isDate(switched, inSameDayAs: checked)
-                if !prefs.handledImages.isEmpty, !wasOutstanding, let newest = schedule().published.first,
-                    source == .spotlight ? sameDay : newest.isPublished(at: switched)
-                {
-                    prefs.handledImages[feed] = newest.id
-                }
+            let switched = prefs.date(.feedSwitched)
+            prefs.remove(.feedSwitched)
+            if !prefs.handledImages.isEmpty, !wasOutstanding, let newest = schedule().published.first {
+                // Spotlight has no publication times and other images for every request. Only the first check of a day
+                // brings a new one; its images may be ones it had on an earlier day
+                let isKnown =
+                    source == .spotlight
+                    ? [switched, previousCheck].contains { $0.map { Calendar.current.isDate($0, inSameDayAs: checked) } == true }
+                    : switched.map(newest.isPublished) == true
+                if isKnown { prefs.handledImages[feed] = newest.id }
             }
             await applyDailyIfNeeded(request)
             attempted()
@@ -547,10 +553,8 @@ final class WallpaperStore: ImageRepositoryHost {
     private func dailyImageHandled(_ newest: Wallpaper) { prefs.handledImages = [feed: newest.id] }
 
     private func feedChanged() {
-        // Back in a feed after a look at others: it goes on where it was, also with an image still to be set. But
-        // Spotlight has other images for every request; after today's check they aren't new
-        let checkedToday = prefs.checked(source, market).map { Calendar.current.isDateInToday($0) } == true
-        if prefs.handledImages[feed] == nil || (source == .spotlight && checkedToday) {
+        // Back in a feed after a look at others: it goes on where it was, also with an image still to be set
+        if prefs.handledImages[feed] == nil {
             prefs.set(Date.now, .feedSwitched)
         } else {
             prefs.remove(.feedSwitched)
@@ -633,16 +637,20 @@ final class WallpaperStore: ImageRepositoryHost {
     /// current region's and a favorite.
     private func onePerPhoto(_ images: [Wallpaper], downloaded: Set<String> = []) -> [Wallpaper] {
         Plan.onePerPhoto(images) { image in
-            [downloaded.contains(image.id), image.isFrom(market: market), isFavorite(image)].reduce(0) {
+            let isFavorite = favorites.contains { $0.id == image.id }
+            return [downloaded.contains(image.id), image.isFrom(market: market), isFavorite].reduce(0) {
                 $0 * 2 + ($1 ? 1 : 0)
             }
         }
     }
 
     private func updateRecent() {
-        let known = Set(history.map(\.photo))
         // Not before the history: after a switch of the feed the gallery starts with its newest image
-        recent = history.isEmpty ? [] : history + onePerPhoto(older).filter { !known.contains($0.photo) }
+        guard let oldest = history.map(\.day).min() else { return recent = [] }
+        let known = Set(history.map(\.photo))
+        // Only what is further back: other regions' images of the last days would start over at the newest day
+        let earlier = source == .bing ? older.filter { $0.day < oldest } : older
+        recent = history + onePerPhoto(earlier).filter { !known.contains($0.photo) }.sorted { $0.day > $1.day }
     }
 
     func select(offset: Int) {
@@ -656,23 +664,30 @@ final class WallpaperStore: ImageRepositoryHost {
 
     /// Whether the image is on every screen right now (it may have been changed in System Settings).
     func isOnDesktop(_ wallpaper: Wallpaper) -> Bool {
-        let files = images.possibleFiles(of: wallpaper)
-        return !shownWallpapers.isEmpty && shownWallpapers.allSatisfy { $0.map(files.contains) == true }
+        let shown = screensShowing(wallpaper)
+        return !shown.isEmpty && !shown.contains(false)
     }
 
     /// Whether the image is on at least one screen.
     func isShown(_ wallpaper: Wallpaper) -> Bool {
-        let files = images.possibleFiles(of: wallpaper)
-        return shownWallpapers.contains { $0.map(files.contains) == true }
+        screensShowing(wallpaper).contains(true)
+    }
+
+    /// Another region's version of a photo counts as the photo.
+    private func screensShowing(_ wallpaper: Wallpaper) -> [Bool] {
+        let files = images.possibleFiles(of: wallpaper), photo = wallpaper.photo
+        return zip(shownWallpapers, shownPhotos).map { file, shown in shown == photo || file.map(files.contains) == true }
     }
 
     /// Re-reads what the screens show (on opening the menu and after changes).
     func updateShownWallpapers() {
         let shown = Desktop.shownWallpapers(on: desktop)
+        let wallpapers = shown.map(wallpaper(showing:)), photos = wallpapers.map { $0?.photo }
         if shown != shownWallpapers { shownWallpapers = shown }  // no redraw when nothing changed
+        if photos != shownPhotos { shownPhotos = photos }
         // What the main display shows now – it may have been changed in System Settings or on another Space,
         // or its metadata may only have arrived with the last refresh
-        let main = wallpaper(showing: shown.first ?? nil)
+        let main = wallpapers.first ?? nil
         if main?.id != applied?.id { applied = main }
     }
 
@@ -704,10 +719,17 @@ final class WallpaperStore: ImageRepositoryHost {
         previewCache.release(keeping: current?.id)
     }
 
-    /// Spotlight has no small previews; its 4K image (~4 MB) is only loaded when asked for.
+    /// Spotlight has no small previews, and its 4K image (~2 MB) couldn't be loaded without asking.
     func needsPreviewDownload(_ wallpaper: Wallpaper) -> Bool { previewCache.needsDownload(wallpaper.id) }
 
     func isLoadingPreviewDownload(_ wallpaper: Wallpaper) -> Bool { previewCache.isLoading(wallpaper.id) }
+
+    /// Loads the 4K image for a preview if there is no small one, unless the connection is expensive or in Low Data Mode.
+    func loadMissingPreview(for wallpaper: Wallpaper) async {
+        guard wallpaper.thumbnailURL == nil, previews[wallpaper.id] == nil, !isLoadingPreviewDownload(wallpaper) else { return }
+        _ = await images.image(wallpaper, for: .automatic, quiet: true)
+        await preview(for: wallpaper)
+    }
 
     func preview(for wallpaper: Wallpaper, download: Bool = false) async {
         guard previews[wallpaper.id] == nil else { return }
@@ -731,7 +753,7 @@ final class WallpaperStore: ImageRepositoryHost {
 
     // MARK: Favorites
 
-    func isFavorite(_ wallpaper: Wallpaper) -> Bool { favorites.contains { $0.id == wallpaper.id } }
+    func isFavorite(_ wallpaper: Wallpaper) -> Bool { favorites.contains { $0.isSamePhoto(as: wallpaper) } }
 
     /// Favorites are downloaded right away and never cleaned up, so they stay available offline.
     func toggleFavorite(_ wallpaper: Wallpaper) {
@@ -781,7 +803,7 @@ final class WallpaperStore: ImageRepositoryHost {
 
     @discardableResult
     private func changeFavorite(_ wallpaper: Wallpaper, add: Bool) -> Bool {
-        let updated = add ? [wallpaper] + favorites : favorites.filter { $0.id != wallpaper.id }
+        let updated = add ? [wallpaper] + favorites : favorites.filter { !$0.isSamePhoto(as: wallpaper) }
         guard library.saveFavorites(updated) else {
             errorMessage = String(localized: "Favorites couldn't be changed. The list may be too large.")
             return false
