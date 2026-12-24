@@ -2383,6 +2383,19 @@ extension TestSandbox {
         #expect(store.gallery.count == 3 && store.current?.name == (browses ? "z" : "x"))
     }
 
+    @Test func storedSpotlightImagesThatCameAgainGetTheirDay() async throws {
+        let sandbox = TestSandbox(defaults: ["source": "spotlight"])
+        defer { sandbox.remove() }
+        let days = ["2026-12-24", "2026-12-12", "2026-12-24", "2026-12-11", "2026-12-23", "2026-12-12"]
+        let stored = days.enumerated().map { spotlightSample("s\($0.offset)", day: $0.element) }
+        let store = sandbox.store()
+        sandbox.library.saveHistory(stored, source: .spotlight, market: "fr-FR")
+        store.market = "fr-FR"
+        try #require(await eventually { store.history.count == days.count })
+        #expect(store.history.map(\.day) == days, "the files keep their names")
+        #expect(store.history.map(\.returnedDay) == [nil, "2026-12-24", nil, "2026-12-23", nil, nil])
+    }
+
     /// Spotlight has other images for every request: they are there to browse.
     @Test func refreshingSpotlightAgainShowsNewImagesButLeavesTheDesktopAlone() async throws {
         let sandbox = TestSandbox(defaults: ["autoChange": true, "source": "spotlight"])

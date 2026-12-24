@@ -553,6 +553,17 @@ nonisolated enum Plan {
         return Array((additions + old).prefix(limit))
     }
 
+    /// Before 0.8.2, Spotlight images that came again were stored without the day they did. The list is in the order they
+    /// came, so that was at least the day of the ones after them.
+    static func addingReturnedDays(_ history: [Wallpaper]) -> [Wallpaper] {
+        var history = history, latest = ""
+        for i in history.indices.reversed() where history[i].source == .spotlight {
+            let day = history[i].returnedDay ?? history[i].day
+            if day < latest { history[i].returnedDay = latest } else { latest = day }
+        }
+        return history
+    }
+
     /// A preview of tomorrow's image must not postpone today's check by another day.
     static func nextPublication(in history: [Wallpaper], source: Source, now: Date) -> Date? {
         guard source == .bing else { return nil }

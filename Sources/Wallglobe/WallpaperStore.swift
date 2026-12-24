@@ -597,7 +597,7 @@ final class WallpaperStore: ImageRepositoryHost {
     }
 
     private func installHistory(_ stored: [Wallpaper], retrying: Bool) {
-        let limit = Plan.historyLimit(source)
+        let limit = Plan.historyLimit(source), stored = Plan.addingReturnedDays(stored)
         if !retrying || history.isEmpty {
             history = Array(stored.prefix(limit))
         } else if source == .spotlight {
