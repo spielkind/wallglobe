@@ -313,9 +313,8 @@ private struct Gallery: View {
                     .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
             } else {
                 Button("Set as Wallpaper") { store.applyCurrent() }
-                    // The visible title is short (German drops the verb); VoiceOver reads the whole action. A key of
-                    // its own that is its English text: an "en" translation would add an en.lproj to the app,
-                    // which then lacks the Siri phrases
+                    // The visible title is short (German drops the verb); VoiceOver reads the whole action,
+                    // which has a key of its own
                     .accessibilityLabel(Text("Set as wallpaper"))
                     // Voice Control: the visible title as well as the full one
                     .accessibilityInputLabels([Text("Set as Wallpaper"), Text("Set as wallpaper")])
@@ -350,7 +349,7 @@ private struct Gallery: View {
                         guard let file = await store.fileToShare(wallpaper), let view = shareAnchor.view,
                             view.window?.isVisible == true, !Task.isCancelled
                         else { return }
-                        SharePicker.show(file, from: view, hold: store.hold)
+                        SharePicker.show(file.url, keeping: file, from: view, hold: store.hold)
                     }
                 }
                 .background(ViewAnchor(anchor: shareAnchor))

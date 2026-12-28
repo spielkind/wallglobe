@@ -90,7 +90,8 @@ which would close the panel and the picker with it. `SharePicker` holds the gall
 - the user goes elsewhere: another app, ⌘-Tab, or Esc. The picker's menu runs in another process, so Wallglobe never
   sees that Esc.
 
-If the user has selected another image meanwhile, the picker for the earlier one doesn't open.
+If the user has selected another image meanwhile, the picker for the earlier one doesn't open. The picker keeps the
+image's lease, so the file isn't cleaned up while it is being shared.
 
 ## The settings window
 

@@ -6,7 +6,10 @@ struct Preferences {
         case source, market, uhd, autoChange, keepArchive, retention, showDockIcon, menuBarSymbol, folderBookmark
         case rotation, rotationPool, perDisplay, dimInDarkMode
         case appliedPath, appliedFiles, autoAppliedID, lastAttempt, lastRotation, screenFiles
-        case checkedImageID, feedChecks
+        case feedChecks
+        /// The newest image of each feed's last successful check. Until 0.8.2 that was `checkedImageID`, for the current
+        /// feed only.
+        case checkedImages, checkedImageID
         /// When the source or region was switched, until the first successful check; and the daily image that is done
         /// with, per feed (`handledImages`). Until 0.8.0 that was `autoAppliedID`, for the current feed only.
         case feedSwitched, handledImages
@@ -36,6 +39,13 @@ struct Preferences {
     func checked(_ source: Source, _ market: String) -> Date? {
         let value = defaults.dictionary(forKey: Key.feedChecks.rawValue)?[Library.historyName(source, market)] as? Double
         return value.map(Date.init(timeIntervalSince1970:))
+    }
+
+    func checkedImage(_ source: Source, _ market: String) -> String? { dictionary(.checkedImages)[Library.historyName(source, market)] }
+
+    func recordCheckedImage(_ id: String, source: Source, market: String) {
+        remove(.checkedImageID)
+        set(dictionary(.checkedImages).merging([Library.historyName(source, market): id]) { $1 }, .checkedImages)
     }
 
     func recordCheck(_ date: Date, source: Source, market: String) {

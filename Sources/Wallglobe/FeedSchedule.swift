@@ -29,7 +29,7 @@ nonisolated struct FeedSchedule {
     var imageIsPending: Bool { autoChange && published.first.map { $0.id != handledImageID } == true }
 
     var feedIsDue: Bool {
-        // Another feed was chosen, or the history of the last check failed to reach the disk before quitting
+        // Never checked, or the history of the last check failed to reach the disk
         guard let newest = history.first, newest.id == checkedImageID else { return true }
         let next = Plan.nextPublication(in: history, source: source, now: now)
         return Plan.isFeedDue(source: source, lastCheck: lastCheck, nextPublication: next, now: now)
@@ -38,7 +38,7 @@ nonisolated struct FeedSchedule {
     func step(force: Bool, automatic: Bool) -> Step {
         let onlyImage = imageIsPending && !feedIsDue
         if !force, isPausing || !(imageIsPending || feedIsDue) { return .nothing }
-        return automatic && onlyImage ? .setImage : .fetch
+        return onlyImage && (automatic || !force) ? .setImage : .fetch
     }
 
     private var isPausing: Bool { lastAttempt.map { (0..<Self.pause).contains(now.timeIntervalSince($0)) } == true }

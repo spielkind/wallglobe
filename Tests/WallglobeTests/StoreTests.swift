@@ -125,11 +125,15 @@ extension TestSandbox {
         let pending = Task { await store.fileToShare(a) }
         try #require(await eventually { service.started == 1 })
         store.select(offset: 1)
-        #expect(await store.fileToShare(b) == sandbox.file(b))
+        var shared = await store.fileToShare(b)
+        #expect(shared?.url == sandbox.file(b))
         pending.cancel()  // as the gallery does on paging
         store.select(offset: -1)
         service.release(1)
         #expect(await pending.value == nil, "browsing back does not revive an older request")
+        #expect(!store.images.isIdle, "safe from the cleanup while it is shared")
+        shared = nil
+        #expect(await eventually { store.images.isIdle })
     }
 
     @Test func offlineStatusUsesTheActualFileAndDoesNotDownload() async throws {
@@ -501,7 +505,7 @@ extension TestSandbox {
         await first.refreshAndWait(force: true)
         try #require(first.applied?.id == new.id)
         first.stop()
-        if legacy { first.prefs.remove(.checkedImageID) }
+        if legacy { first.prefs.remove(.checkedImages) }
         // Only the earlier history survived on disk. The last successful check is still current.
         sandbox.library.saveHistory([old], source: .spotlight, market: "de-DE")
         let service = ScriptedService()
@@ -796,9 +800,15 @@ extension TestSandbox {
         store.source = .bing
         await store.refreshAndWait()
         service.feed = [spotlightSample("s3", day: today)]
+        let fetches = service.fetches
         store.source = .spotlight
         await store.refreshAndWait()
-        #expect(store.history.first?.name == "s3" && sandbox.desktop.shown == shown)
+        #expect(store.history == first && store.current?.name == "s1" && service.fetches == fetches, "one request a day")
+        #expect(sandbox.desktop.shown == shown && store.lastSuccessfulCheck != nil && store.errorMessage == nil)
+        // Another region has no list yet
+        store.market = store.market == "fr-FR" ? "it-IT" : "fr-FR"
+        await store.refreshAndWait()
+        #expect(store.history.first?.name == "s3" && service.fetches == fetches + 1 && sandbox.desktop.shown == shown)
 
         // The day after, there is a new one
         store.prefs.recordCheck(.now.addingTimeInterval(-26 * 60 * 60), source: .spotlight, market: store.market)
@@ -2129,7 +2139,7 @@ extension TestSandbox {
 
         // Shortcuts get the JPEG behind it
         let (image, file) = try await GetCurrentWallpaperIntent.run(store)
-        #expect(image.id == a.id && file.lastPathComponent == jpeg)
+        #expect(try image.id == a.id && file.data == Data(contentsOf: sandbox.file(a)) && file.filename.hasSuffix(".jpg"))
 
         store.dimInDarkMode = false
         #expect(await eventually { sandbox.desktop.shown == [jpeg] })
@@ -2435,6 +2445,208 @@ extension TestSandbox {
         service.feed = [spotlightSample("s2", day: today)]
         await store.refreshAndWait(force: true)
         #expect(sandbox.desktop.shown == [service.feed[0].fileName(uhd: true)])
+    }
+
+    /// Back in Spotlight after another feed's image was set: its list of today has nothing new for the desktop, unless an
+    /// image was still to be set when it was left.
+    @Test(arguments: [false, true])
+    func comingBackToSpotlightAsksForNothingNew(outstanding: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "source": "spotlight"])
+        defer { sandbox.remove() }
+        let old = spotlightSample("old", day: "2026-12-01"), image = spotlightSample("s1", day: WallpaperClient.today())
+        let bing = sample("bing"), service = ScriptedService(feed: [old])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        store.prefs.recordCheck(.now.addingTimeInterval(-26 * 60 * 60), source: .spotlight, market: store.market)
+        service.feed = [image]
+        if outstanding { service.failDownload(of: image, with: URLError(.timedOut)) }
+        await store.refreshAndWait(force: true)
+        try #require(sandbox.desktop.shown == [(outstanding ? old : image).fileName(uhd: true)])
+        service.failDownload(of: image, with: nil)
+        service.feed = [bing]
+        store.source = .bing
+        await store.refreshAndWait()
+        if !outstanding { #expect(await store.applyNewest()) }
+        let fetches = service.fetches
+        store.source = .spotlight
+        await store.refreshAndWait()
+        #expect(service.fetches == fetches && store.history.first == image)
+        #expect(sandbox.desktop.shown == [(outstanding ? image : bing).fileName(uhd: true)])
+    }
+
+    /// The user set another feed's image and goes back without a network: that isn't a reason to change it, also later.
+    @Test(arguments: [false, true])
+    func comingBackToBingOfflineLeavesTheDesktopAlone(restart: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "market": "de-DE"])
+        defer { sandbox.remove() }
+        let image = bingSample("today", published: Date.now.addingTimeInterval(-3600))
+        let service = ScriptedService(feed: [image])
+        service.setFeed([bingSample("other", published: Date.now.addingTimeInterval(-3600))], market: "en-US")
+        var store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        store.market = "en-US"
+        await store.refreshAndWait()
+        #expect(await store.applyNewest())
+        let shown = sandbox.desktop.shown, changes = sandbox.desktop.changes
+        service.fetchError = URLError(.notConnectedToInternet)
+        store.market = "de-DE"
+        await store.refreshAndWait()
+        service.fetchError = nil
+        if restart {
+            store.stop()
+            store = sandbox.store(client: service)
+        }
+        store.refresh(force: !restart, automatic: true)  // forced as by the network coming back
+        await store.refreshAndWait(automatic: true)
+        #expect(store.history == [image] && sandbox.desktop.shown == shown && sandbox.desktop.changes == changes)
+
+        // The next image is new
+        let next = bingSample("next", day: "2026-12-10", published: Date.now)
+        service.feed = [next, image]
+        await store.refreshAndWait(force: true)
+        #expect(sandbox.desktop.shown == [next.fileName(uhd: true)])
+    }
+
+    /// Today's list didn't reach the disk. Back in Spotlight it is fetched again; whether today's image was set decides.
+    @Test(arguments: [false, true])
+    func aSpotlightListThatCouldntBeSavedNeitherChangesNorLosesTheImageOfTheDay(outstanding: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "source": "spotlight", "market": "de-DE"])
+        defer { sandbox.remove() }
+        let today = WallpaperClient.today(), old = spotlightSample("old", day: "2026-12-01"), s1 = spotlightSample("s1", day: today)
+        let service = ScriptedService(feed: [old])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        store.prefs.recordCheck(.now.addingTimeInterval(-26 * 60 * 60), source: .spotlight, market: store.market)
+        service.feed = [s1]
+        if outstanding { service.failDownload(of: s1, with: URLError(.timedOut)) }
+        await store.refreshAndWait(force: true)
+        let shown = sandbox.desktop.shown
+        service.feed = [sample("bing")]
+        store.source = .bing
+        await store.refreshAndWait()
+        sandbox.library.saveHistory([old], source: .spotlight, market: "de-DE")
+        service.feed = [spotlightSample("s2", day: today)]
+        store.source = .spotlight
+        await store.refreshAndWait()
+        #expect(store.history.first?.name == "s2")
+        #expect(sandbox.desktop.shown == (outstanding ? [service.feed[0].fileName(uhd: true)] : shown))
+    }
+
+    /// The list of today couldn't be saved. The user sets an image while the older one is loaded and the network is away.
+    @Test func aChoiceMadeWithAnOlderSpotlightListStays() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true, "source": "spotlight", "market": "de-DE"])
+        defer { sandbox.remove() }
+        let today = WallpaperClient.today(), old = spotlightSample("old", day: "2026-12-01")
+        let service = ScriptedService(feed: [spotlightSample("s1", day: today)])
+        let first = sandbox.store(client: service)
+        await first.refreshAndWait(force: true)
+        first.stop()
+        sandbox.library.saveHistory([old], source: .spotlight, market: "de-DE")
+        let store = sandbox.store(client: service)
+        service.fetchError = URLError(.notConnectedToInternet)
+        store.prefs.remove(.lastAttempt)
+        await store.refreshAndWait(automatic: true)
+        #expect(await store.ensureDownloaded(old) != nil)
+        store.applyCurrent()
+        try #require(await eventually { sandbox.desktop.shown == [old.fileName(uhd: true)] && !store.isApplying })
+        service.fetchError = nil
+        service.feed = [spotlightSample("s2", day: today)]
+        await store.refreshAndWait(automatic: true)
+        #expect(store.history.first?.name == "s2" && sandbox.desktop.shown == [old.fileName(uhd: true)])
+    }
+
+    /// Switched to Spotlight without a network. The next day's image can't be downloaded; the user looks at Bing and back.
+    @Test func anImageStillToBeSetSurvivesALookAtAnotherFeed() async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        let bing = sample("bing"), image = spotlightSample("s1", day: WallpaperClient.today()), service = ScriptedService(feed: [bing])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        service.fetchError = URLError(.notConnectedToInternet)
+        store.source = .spotlight
+        await store.refreshAndWait()
+        store.prefs.set(Date.now.addingTimeInterval(-26 * 60 * 60), .feedSwitched)
+        service.fetchError = nil
+        service.feed = [image]
+        service.failDownload(of: image, with: URLError(.timedOut))
+        await store.refreshAndWait(automatic: true)
+        service.feed = [bing]
+        store.source = .bing
+        await store.refreshAndWait()
+        service.failDownload(of: image, with: nil)
+        try #require(sandbox.desktop.shown == [bing.fileName(uhd: true)])
+        store.source = .spotlight
+        await store.refreshAndWait()
+        #expect(sandbox.desktop.shown == [image.fileName(uhd: true)])
+    }
+
+    @Test func anErrorOfTheFeedBeforeGoesWithTheSwitch() async throws {
+        let sandbox = TestSandbox(defaults: ["source": "spotlight"])
+        defer { sandbox.remove() }
+        let service = ScriptedService(feed: [spotlightSample("s1", day: WallpaperClient.today())])
+        let store = sandbox.store(client: service)
+        await store.refreshAndWait(force: true)
+        service.fetchError = URLError(.badServerResponse)
+        store.source = .bing
+        await store.refreshAndWait()
+        try #require(store.errorMessage != nil)
+        store.source = .spotlight
+        await store.refreshAndWait()
+        #expect(store.errorMessage == nil && store.history.count == 1)
+    }
+
+    /// A shortcut's check is running, or waits for another, when the user switches the feed.
+    @Test(arguments: [false, true])
+    func aShortcutGetsTheResultOfTheCheckThatReplacedItsOwn(waiting: Bool) async throws {
+        for failure in [nil, URLError(.badServerResponse)] {
+            let sandbox = TestSandbox(defaults: ["market": "de-DE"])
+            defer { sandbox.remove() }
+            let gate = Gate(), service = ScriptedService(feed: [sample("a")], fetchGate: gate)
+            defer { gate.open() }
+            let store = sandbox.store(client: service)
+            if waiting {
+                store.refresh(force: true)
+                try #require(await eventually { service.fetches == 1 })
+            }
+            let shortcut = Task { try await store.checkForNewImages() }
+            try #require(await eventually { service.fetches == 1 })
+            await Task.yield()
+            service.fetchError = failure
+            store.market = "en-GB"
+            store.market = "en-US"
+            gate.open()
+            let result = await shortcut.result
+            #expect(((try? result.get()) != nil) == (failure == nil))
+        }
+    }
+
+    /// While an image for all displays loads, one of them is unplugged and connected again.
+    @Test(arguments: [false, true])
+    func aDisplayUnpluggedWhileAnImageLoadsGetsItWhenItIsBack(inTime: Bool) async throws {
+        let sandbox = TestSandbox(defaults: ["autoChange": true])
+        defer { sandbox.remove() }
+        sandbox.desktop.setScreens(["Main", "Side"])
+        let a = sample("a", day: "2026-12-10"), b = sample("b"), service = ControlledService(feed: [a, b])
+        defer { service.releaseAll() }
+        let store = sandbox.store(client: service)
+        store.startWork()
+        service.release(1)
+        let first = a.fileName(uhd: true), second = b.fileName(uhd: true)
+        try #require(await eventually { sandbox.desktop.shown == [first, first] && !store.busy })
+        store.select(offset: 1)
+        store.applyCurrent()
+        try #require(await eventually { service.started == 2 })
+        func connect(_ names: [String]) {
+            sandbox.desktop.setScreens(names)
+            sandbox.system.app.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        }
+        connect(["Main"])
+        if inTime { connect(["Main", "Side"]) }
+        service.release(2)
+        try #require(await eventually { sandbox.desktop.shown.first == second && !store.isApplying })
+        if !inTime { connect(["Main", "Side"]) }
+        #expect(await eventually { sandbox.desktop.shown == [second, second] })
+        #expect(await eventually { store.images.isIdle })
     }
 
     @Test func anotherFolderHasItsOwnOlderImages() async throws {
@@ -2791,7 +3003,7 @@ extension TestSandbox {
         try await FavoriteCurrentWallpaperIntent.run(store)
         #expect(store.favorites.map(\.id) == [a.id])
         let (image, file) = try await GetCurrentWallpaperIntent.run(store)
-        #expect(image.id == a.id && file == sandbox.file(a))
+        #expect(try image.id == a.id && file.data == Data(contentsOf: sandbox.file(a)))
     }
 }
 

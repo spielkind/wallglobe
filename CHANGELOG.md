@@ -6,6 +6,17 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-28
+
+### Changed
+- Switching to Windows Spotlight fetches new images only if none were fetched that day. Before, each switch brought
+  more. *Refresh now* still does.
+
+### Fixed
+- *Check for New Images* in Shortcuts no longer reports a failure if the source or region is switched meanwhile.
+- An image isn't cleaned up while it is being shared, and *Get Current Wallpaper* hands over a copy of it.
+- "1 file" instead of "1 files" in the settings.
+
 ## [0.8.2] - 2026-12-24
 
 ### Changed

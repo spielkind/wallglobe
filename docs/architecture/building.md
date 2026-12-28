@@ -71,4 +71,6 @@ Texts are in [`Localizable.xcstrings`](../../Resources/Localizable.xcstrings), i
 app follows the system language.
 
 - `scripts/strings.sh` adds new texts from the code and marks removed ones.
+- Texts with a number have plural variations, also in English (`1 file`, `2 files`). These put an `en.lproj` into the app,
+  so the Siri phrases in `AppShortcuts.xcstrings` need an English entry as well; `scripts/verify-app.sh` checks that.
 - Outside SwiftUI views use `String(localized:)` or `LocalizedStringResource`.

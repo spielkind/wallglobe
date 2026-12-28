@@ -8,6 +8,12 @@
             "state": "translated",
             "value": "${applicationName} Bild des Tages"
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "${applicationName} image of the day"
+          }
         }
       }
     },
@@ -17,6 +23,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "${applicationName} zufälliges Hintergrundbild"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "${applicationName} random wallpaper"
           }
         }
       }
@@ -28,6 +40,12 @@
             "state": "translated",
             "value": "Füge das Hintergrundbild zu den Favoriten in ${applicationName} hinzu"
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add the wallpaper to favorites in ${applicationName}"
+          }
         }
       }
     },
@@ -38,6 +56,12 @@
             "state": "translated",
             "value": "Setze ein zufälliges Hintergrundbild mit ${applicationName}"
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set a random wallpaper with ${applicationName}"
+          }
         }
       }
     },
@@ -47,6 +71,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Setze das Bild des Tages mit ${applicationName}"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set the image of the day with ${applicationName}"
           }
         }
       }

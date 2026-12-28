@@ -4,9 +4,6 @@ import ImageIO
 /// File probes use snapshots. `ImageRepository` reserves the files and rechecks its state after each wait.
 nonisolated enum ImageFileChecks {
     @concurrent
-    static func isReadableFile(_ url: URL) async -> Bool { FileManager.default.isReadableFile(atPath: url.path) }
-
-    @concurrent
     static func reapplyChecks(wanted: Set<URL>, shown: Set<URL>, folders: [URL], ownFolders: [URL]) async -> (
         managed: Set<URL>, shown: [URL: ShownPicture]
     ) {

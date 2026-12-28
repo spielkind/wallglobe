@@ -42,7 +42,7 @@ megapixels. The end of a transfer and the caller's wait can come in either order
 |---|---|
 | Launch, hourly schedule, wake, unlock, network back | automatic; forced if there is no history at launch, or an image is outstanding when the network is back |
 | *Refresh now*, *Retry*, *Check for New Images* | forced by the user |
-| Source or region changed | forced; replaces the running check. The desktop stays, see below |
+| Source or region changed | replaces the running check. Forced for Bing; Spotlight is only asked if it is due. The desktop stays, see below |
 | *New image of the day* switched on | forced; the newest image counts as outstanding until it is set |
 
 *Set Image of the Day* waits for a running check and asks for one only if the feed is overdue. It picks from
@@ -78,7 +78,7 @@ Every check, due or not, also retries lists that couldn't be saved.
 | Bing | the next image should be out, and the last check was before that or at least 30 minutes ago |
 | Bing without a publication time | the last check was an hour ago |
 | Spotlight | the last check was on another day |
-| both | never checked, the clock was set back, or the loaded history isn't the one last checked |
+| both | never checked, the clock was set back, or the loaded history isn't the one last checked (`checkedImages`, per feed) |
 
 "Should be out" is the earlier of the newest start plus 24 hours and the next plausible future start.
 
@@ -88,12 +88,13 @@ Every check, due or not, also retries lists that couldn't be saved.
 **The daily image is handled once.** `handledImages` remembers it for the feed, also when a successful choice for all
 displays took its place. A failed attempt leaves it outstanding; retrying doesn't fetch other Spotlight images.
 
-**Switching source or region is for trying out.** The first successful check of the new feed marks what was there at the
-time of the switch as handled, so the desktop only changes with the next image, and a due rotation starts its interval
-again. Spotlight has other images for every request, so only the first check of a day brings a new one. What *Refresh now*
-fetches later that day is there to browse and leaves the desktop alone. A feed left
-just now goes on where it was: an image still outstanding there isn't lost. Once an image of another
-feed was handled, it counts as new again. If no daily image was ever set, as on the first launch, the newest is set.
+**Switching source or region is for trying out.** The first check of the new feed, or the first look at its list if it
+isn't due, marks what was there at the time of the switch as handled, so the desktop only changes with the next image,
+and a due rotation starts its interval again. Spotlight has other images for every request, so only the first check of
+a day brings a new one. Switching back to it the same day shows its stored list without a request. What *Refresh now*
+fetches later that day is there to browse and leaves the desktop alone. A feed left just now goes on where it was: an
+image still outstanding there isn't lost. Once an image of another feed was handled, it counts as new again. If no
+daily image was ever set, as on the first launch, the newest is set.
 
 ## One check at a time
 
@@ -116,7 +117,7 @@ stateDiagram-v2
 - **Cancelling:** a caller that gives up no longer counts. Only when the last one leaves does the work stop,
   including a rotation that would have followed. A new request never revives an abandoned one.
 - **Joining and leaving use a lock**, because Shortcuts cancel from outside the main actor.
-- **Each request gets its own result.** *Check for New Images* doesn't read the shared error text, which a later
+- **Each request gets its own result**, or that of the check that replaced it when the feed was switched. *Check for New Images* doesn't read the shared error text, which a later
   rotation may clear.
 
 Tests: `RefreshQueueTests`, `cancellingTheLastShortcutReleasesTheMenuBeforeTheTransferReturns`,
