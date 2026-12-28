@@ -39,10 +39,22 @@ contents=$app/Contents
 
 # Bundle layout
 for file in MacOS/Wallglobe Info.plist _CodeSignature/CodeResources Resources/AppIcon.icns Resources/Assets.car \
-  Resources/Metadata.appintents/extract.actionsdata Resources/Metadata.appintents/version.json \
-  Resources/de.lproj/Localizable.strings Resources/{en,de}.lproj/{AppShortcuts.strings,Localizable.stringsdict}; do
+  Resources/Metadata.appintents/extract.actionsdata Resources/Metadata.appintents/version.json; do
   [[ -f "$contents/$file" ]] || fail "missing Contents/$file"
 done
+
+# Exactly the languages in Info.plist (their texts are checked by scripts/check-translations.py). English texts
+# are their own keys: only the plural forms and the phrases have a file
+languages=$(plutil -extract CFBundleLocalizations json -o - "$contents/Info.plist" | python3 -c 'import json, sys; print(*json.load(sys.stdin), sep="\n")')
+[[ "$(sort <<<"$languages")" == "$(find "$contents/Resources" -name '*.lproj' -exec basename {} .lproj \; | sort)" ]] \
+  || fail "the .lproj folders aren't the languages in CFBundleLocalizations"
+while read -r language; do
+  tables=(AppShortcuts.strings Localizable.stringsdict)
+  [[ "$language" == en ]] || tables+=(Localizable.strings)
+  for table in "${tables[@]}"; do
+    [[ -s "$contents/Resources/$language.lproj/$table" ]] || fail "missing $language.lproj/$table"
+  done
+done <<<"$languages"
 
 # Info.plist
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' Resources/Info.plist)

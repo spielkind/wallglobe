@@ -1403,7 +1403,7 @@ final class WallpaperStore: ImageRepositoryHost {
 
     @discardableResult
     private func report(_ error: Error, _ context: String) -> String {
-        let message = "\(context): \(error.localizedDescription)"
+        let message = String(localized: "\(context): \(error.localizedDescription)")
         errorMessage = message
         let code = (error as NSError).code, domain = (error as NSError).domain
         log.error(
