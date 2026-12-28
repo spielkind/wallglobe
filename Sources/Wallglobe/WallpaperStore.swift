@@ -443,7 +443,7 @@ final class WallpaperStore: ImageRepositoryHost {
             request.withdraw()
         }
         try Task.checkCancellation()
-        try request.result.get()
+        try request.outcome.get()
     }
 
     private func waitForRefresh() async {
@@ -459,7 +459,16 @@ final class WallpaperStore: ImageRepositoryHost {
         await waitForLibrary()
         guard !Task.isCancelled, request.wanted, !request.automatic || sessionActive else { return }
         let now = Date.now
-        let step = schedule(at: now).step(force: request.force, automatic: request.automatic)
+        if request.automatic || !request.force, let switched = prefs.date(.feedSwitched), !schedule(at: now).feedIsDue {
+            // Checked before the switch, so without a new check: what is in the list isn't new for the desktop
+            prefs.remove(.feedSwitched)
+            if let newest = schedule(at: now).published.first {
+                settle(newest, isKnown: source == .spotlight || newest.isPublished(at: switched))
+            }
+        }
+        let schedule = schedule(at: now), step = schedule.step(force: request.force, automatic: request.automatic)
+        // A shortcut may wait for it
+        if !schedule.feedIsDue, step != .fetch { request.result = .success(()) }
         if step == .nothing { return }
         refreshQueue.beginWork(request)
         // Only an attempt that ended counts: one interrupted by sleep is made up for on waking
@@ -475,7 +484,7 @@ final class WallpaperStore: ImageRepositoryHost {
         do {
             // A daily shortcut can also join an already running manual check. With an offline
             // fallback, no feed request needs to hold that shortcut waiting for connectivity.
-            let fetched = try await client.fetch(source, market: market, automatic: request.automatic || !schedule().published.isEmpty)
+            let fetched = try await client.fetch(source, market: market, automatic: request.automatic || !schedule.published.isEmpty)
             guard !Task.isCancelled, request.wanted else { return }
             let archive = source == .spotlight ? library.archive : []
             let checked = Date.now, previousCheck = prefs.checked(source, market)
@@ -485,9 +494,12 @@ final class WallpaperStore: ImageRepositoryHost {
             let selectedID = galleryState.listed(in: gallery)?.id
             // Not what a feed just switched to had before
             let isTriedOut = prefs.handledImages[feed] == nil && prefs.date(.feedSwitched) != nil
-            let wasOutstanding = !isTriedOut && schedule().imageIsPending
+            // The stored list may be older than the last check, if it couldn't be saved. Bing's may have a future image
+            let lastNewest = source == .spotlight ? prefs.checkedImage(source, market) ?? history.first?.id : nil
+            let wasOutstanding =
+                !isTriedOut && (lastNewest.map { autoChange && $0 != prefs.handledImages[feed] } ?? self.schedule().imageIsPending)
             let merged = Plan.mergeHistory(fetched, into: history, source: source, archive: archive)
-            if let first = merged.first { prefs.set(first.id, .checkedImageID) }
+            if let first = merged.first { prefs.recordCheckedImage(first.id, source: source, market: market) }
             let changed = merged != history, isNew = merged.first?.id != history.first?.id
             if changed {
                 history = merged
@@ -502,14 +514,14 @@ final class WallpaperStore: ImageRepositoryHost {
             // daily image was ever set (the first launch)
             let switched = prefs.date(.feedSwitched)
             prefs.remove(.feedSwitched)
-            if !prefs.handledImages.isEmpty, !wasOutstanding, let newest = schedule().published.first {
+            if let newest = self.schedule().published.first {
                 // Spotlight has no publication times and other images for every request. Only the first check of a day
                 // brings a new one; its images may be ones it had on an earlier day
                 let isKnown =
                     source == .spotlight
                     ? [switched, previousCheck].contains { $0.map { Calendar.current.isDate($0, inSameDayAs: checked) } == true }
                     : switched.map(newest.isPublished) == true
-                if isKnown { prefs.handledImages[feed] = newest.id }
+                settle(newest, isKnown: isKnown && !wasOutstanding)
             }
             await applyDailyIfNeeded(request)
             attempted()
@@ -534,7 +546,7 @@ final class WallpaperStore: ImageRepositoryHost {
         defer { applyArbiter.finish(change) }
         let outcome = await apply(images, for: change, unchanged: { request.wanted })
         guard !Task.isCancelled, outcome == .applied else { return }
-        dailyImageHandled(newest)
+        dailyImageHandled(newest.id)
         prefs.set(Date.now, .lastRotation)
         galleryState.showList()
         galleryState.selectRecent(newest.id, in: recent)
@@ -543,14 +555,24 @@ final class WallpaperStore: ImageRepositoryHost {
     /// What is due at `now`, with the settings and records of this moment.
     private func schedule(at now: Date = .now) -> FeedSchedule {
         FeedSchedule(
-            now: now, source: source, history: history, autoChange: autoChange, checkedImageID: prefs.string(.checkedImageID),
+            now: now, source: source, history: history, autoChange: autoChange, checkedImageID: prefs.checkedImage(source, market),
             handledImageID: prefs.handledImages[feed], lastCheck: prefs.checked(source, market), lastAttempt: prefs.date(.lastAttempt))
     }
 
     private var feed: String { Library.historyName(source, market) }
 
+    /// Decides once whether the desktop waits for the next image. Unless no daily image was ever set (the first launch).
+    private func settle(_ newest: Wallpaper, isKnown: Bool) {
+        guard !prefs.handledImages.isEmpty else { return }
+        if isKnown {
+            prefs.handledImages[feed] = newest.id
+        } else if prefs.handledImages[feed] == nil {
+            prefs.handledImages[feed] = ""  // no image: it stays outstanding, also after a look at another feed
+        }
+    }
+
     /// The newest image is on the desktop, or the user's choice stands in for it. Other feeds start afresh.
-    private func dailyImageHandled(_ newest: Wallpaper) { prefs.handledImages = [feed: newest.id] }
+    private func dailyImageHandled(_ id: String) { prefs.handledImages = [feed: id] }
 
     private func feedChanged() {
         // Back in a feed after a look at others: it goes on where it was, also with an image still to be set
@@ -562,11 +584,13 @@ final class WallpaperStore: ImageRepositoryHost {
         prefs.set(Date.now, .lastRotation)  // no due rotation in the middle of trying out
         generation += 1
         applyArbiter.cancelAutomatic()
-        refreshQueue.cancel()
+        // Bing's list only changes with a new image. Spotlight has other images for every request: one a day is enough
+        let check = RefreshQueue.Request(force: source == .bing, automatic: false)
+        refreshQueue.cancel(replacedBy: check)
         favoriteDownloads?.cancel()
         favoriteDownloads = nil
-        prefs.remove(.checkedImageID)
         lastSuccessfulCheck = prefs.checked(source, market)
+        errorMessage = nil  // about the feed before
         prefs.remove(.lastAttempt)
         older = []
         history = []
@@ -578,7 +602,7 @@ final class WallpaperStore: ImageRepositoryHost {
         galleryState.showList()
         galleryState.selectRecent(nil, in: recent)
         prunePreviews()
-        refresh(force: true)
+        enqueue(check)
     }
 
     /// A feed switch invalidates the previous read. On retry keep the current selection and append
@@ -995,11 +1019,11 @@ final class WallpaperStore: ImageRepositoryHost {
         await images.cachedSize(of: wallpaper)
     }
 
-    func fileToShare(_ wallpaper: Wallpaper) async -> URL? {
+    func fileToShare(_ wallpaper: Wallpaper) async -> ImageLease? {
         guard current?.id == wallpaper.id, let file = await images.image(wallpaper),
             !Task.isCancelled, current?.id == wallpaper.id
         else { return nil }
-        return file.url
+        return file
     }
 
     @discardableResult
@@ -1045,15 +1069,17 @@ final class WallpaperStore: ImageRepositoryHost {
         }
     }
 
-    /// The file of the image on the main display, for Shortcuts.
-    func appliedFile() async -> URL? {
+    /// The image on the main display, for Shortcuts. Read here: later the file may be gone, or its folder closed.
+    func appliedFile() async -> (data: Data, type: String)? {
         guard let applied else { return nil }
         // The picture on the main display (the JPEG behind a dimmed variant), else a copy in the folder
         if let shown = shownWallpapers.first ?? nil {
             let jpeg = shown.deletingLastPathComponent().appending(path: Desktop.undimmedName(shown.lastPathComponent))
-            if await ImageFileChecks.isReadableFile(jpeg) { return jpeg }
+            if let data = try? await Desktop.read(jpeg) { return (data, jpeg.pathExtension) }
         }
-        return await images.image(applied, anySize: true)?.url
+        guard let file = await images.image(applied, anySize: true) else { return nil }
+        defer { withExtendedLifetime(file) {} }
+        return try? await (Desktop.read(file.url), file.url.pathExtension)
     }
 
     /// Shortcuts must not report success for a favorite saved only in memory.
@@ -1138,7 +1164,10 @@ final class WallpaperStore: ImageRepositoryHost {
             }
             // A picked image stays for a full rotation interval
             if !reason.automatic { prefs.set(Date.now, .lastRotation) }
-            if manualPick, autoChange, let newest = schedule().published.first { dailyImageHandled(newest) }
+            if manualPick, autoChange, let newest = schedule().published.first {
+                // Spotlight's list may be older than the last check, if it couldn't be saved
+                dailyImageHandled(source == .spotlight ? prefs.checkedImage(source, market) ?? newest.id : newest.id)
+            }
             updateShownWallpapers()
             images.cleanUp()
         }

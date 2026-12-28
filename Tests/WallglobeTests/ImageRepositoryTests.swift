@@ -180,6 +180,25 @@ import Testing
         #expect(await eventually { access.isBalanced })
     }
 
+    /// The bookmark still finds the folder, but macOS refuses the access.
+    @Test func aFolderWhoseAccessIsRefusedIsntUsedButStaysChosen() async throws {
+        let sandbox = TestSandbox()
+        defer { sandbox.remove() }
+        let folder = sandbox.directory.appending(path: "Custom", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        sandbox.defaults.set(try folder.bookmarkData(options: .withSecurityScope), forKey: "folderBookmark")
+        var hooks = sandbox.system.hooks
+        hooks.folderScope = SecurityScope(start: { _ in false }, stop: { _ in Issue.record("never started") })
+        let store = WallpaperStore(
+            preferences: Preferences(sandbox.defaults), library: sandbox.library, client: ScriptedService(feed: [sample("a")]),
+            folder: sandbox.folder, desktop: sandbox.desktop, system: hooks)
+        store.startWork()
+        #expect(store.folderWarning != nil && store.images.hasCustomFolder)
+        #expect(await store.applyNewest())
+        #expect(sandbox.desktop.images["display-0"] == sandbox.file(sample("a")))
+        store.stop()
+    }
+
     @Test func quittingEndsTheAccess() async throws {
         let sandbox = TestSandbox()
         defer { sandbox.remove() }

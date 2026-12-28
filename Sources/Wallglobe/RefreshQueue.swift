@@ -7,6 +7,13 @@ struct RefreshQueue {
         private(set) var force: Bool
         private(set) var automatic: Bool
         var result: Result<Void, WallglobeError> = .failure(.failed)
+        /// The check that took over when the feed was switched.
+        fileprivate var successor: Request?
+        /// What a caller gets.
+        var outcome: Result<Void, WallglobeError> {
+            if case .failure = result, let successor { return successor.outcome }
+            return result
+        }
         nonisolated private let work = Mutex((callers: 1, task: Task<Void, Never>?.none))
 
         init(force: Bool, automatic: Bool) {
@@ -128,7 +135,9 @@ struct RefreshQueue {
         return .cancelled(resume: resume)
     }
 
-    mutating func cancel() {
+    mutating func cancel(replacedBy next: Request? = nil) {
+        active?.successor = next
+        pending?.successor = next
         active?.task?.cancel()
         phase = .idle
         pending = nil

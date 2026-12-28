@@ -38,7 +38,8 @@ The real home folder comes from `getpwuid`, because the sandbox redirects `NSHom
 | `handledImages` | the daily image each feed is done with |
 | `feedSwitched` | when the source or region was switched, until the first check |
 | `feedChecks` | the last successful check of each feed |
-| `checkedImageID`, `lastAttempt` | the newest image of the last check, and when it was tried |
+| `checkedImages` | the newest image of each feed's last successful check |
+| `lastAttempt` | when a check was last tried |
 | `lastRotation` | when the image last changed |
 
 ## File names

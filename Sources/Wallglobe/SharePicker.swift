@@ -10,6 +10,9 @@ import AppKit
     /// The picker that is up, kept alive while it or its service is busy.
     private static var current: SharePicker?
 
+    /// Safe from the cleanup and readable until sharing has ended.
+    // periphery:ignore - only kept
+    private var lease: ImageLease?
     private let hold: (Bool) -> Void
     private var holding = false
     private var windowClose: NSObjectProtocol?
@@ -19,13 +22,14 @@ import AppKit
     /// The gallery's panel or window.
     private weak var window: NSWindow?
 
-    private init(hold: @escaping (Bool) -> Void) {
+    private init(keeping lease: ImageLease?, hold: @escaping (Bool) -> Void) {
+        self.lease = lease
         self.hold = hold
     }
 
-    static func show(_ file: URL, from view: NSView, hold: @escaping (Bool) -> Void) {
+    static func show(_ file: URL, keeping lease: ImageLease? = nil, from view: NSView, hold: @escaping (Bool) -> Void) {
         current?.end()
-        let sharing = SharePicker(hold: hold)
+        let sharing = SharePicker(keeping: lease, hold: hold)
         current = sharing
         sharing.holding = true
         sharing.window = view.window
@@ -54,6 +58,7 @@ import AppKit
     }
 
     private func end() {
+        lease = nil
         if let windowClose { NotificationCenter.default.removeObserver(windowClose) }
         windowClose = nil
         if let ownEvents { NSEvent.removeMonitor(ownEvents) }

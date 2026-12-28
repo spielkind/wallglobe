@@ -40,7 +40,7 @@ contents=$app/Contents
 # Bundle layout
 for file in MacOS/Wallglobe Info.plist _CodeSignature/CodeResources Resources/AppIcon.icns Resources/Assets.car \
   Resources/Metadata.appintents/extract.actionsdata Resources/Metadata.appintents/version.json \
-  Resources/de.lproj/Localizable.strings Resources/de.lproj/AppShortcuts.strings; do
+  Resources/de.lproj/Localizable.strings Resources/{en,de}.lproj/{AppShortcuts.strings,Localizable.stringsdict}; do
   [[ -f "$contents/$file" ]] || fail "missing Contents/$file"
 done
 

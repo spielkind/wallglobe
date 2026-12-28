@@ -85,17 +85,16 @@ struct GetCurrentWallpaperIntent: AppIntent {
     @Dependency private var store: WallpaperStore
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> & ProvidesDialog {
-        let (applied, url) = try await Self.run(store)
-        let file = IntentFile(fileURL: url, filename: Self.fileName(applied, extension: url.pathExtension), type: nil)
+        let (applied, file) = try await Self.run(store)
         return .result(value: file, dialog: "\(applied.title)")
     }
 
-    /// The image on the main display and its file.
-    @MainActor static func run(_ store: WallpaperStore) async throws -> (Wallpaper, URL) {
+    /// The image on the main display and a copy of its file.
+    @MainActor static func run(_ store: WallpaperStore) async throws -> (Wallpaper, IntentFile) {
         await store.waitForLibrary()
         store.updateShownWallpapers()
-        guard let applied = store.applied, let url = await store.appliedFile() else { throw WallglobeError.noWallpaper }
-        return (applied, url)
+        guard let applied = store.applied, let file = await store.appliedFile() else { throw WallglobeError.noWallpaper }
+        return (applied, IntentFile(data: file.data, filename: fileName(applied, extension: file.type), type: .jpeg))
     }
 
     /// "2026-12-10 Breath of the wild.jpg" – without path separators, at most ~200 bytes.

@@ -41,7 +41,8 @@ connection doesn't count as a failure. Background checks and downloads don't wai
 they stay quiet and try again on wake, at the next scheduled check or when the network returns. A
 pending image from a current feed can be retried immediately. Automatic downloads only use a network
 that is neither in Low Data Mode nor expensive (personal hotspot, cellular). *Refresh now*, changing
-source or region and browsing images that aren't cached yet connect right away. Spotlight has no
+source or region (to Spotlight only if it wasn't checked that day) and browsing images that aren't cached
+yet connect right away. Spotlight has no
 small previews, so its 4K image (about 2 MB) is loaded, and kept in the image folder, once you stay on it
 for a moment while browsing. Like automatic downloads, that doesn't happen on an expensive network or in
 Low Data Mode; there it is only loaded when you click *Show Preview* or use the image.

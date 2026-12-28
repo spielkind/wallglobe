@@ -30,6 +30,7 @@ import Testing
         let pending = schedule(applied: "yesterday")
         #expect(pending.step(force: false, automatic: true) == .setImage)
         #expect(pending.step(force: true, automatic: true) == .setImage)
+        #expect(pending.step(force: false, automatic: false) == .setImage)
         #expect(pending.step(force: true, automatic: false) == .fetch)
         #expect(schedule(autoChange: false, applied: "yesterday").step(force: false, automatic: true) == .nothing)
     }
