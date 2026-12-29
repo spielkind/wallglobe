@@ -49,9 +49,21 @@ uvx pre-commit@4.7.0 install             # gitleaks, typos, swift-format, action
 Code style is checked with `swift format lint --strict --recursive Sources Tests Package.swift`
 (`swift format --in-place --recursive Sources Tests` fixes most issues).
 
-Texts are in English in the code and translated in `Resources/Localizable.xcstrings` (English,
-German). After adding or changing UI texts, run `scripts/strings.sh` and add the German translation
-(in Xcode's String Catalog editor or in the JSON). The app follows the system language.
+### Translations
+
+Texts are in English in the code and translated in `Resources/Localizable.xcstrings`, the phrases for Siri in
+`Resources/AppShortcuts.xcstrings`. The app follows the system language.
+
+- **Correct a translation:** change it in one of these files, in Xcode's String Catalog editor or in the JSON, and open
+  a pull request. An issue with the better text is just as welcome. Apart from English and German, no native speaker
+  has checked the translations yet.
+- **Add or change a text:** run `scripts/strings.sh`, then translate the text into every language. Add a comment if it is
+  ambiguous on its own.
+- **Add a language:** add it to `CFBundleLocalizations` in `Resources/Info.plist` and its plural forms to
+  `scripts/check-translations.py`, then translate both files. Use Apple's own terms for macOS in that language.
+- `scripts/check-translations.py` tells what is missing. It runs in CI and with the pre-commit hooks.
+
+### Icon and website
 
 The app icon is an Icon Composer document (`Resources/AppIcon.icon`, editable in Xcode's Icon
 Composer); `scripts/build.sh` compiles it with `actool`, `scripts/make-icon.sh` renders

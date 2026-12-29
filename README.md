@@ -47,8 +47,11 @@ Website: [spielkind.github.io/wallglobe](https://spielkind.github.io/wallglobe/)
   choose the **image folder** (default `~/Pictures/Wallglobe`),
   and preview disk usage before choosing a **retention period**: always, a year, three months, a
   month or only current images. Favorites, histories and wallpapers in use stay protected.
-- **Launch at login**, optional **Dock icon**, a choice of **menu bar symbols**, light and dark mode,
-  English and German
+- **Launch at login**, optional **Dock icon**, a choice of **menu bar symbols**, light and dark mode
+- **Languages:** English, German, French, Spanish, Italian, Portuguese (Brazil), Japanese and Chinese (Simplified),
+  following your Mac's language. English and German aside, no native speaker has checked them yet:
+  [corrections are welcome](CONTRIBUTING.md#translations). Titles and descriptions of the images are in the language
+  of the chosen region.
 
 Requires macOS 26 (Tahoe) or later, Apple Silicon or Intel.
 

@@ -54,6 +54,12 @@ repos:
         entry: plutil -lint
         language: system
         files: \.(plist|entitlements)$
+      - id: translations
+        name: every text in every language
+        entry: scripts/check-translations.py
+        language: system
+        files: ^(Resources/(.*\.xcstrings|Info\.plist)|scripts/check-translations\.py)$
+        pass_filenames: false
       # The rules, lists, files and downloads don't depend on the UI: only the files listed here may
       # (docs/architecture.md, The parts). A new file is checked until it is added.
       - id: appkit-imports

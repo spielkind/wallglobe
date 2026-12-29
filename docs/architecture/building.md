@@ -67,10 +67,15 @@ Wallglobe.
 
 ## Localization
 
-Texts are in [`Localizable.xcstrings`](../../Resources/Localizable.xcstrings), in English with a German translation. The
-app follows the system language.
+Texts are in [`Localizable.xcstrings`](../../Resources/Localizable.xcstrings), in English with translations into German,
+French, Spanish, Italian, Portuguese (Brazil), Japanese and Chinese (Simplified). The app follows the system language.
+macOS picks the closest one, for example `pt-BR` for Portugal, and English if there is none.
+
+- **`CFBundleLocalizations` in `Info.plist` is the list of languages.** `scripts/check-translations.py` checks that every
+  text is translated into each of them, with the same placeholders and all plural forms; `scripts/verify-app.sh` checks
+  that the app contains exactly these.
 
 - `scripts/strings.sh` adds new texts from the code and marks removed ones.
 - Texts with a number have plural variations, also in English (`1 file`, `2 files`). These put an `en.lproj` into the app,
-  so the Siri phrases in `AppShortcuts.xcstrings` need an English entry as well; `scripts/verify-app.sh` checks that.
+  so the Siri phrases in `AppShortcuts.xcstrings` need an English entry as well.
 - Outside SwiftUI views use `String(localized:)` or `LocalizedStringResource`.

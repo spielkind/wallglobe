@@ -6,6 +6,15 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+### Added
+- Wallglobe in French, Spanish, Italian, Portuguese (Brazil), Japanese and Chinese (Simplified), also its actions in
+  Shortcuts and the phrases for Siri. Corrections by native speakers are welcome.
+
+### Changed
+- The German texts name the default folder as the settings show it, `~/Pictures/Wallglobe`.
+
 ## [0.8.3] - 2026-12-28
 
 ### Changed
